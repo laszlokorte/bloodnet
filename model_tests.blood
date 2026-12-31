@@ -519,3 +519,13 @@ test "inscription offsets expand bounds" {
     let after = (n.bounds() ?? before)
     assert after.max_x > 500.0
 }
+
+test "edge waypoints expand the document bounds" {
+    let n = bloodnet.model.Net.new()
+    let p = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let t = n.add_transition(bloodnet.model.Vec2.new(100.0, 0.0))
+    let a = (n.add_arc(p, t) ?? bloodnet.model.NodeId.new(0u64))
+    let _ = n.insert_waypoint(a, 0u64, bloodnet.model.Vec2.new(300.0, -250.0))
+    let .Some(b) = n.bounds() else { assert false; return }
+    assert b.max_x > 300.0 && b.min_y < -250.0
+}

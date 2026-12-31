@@ -10,6 +10,8 @@ priv enum ToolbarIcon {
     Snap
     Labels
     Inscriptions
+    Annotations
+    ClearAnnotations
     Warnings
     Minimap
     Styles
@@ -64,41 +66,81 @@ pub fn topbar(s: bloodnet.app.State, mut v: ui.View<bloodnet.app.Msg>) {
                 |ix| bloodnet.app.Msg.LoadExample { which: ix.to_u8() },
             )
         }
+        let grp = v.style(bloodnet.theme.topbar_group_style())
+        v.row("grp_file", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center, style: grp }) { mut v =>
+            toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_open_json", "Open JSON", .FileOpen)
+            toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_save_json", "Save JSON", .FileSave)
+            toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_export_svg", "Export SVG", .FileSvg)
+        }
+        v.row("grp_clip", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center, style: grp }) { mut v =>
+            toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_cut", "Cut · Ctrl/Cmd+X", .Cut)
+            toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_copy", "Copy · Ctrl/Cmd+C", .Copy)
+            toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_paste", "Paste relabel · Ctrl/Cmd+V", .PasteRelabel)
+            toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_paste_keep", "Paste keep labels · Ctrl/Cmd+Shift+V", .PasteKeep)
+        }
+        v.row("grp_hist", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center, style: grp }) { mut v =>
+            toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_undo", "Undo", .Undo)
+            toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_redo", "Redo", .Redo)
+        }
         v.space()
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_open_json", "Open JSON", .FileOpen)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_save_json", "Save JSON", .FileSave)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_export_svg", "Export SVG", .FileSvg)
-        topbar_divider("sep_file", mut v)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_grid", "Hide grid", .Grid)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_snap", "Snap to grid", .Snap)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_labels", "Hide labels", .Labels)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_inscriptions", "Hide inscriptions", .Inscriptions)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_warnings", "Hide warnings", .Warnings)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_minimap", "Show minimap", .Minimap)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_styles", "Ignore styles", .Styles)
-        topbar_divider("sep_doc", mut v)
-        let layout_icon = if s.layout_playing && !s.layout_realign { ToolbarIcon.LayoutPause } else { ToolbarIcon.Layout }
-        let layout_ins_icon = if s.layout_playing && s.layout_realign { ToolbarIcon.LayoutInscriptionsPause } else { ToolbarIcon.LayoutInscriptions }
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_layout", "Auto layout", layout_icon)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_layout_inscriptions", "Auto layout + realign inscriptions", layout_ins_icon)
-        topbar_divider("sep_sel", mut v)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_hull", "Select undirected transitive hull", .Hull)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_hull_forward", "Select forward transitive hull", .HullForward)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_hull_backward", "Select backward transitive hull", .HullBackward)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_add_neighbors", "Add neighbors to selection", .NeighborsAdd)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_add_forward", "Add forward neighbors", .ForwardAdd)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_add_backward", "Add backward neighbors", .BackwardAdd)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_replace_neighbors", "Replace selection with neighbors", .NeighborsReplace)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_replace_forward", "Replace selection with forward neighbors", .ForwardReplace)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_replace_backward", "Replace selection with backward neighbors", .BackwardReplace)
-        topbar_divider("sep_clip", mut v)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_cut", "Cut · Ctrl/Cmd+X", .Cut)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_copy", "Copy · Ctrl/Cmd+C", .Copy)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_paste", "Paste relabel · Ctrl/Cmd+V", .PasteRelabel)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_paste_keep", "Paste keep labels · Ctrl/Cmd+Shift+V", .PasteKeep)
-        topbar_divider("sep_hist", mut v)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_undo", "Undo", .Undo)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_redo", "Redo", .Redo)
+        v.row("grp_view", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center, style: grp }) { mut v =>
+            toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_grid", "Hide grid", .Grid)
+            toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_snap", "Snap to grid", .Snap)
+            toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_labels", "Hide labels", .Labels)
+            toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_inscriptions", "Hide inscriptions", .Inscriptions)
+            toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_annotations", "Hide annotations", .Annotations)
+            toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_warnings", "Hide warnings", .Warnings)
+            toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_minimap", "Show minimap", .Minimap)
+            toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_styles", "Ignore styles", .Styles)
+        }
+        v.row("grp_layout", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center, style: grp }) { mut v =>
+            let layout_icon = if s.layout_playing && !s.layout_realign { ToolbarIcon.LayoutPause } else { ToolbarIcon.Layout }
+            let layout_ins_icon = if s.layout_playing && s.layout_realign { ToolbarIcon.LayoutInscriptionsPause } else { ToolbarIcon.LayoutInscriptions }
+            toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_layout", "Auto layout", layout_icon)
+            toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_layout_inscriptions", "Auto layout + realign inscriptions", layout_ins_icon)
+        }
+        v.row("grp_sel", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center, style: grp }) { mut v =>
+            toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_hull", "Select undirected transitive hull", .Hull)
+            toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_hull_forward", "Select forward transitive hull", .HullForward)
+            toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_hull_backward", "Select backward transitive hull", .HullBackward)
+            toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_add_neighbors", "Add neighbors to selection", .NeighborsAdd)
+            toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_add_forward", "Add forward neighbors", .ForwardAdd)
+            toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_add_backward", "Add backward neighbors", .BackwardAdd)
+            toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_replace_neighbors", "Replace selection with neighbors", .NeighborsReplace)
+            toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_replace_forward", "Replace selection with forward neighbors", .ForwardReplace)
+            toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_replace_backward", "Replace selection with backward neighbors", .BackwardReplace)
+        }
+    }
+}
+
+/// Floating tool-options bar shown in the top-left canvas area for tools that have options.
+pub fn tool_options(s: bloodnet.app.State, mut v: ui.View<bloodnet.app.Msg>) {
+    if s.tool != bloodnet.app.Tool.Annotate { return }
+    let panel = v.style(bloodnet.theme.toolbar_style())
+    v.row("tool_options", ui.Box { w: .Hug, h: .Fixed { pt: 52.0 }, gap: 8.0, align: .Center, style: panel }) { mut v =>
+        let title = v.style(ui.Style { color: .Some(bloodnet.theme.ink2()), font: bloodnet.theme.font_label(12.0) })
+        v.text("title", "Scribble", title)
+        v.row("colors", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+            for i in 0..10u64 {
+                let index = i.to_u8()
+                let selected = index == s.annotation_color
+                let sw = ui.Style {
+                    bg: .Some(bloodnet.theme.palette_color(index))
+                    hover_bg: .Some(bloodnet.theme.palette_color(index))
+                    pressed_bg: .Some(bloodnet.theme.palette_color(index))
+                    border_w: if selected { 2.0 } else { 1.0 }
+                    border: .Some(if selected { bloodnet.theme.ink() } else { bloodnet.theme.rule() })
+                    hover_border: .Some(bloodnet.theme.ink())
+                    pressed_border: .Some(bloodnet.theme.ink())
+                    radius: 4.0
+                    pad: ui.Insets.zero()
+                    font: ui.Font.sized(0.0, 0u8)
+                }
+                let swatch = v.style(sw)
+                v.button_box("a${index}", "Scribble color ${index}", .Fixed { pt: 16.0 }, .Fixed { pt: 16.0 }, swatch, bloodnet.app.Msg.SetAnnotationColor { color: index })
+            }
+        }
+        toolbar_button(s, mut v, 36.0, 0.0, 0.0, false, "b_clear_annotations", "Clear annotations", .ClearAnnotations)
     }
 }
 
@@ -228,10 +270,12 @@ pub fn toolbar(s: bloodnet.app.State, vp_w: f32, vp_h: f32, mut v: ui.View<blood
     let side: f32 = 36.0
     v.col("toolbar", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center, style: v.style(bloodnet.theme.toolbar_style()) }) { mut v =>
         toolbar_button(s, mut v, side, vp_w, vp_h, true, "b_select", "Select", .Draw(.Select))
+        toolbar_button(s, mut v, side, vp_w, vp_h, true, "b_lasso", "Lasso select", .Draw(.Lasso))
         toolbar_button(s, mut v, side, vp_w, vp_h, true, "b_place", "Place", .Draw(.Place))
         toolbar_button(s, mut v, side, vp_w, vp_h, true, "b_trans", "Transition", .Draw(.Transition))
         toolbar_button(s, mut v, side, vp_w, vp_h, true, "b_arc", "Arc", .Draw(.Arc))
         toolbar_button(s, mut v, side, vp_w, vp_h, true, "b_spacer", "Spacer", .Draw(.Spacer))
+        toolbar_button(s, mut v, side, vp_w, vp_h, true, "b_annotate", "Annotate", .Draw(.Annotate))
         rail_divider("sep_edit", mut v)
         toolbar_button(s, mut v, side, vp_w, vp_h, true, "b_magnifier", "Magnifier", .Draw(.Magnifier))
         toolbar_button(s, mut v, side, vp_w, vp_h, true, "b_polar", "Polar zoom", .Draw(.PolarZoom))
@@ -245,10 +289,6 @@ priv fn rail_divider(key: str, mut v: ui.View<bloodnet.app.Msg>) {
     v.rect(key, ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 1.0 }, style: st })
 }
 
-priv fn topbar_divider(key: str, mut v: ui.View<bloodnet.app.Msg>) {
-    let st = v.style(ui.Style { bg: .Some(bloodnet.theme.rule()) })
-    v.rect(key, ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 22.0 }, style: st })
-}
 
 priv fn toolbar_button(
     s: bloodnet.app.State,
@@ -271,6 +311,8 @@ priv fn toolbar_button(
         if s.show_labels { "Hide labels" } else { "Show labels" }
     } else if icon is .Inscriptions {
         if s.show_inscriptions { "Hide inscriptions" } else { "Show inscriptions" }
+    } else if icon is .Annotations {
+        if s.show_annotations { "Hide annotations" } else { "Show annotations" }
     } else if icon is .Warnings {
         if s.show_warnings { "Hide warnings" } else { "Show warnings" }
     } else if icon is .Layout || icon is .LayoutPause {
@@ -287,6 +329,8 @@ priv fn toolbar_button(
         .Snap => (s.snap, true)
         .Labels => (s.show_labels, true)
         .Inscriptions => (s.show_inscriptions, true)
+        .Annotations => (s.show_annotations, true)
+        .ClearAnnotations => (false, !s.net.annotations.is_empty())
         .Warnings => (s.show_warnings, true)
         .Minimap => (s.show_minimap, true)
         .Styles => (s.show_styles, true)
@@ -322,6 +366,8 @@ priv fn toolbar_button(
                 .Snap => .ToggleSnap
                 .Labels => .ToggleLabels
                 .Inscriptions => .ToggleInscriptions
+                .Annotations => .ToggleAnnotations
+                .ClearAnnotations => .ClearAnnotations
                 .Warnings => .ToggleWarnings
                 .Minimap => .ToggleMinimap
                 .Styles => .ToggleStyles
@@ -452,6 +498,22 @@ priv fn paint_toolbar_icon(icon: ToolbarIcon, ink: ui.Color, mut c: ui.canvas.Ct
             c.line(right, tip, st)
             c.line(elbow, ui.canvas.Pt.new(17.0, 17.0), st)
         }
+        .Draw(.Lasso) => {
+            let pts: [ui.canvas.Pt; 7] = [
+                ui.canvas.Pt.new(4.5, 10.5),
+                ui.canvas.Pt.new(6.5, 5.5),
+                ui.canvas.Pt.new(11.0, 3.5),
+                ui.canvas.Pt.new(16.0, 6.0),
+                ui.canvas.Pt.new(16.5, 12.0),
+                ui.canvas.Pt.new(11.5, 16.0),
+                ui.canvas.Pt.new(5.5, 14.5),
+            ]
+            for i in 1..7u64 {
+                c.line(pts[i - 1u64], pts[i], st)
+            }
+            c.line(pts[6u64], pts[0u64], st)
+            c.arc(ui.canvas.Pt.new(7.2, 9.2), 1.1, 0.0, 6.2831853, st)
+        }
         .Draw(.Place) => c.arc(ui.canvas.Pt.new(10.0, 10.0), 7.5, 0.0, 6.2831853, st)
         .Draw(.Transition) => {
             for x in [3.0f32, 17.0f32] {
@@ -473,6 +535,13 @@ priv fn paint_toolbar_icon(icon: ToolbarIcon, ink: ui.Color, mut c: ui.canvas.Ct
             c.line(ui.canvas.Pt.new(6.0, 10.0), ui.canvas.Pt.new(14.0, 10.0), st)
             c.line(ui.canvas.Pt.new(10.8, 7.4), ui.canvas.Pt.new(14.0, 10.0), st)
             c.line(ui.canvas.Pt.new(10.8, 12.6), ui.canvas.Pt.new(14.0, 10.0), st)
+        }
+        .Draw(.Annotate) => {
+            c.line(ui.canvas.Pt.new(3.0, 13.5), ui.canvas.Pt.new(6.0, 8.5), st)
+            c.line(ui.canvas.Pt.new(6.0, 8.5), ui.canvas.Pt.new(9.0, 14.0), st)
+            c.line(ui.canvas.Pt.new(9.0, 14.0), ui.canvas.Pt.new(12.0, 7.0), st)
+            c.line(ui.canvas.Pt.new(12.0, 7.0), ui.canvas.Pt.new(15.0, 12.5), st)
+            c.line(ui.canvas.Pt.new(15.0, 12.5), ui.canvas.Pt.new(17.5, 6.5), st)
         }
         .FileOpen => {
             c.line(ui.canvas.Pt.new(10.0, 13.0), ui.canvas.Pt.new(10.0, 4.0), st)
@@ -513,6 +582,21 @@ priv fn paint_toolbar_icon(icon: ToolbarIcon, ink: ui.Color, mut c: ui.canvas.Ct
             c.line(ui.canvas.Pt.new(4.0, 10.0), ui.canvas.Pt.new(13.0, 10.0), st)
             c.line(ui.canvas.Pt.new(4.0, 15.0), ui.canvas.Pt.new(15.0, 15.0), st)
         }
+        .Annotations => {
+            c.line(ui.canvas.Pt.new(3.0, 14.0), ui.canvas.Pt.new(7.0, 9.0), st)
+            c.line(ui.canvas.Pt.new(7.0, 9.0), ui.canvas.Pt.new(11.0, 13.0), st)
+            c.line(ui.canvas.Pt.new(11.0, 13.0), ui.canvas.Pt.new(17.0, 6.0), st)
+        }
+        .ClearAnnotations => {
+            c.line(ui.canvas.Pt.new(4.0, 5.5), ui.canvas.Pt.new(16.0, 5.5), st)
+            c.line(ui.canvas.Pt.new(7.5, 3.5), ui.canvas.Pt.new(12.5, 3.5), st)
+            c.line(ui.canvas.Pt.new(5.5, 5.5), ui.canvas.Pt.new(6.5, 16.5), st)
+            c.line(ui.canvas.Pt.new(6.5, 16.5), ui.canvas.Pt.new(13.5, 16.5), st)
+            c.line(ui.canvas.Pt.new(13.5, 16.5), ui.canvas.Pt.new(14.5, 5.5), st)
+            c.line(ui.canvas.Pt.new(8.5, 8.5), ui.canvas.Pt.new(8.8, 13.5), st)
+            c.line(ui.canvas.Pt.new(11.5, 8.5), ui.canvas.Pt.new(11.2, 13.5), st)
+        }
+
         .Warnings => {
             let top = ui.canvas.Pt.new(10.0, 3.2)
             let left = ui.canvas.Pt.new(3.0, 16.2)

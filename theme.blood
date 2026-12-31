@@ -12,18 +12,22 @@ pub fn warning() -> ui.Color { ui.Color.srgb(238u8, 190u8, 64u8, 1.0) }
 pub const COLOR_COUNT: u8 = 10u8
 
 pub fn palette_color(index: u8) -> ui.Color {
+    palette_color_alpha(index, 1.0)
+}
+
+pub fn palette_color_alpha(index: u8, alpha: f32) -> ui.Color {
     match index {
-        0u8 => ink_body()
-        1u8 => ui.Color.srgb(255u8, 90u8, 110u8, 1.0)
-        2u8 => ui.Color.srgb(255u8, 154u8, 77u8, 1.0)
-        3u8 => ui.Color.srgb(243u8, 201u8, 105u8, 1.0)
-        4u8 => ui.Color.srgb(103u8, 214u8, 139u8, 1.0)
-        5u8 => ui.Color.srgb(76u8, 201u8, 192u8, 1.0)
-        6u8 => ui.Color.srgb(95u8, 168u8, 255u8, 1.0)
-        7u8 => ui.Color.srgb(167u8, 139u8, 250u8, 1.0)
-        8u8 => ui.Color.srgb(255u8, 122u8, 184u8, 1.0)
-        9u8 => ui.Color.srgb(154u8, 164u8, 178u8, 1.0)
-        _ => ink_body()
+        0u8 => ui.Color.srgb(201u8, 198u8, 192u8, alpha)
+        1u8 => ui.Color.srgb(255u8, 90u8, 110u8, alpha)
+        2u8 => ui.Color.srgb(255u8, 154u8, 77u8, alpha)
+        3u8 => ui.Color.srgb(243u8, 201u8, 105u8, alpha)
+        4u8 => ui.Color.srgb(103u8, 214u8, 139u8, alpha)
+        5u8 => ui.Color.srgb(76u8, 201u8, 192u8, alpha)
+        6u8 => ui.Color.srgb(95u8, 168u8, 255u8, alpha)
+        7u8 => ui.Color.srgb(167u8, 139u8, 250u8, alpha)
+        8u8 => ui.Color.srgb(255u8, 122u8, 184u8, alpha)
+        9u8 => ui.Color.srgb(154u8, 164u8, 178u8, alpha)
+        _ => ui.Color.srgb(201u8, 198u8, 192u8, alpha)
     }
 }
 
@@ -116,7 +120,8 @@ pub fn icon_button_style(active: bool, action: ui.Id) -> ui.Style {
     st.focus_for = action
     st.bg = .Some(if active { red() } else { rule() })
     st.hover_bg = .Some(if active { red_bright() } else { rule_strong() })
-    st.pressed_bg = .Some(red())
+    st.pressed_bg = .Some(if active { red_bright() } else { rule_strong() })
+    st.pressed_color = .Some(ink())
     st.border_w = 0.0
     st.border = .None
     st.hover_border = .None
@@ -147,6 +152,18 @@ pub fn toolbar_style() -> ui.Style {
         hover_border: .Some(rule())
         radius: 10.0
         pad: ui.Insets.all(8.0)
+    }
+}
+
+/// Top bar group container: a raised pill grouping related buttons.
+pub fn topbar_group_style() -> ui.Style {
+    ui.Style {
+        bg: .Some(surface2())
+        border_w: 1.0
+        border: .Some(rule())
+        hover_border: .Some(rule())
+        radius: 8.0
+        pad: ui.Insets { left: 2.0, right: 2.0, top: 0.0, bottom: 0.0 }
     }
 }
 

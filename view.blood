@@ -388,10 +388,41 @@ pub fn inscription_world_styled(
 }
 
 
+/// Chaikin corner-cutting smoothing for a freehand polyline. Endpoints are preserved; each
+/// iteration doubles the interior point count and turns sharp direction changes into curves.
+pub fn smooth_stroke(points: Vec<bloodnet.model.Vec2>, iterations: u64) -> Vec<bloodnet.model.Vec2> {
+    let current = points.clone()
+    for _ in 0..iterations {
+        if current.len() < 3u64 { break }
+        let next: Vec<bloodnet.model.Vec2> = []
+        let last = current.len() - 1u64
+        next.push(current[0u64])
+        for i in 0..last {
+            let a = current[i]
+            let b = current[i + 1u64]
+            next.push(bloodnet.model.Vec2.new(a.x * 0.75 + b.x * 0.25, a.y * 0.75 + b.y * 0.25))
+            next.push(bloodnet.model.Vec2.new(a.x * 0.25 + b.x * 0.75, a.y * 0.25 + b.y * 0.75))
+        }
+        next.push(current[last])
+        current = move next
+    }
+    move current
+}
+
+/// Number of points a stroke of `count` points has after `iterations` smoothing rounds.
+pub fn smoothed_point_count(count: u64, iterations: u64) -> u64 {
+    let out = count
+    for _ in 0..iterations {
+        if out < 3u64 { break }
+        out = out * 2u64
+    }
+    out
+}
+
 /// Approximate on-screen advance width of a 14pt monospace label or inscription.
 /// Shared by click hit-testing and the selected text click-area hint.
 pub fn canvas_text_width(text: str) -> f32 {
-    std.num.max<f32>(24.0, text.len().to_f32() * 8.4)
+    std.num.max<f32>(8.4, text.len().to_f32() * 8.4)
 }
 
 /// Screen-space scale factor for canvas text: zoom in the styled view, 1 in the plain view.
@@ -446,13 +477,14 @@ pub fn inscription_glyph_width_zoom(ins: bloodnet.model.Inscription, styled: boo
 
 /// Click/selection width of an inscription, with the same minimum as a 14pt label.
 pub fn inscription_text_width(ins: bloodnet.model.Inscription, styled: bool) -> f32 {
-    std.num.max<f32>(24.0, bloodnet.view.inscription_glyph_width(ins, styled))
+    let size = bloodnet.view.inscription_display_size(ins, styled)
+    std.num.max<f32>(size * 0.6, bloodnet.view.inscription_glyph_width(ins, styled))
 }
 
 /// Click/selection width of an inscription at the active zoom.
 pub fn inscription_text_width_zoom(ins: bloodnet.model.Inscription, styled: bool, zoom: f32) -> f32 {
-    let factor = bloodnet.view.text_scale_factor(styled, zoom)
-    std.num.max<f32>(24.0 * factor, bloodnet.view.inscription_glyph_width_zoom(ins, styled, zoom))
+    let size = bloodnet.view.inscription_display_size_zoom(ins, styled, zoom)
+    std.num.max<f32>(size * 0.6, bloodnet.view.inscription_glyph_width_zoom(ins, styled, zoom))
 }
 
 /// Half the vertical hit height of an inscription at the active zoom.

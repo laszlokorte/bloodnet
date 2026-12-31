@@ -194,6 +194,12 @@ pub fn render(n: bloodnet.model.Net) -> str {
             }
         }
     }
+    for annotation in n.annotations {
+        let pad = std.num.max<f32>(annotation.width, 1.0) * 0.5 + 2.0
+        for point in annotation.points {
+            bounds.add_rect(point.x - pad, point.y - pad, point.x + pad, point.y + pad)
+        }
+    }
     for a in n.arcs {
         if bloodnet.view.arc_route(n, a) is .Some(route) {
             let pad = std.num.max<f32>(a.stroke_w, 1.0) * 0.5 + 2.0
@@ -229,6 +235,16 @@ pub fn render(n: bloodnet.model.Net) -> str {
             let stroke = element_hex(t.color, bloodnet.theme.ink_hex())
             let fill = node_fill(t.fill, stroke, bloodnet.theme.surface2_hex())
             out.push("<rect x=\"${num(t.pos.x - t.half_w)}\" y=\"${num(t.pos.y - t.half_h)}\" width=\"${num(t.half_w * 2.0)}\" height=\"${num(t.half_h * 2.0)}\" fill=\"${fill}\" stroke=\"${stroke}\" stroke-width=\"${num(t.stroke_w)}\"/>")
+        }
+    }
+    for annotation in n.annotations {
+        let width = std.num.max<f32>(annotation.width, 0.1)
+        let annotation_hex = bloodnet.theme.palette_hex(annotation.color)
+        if annotation.points.len() == 1u64 {
+            let p = annotation.points[0u64]
+            out.push("<circle cx=\"${num(p.x)}\" cy=\"${num(p.y)}\" r=\"${num(width * 0.5)}\" fill=\"${annotation_hex}\"/>")
+        } else if annotation.points.len() > 1u64 {
+            out.push("<polyline points=\"${route_points(annotation.points)}\" fill=\"none\" stroke=\"${annotation_hex}\" stroke-width=\"${num(width)}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>")
         }
     }
     for p in n.places {

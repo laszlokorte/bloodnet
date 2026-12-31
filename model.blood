@@ -165,12 +165,24 @@ pub struct Arc {
     pub tip_to: ArcTip = ArcTip.Single
 }
 
+/// A freehand annotation stroke drawn on top of the canvas. Points and `width` are in world
+/// units; the width is chosen from the zoom at draw time so the stroke stays constant on screen.
+@derive(std.Json, Eq, Show)
+pub struct Annotation {
+    pub points: Vec<Vec2> = []
+    pub width: f32 = 3.0
+    /// Palette color index (0..9).
+    pub color: u8 = 3u8
+}
+
 /// The net: node collections plus their arcs and the next id to hand out.
 @derive(std.Json)
 pub struct Net {
     pub places: Vec<Place> = []
     pub transitions: Vec<Transition> = []
     pub arcs: Vec<Arc> = []
+    /// Freehand annotation strokes rendered above the graph.
+    pub annotations: Vec<Annotation> = []
     /// Bottom-to-top paint and hit-test order for every element. Kept in sync with the
     /// collections; older or malformed nets fall back to arcs, places, transitions.
     pub z_order: Vec<NodeId> = []
@@ -1157,6 +1169,10 @@ pub fn Net.bounds(n: Net) -> Option<Aabb> {
         }
     }
     for a in n.arcs {
+        let pad = std.num.max<f32>(a.stroke_w * 0.5 + 4.0, 8.0)
+        for wp in a.waypoints {
+            acc = include_rect(acc, wp, pad, pad)
+        }
         if a.inscriptions.is_empty() { continue }
         if bloodnet.view.arc_midpoint(n, a) is .Some(mid) {
             for ins in a.inscriptions {
@@ -1164,6 +1180,12 @@ pub fn Net.bounds(n: Net) -> Option<Aabb> {
                 let hw = 4.0 + ins.text.len().to_f32() * 4.2
                 acc = include_rect(acc, Vec2.new(at.x + hw, at.y), hw, 10.0)
             }
+        }
+    }
+    for annotation in n.annotations {
+        let pad = std.num.max<f32>(annotation.width * 0.5, 1.0)
+        for point in annotation.points {
+            acc = include_rect(acc, point, pad, pad)
         }
     }
     acc
@@ -1387,6 +1409,7 @@ pub fn Net.clone_net(n: Net) -> Net {
         places: n.places.clone()
         transitions: n.transitions.clone()
         arcs: n.arcs.clone()
+        annotations: n.annotations.clone()
         z_order: n.z_order.clone()
         next_id: n.next_id
     }

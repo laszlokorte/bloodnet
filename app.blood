@@ -12,7 +12,9 @@ pub const INSPECTOR_W: f32 = 300.0
 pub const COMPACT_W: f32 = 760.0
 /// Width/height of the floating left tool rail panel (36pt buttons + panel padding and gap).
 const RAIL_PANEL_W: f32 = 52.0
-const RAIL_PANEL_H: f32 = 395.0
+const RAIL_PANEL_H: f32 = 479.0
+/// Freehand annotation brush diameter in screen points while drawing.
+pub const ANNOTATION_WIDTH_PX: f32 = 3.2
 
 /// True when a viewport point lies over a floating top bar, rail, inspector or compact dock.
 pub fn panel_hit(s: State, w: f32, h: f32, x: f32, y: f32) -> bool {
@@ -134,6 +136,10 @@ priv struct SliderDrag {
     checkpointed: bool
 }
 
+/// How a box or lasso selection combines its hits with the current selection.
+@derive(Copy, Eq, Show)
+pub enum SelectMode { Replace, Add, Toggle }
+
 /// How pasted node labels are handled.
 @derive(Copy, Eq, Show)
 pub enum PasteMode { Relabel, KeepLabels }
@@ -162,7 +168,7 @@ pub enum PanelTarget {
 pub enum Drag {
     None
     /// Dragging a node by id; `grab` is the world offset from node center to press point.
-    Node { id: bloodnet.model.NodeId, grab_x: f32, grab_y: f32, moved: bool }
+    Node { id: bloodnet.model.NodeId, grab_x: f32, grab_y: f32, moved: bool, all_edges: bool = false }
     /// Dragging one inscription relative to its owner anchor; `grab` is the screen offset
     /// from the inscription's anchor to the press point.
     Inscription { owner: bloodnet.model.NodeId, index: u64, grab_x: f32, grab_y: f32, press_x: f32, press_y: f32, moved: bool }
@@ -171,7 +177,15 @@ pub enum Drag {
     /// Dragging a spacer vector from `start` (tail) to `pointer` (tip). `behind` is the
     /// Shift mode that moves elements behind the tip forward along the vector.
     Spacer { start: bloodnet.model.Vec2, pointer: bloodnet.model.Vec2, behind: bool }
-    BoxSelect { start_x: f32, start_y: f32, x: f32, y: f32, moved: bool }
+    BoxSelect { start_x: f32, start_y: f32, x: f32, y: f32, moved: bool, mode: SelectMode }
+    /// Freehand annotation stroke in progress.
+    Annotate
+    /// Right-drag eraser stroke over annotations.
+    Erase
+    /// Freehand lasso selection path in progress.
+    Lasso { moved: bool, mode: SelectMode }
+    /// Translating the selection without a node anchor (waypoint-only selected edges).
+    Translate { grab_x: f32, grab_y: f32, last_x: f32, last_y: f32, moved: bool }
     ZoomBox { start_x: f32, start_y: f32, x: f32, y: f32 }
     PolarZoom { pivot_x: f32, pivot_y: f32, last_x: f32, last_y: f32 }
     PolarRotate { pivot_x: f32, pivot_y: f32, last_x: f32, last_y: f32, engaged: bool, angle: f32 }
@@ -190,13 +204,53 @@ pub enum Drag {
 @derive(Copy, Eq, Show)
 pub enum Tool {
     Select
+    Lasso
     Place
     Transition
     Arc
     Spacer
+    Annotate
     Magnifier
     PolarZoom
     PolarRotate
+}
+
+/// Stable numeric code for persisting the selected tool across page reloads.
+pub fn Tool.code(t: Tool) -> u8 {
+    match t {
+        Tool.Select => 0u8
+        Tool.Place => 1u8
+        Tool.Transition => 2u8
+        Tool.Arc => 3u8
+        Tool.Spacer => 4u8
+        Tool.Annotate => 5u8
+        Tool.Magnifier => 6u8
+        Tool.PolarZoom => 7u8
+        Tool.PolarRotate => 8u8
+        Tool.Lasso => 9u8
+    }
+}
+
+pub fn tool_from_code(code: u32) -> Option<Tool> {
+    match code {
+        0u32 => .Some(Tool.Select)
+        1u32 => .Some(Tool.Place)
+        2u32 => .Some(Tool.Transition)
+        3u32 => .Some(Tool.Arc)
+        4u32 => .Some(Tool.Spacer)
+        5u32 => .Some(Tool.Annotate)
+        6u32 => .Some(Tool.Magnifier)
+        7u32 => .Some(Tool.PolarZoom)
+        8u32 => .Some(Tool.PolarRotate)
+        9u32 => .Some(Tool.Lasso)
+        _ => .None
+    }
+}
+
+pub fn State.set_tool_code(mut s: State, code: u32) -> bool {
+    let .Some(tool) = tool_from_code(code) else { return false }
+    s.tool = tool
+    true
 }
 
 /// A resolved spacer gesture in world coordinates. `delta` is the vector from tail to tip;
@@ -230,6 +284,18 @@ pub struct State {
     pub show_styles: bool = true
     pub show_labels: bool = true
     pub show_inscriptions: bool = true
+    /// Whether freehand annotation strokes are painted on the canvas.
+    pub show_annotations: bool = true
+    /// Live freehand annotation draft (world points) and its world stroke width.
+    pub annotation_points: Vec<bloodnet.model.Vec2> = []
+    pub annotation_width: f32 = 0.0
+    /// Palette color index used for new freehand annotation strokes.
+    pub annotation_color: u8 = 3u8
+    /// Right-drag eraser path (world points) and indices of annotations marked for deletion.
+    pub erase_points: Vec<bloodnet.model.Vec2> = []
+    pub erase_targets: Vec<u64> = []
+    /// Freehand lasso selection path in screen-space points.
+    pub lasso_points: Vec<bloodnet.model.Vec2> = []
     /// Whether validation warning markers are painted on the canvas.
     pub show_warnings: bool = true
     pub show_minimap: bool = true
@@ -353,6 +419,9 @@ pub enum Msg {
     ToggleGrid
     ToggleLabels
     ToggleInscriptions
+    ToggleAnnotations
+    ClearAnnotations
+    SetAnnotationColor { color: u8 }
     ToggleWarnings
     ToggleMinimap
     ToggleStyles
@@ -474,6 +543,9 @@ pub fn State.with_example() -> State {
 pub fn State.load_document(mut s: State, move net: bloodnet.model.Net) {
     s.net = move net
     s.drag = Drag.None
+    s.annotation_points.clear()
+    s.annotation_width = 0.0
+    s.lasso_points.clear()
     s.select(.None)
     s.undo.clear()
     s.redo.clear()
@@ -657,10 +729,23 @@ pub fn State.selected_ids(s: State) -> Vec<bloodnet.model.NodeId> {
     move ids
 }
 
-/// True when resize and waypoint handles should be drawn and hit-tested for the current
-/// selection. Keeps the overlay canvas within its fixed stroke budget.
-pub fn State.handles_visible(s: State) -> bool {
-    s.selected_ids().len() <= HANDLE_SELECTION_LIMIT
+/// True when resize handles should be drawn and hit-tested for the selected nodes.
+/// Node and edge limits are counted separately so many selected edges do not hide node handles.
+pub fn State.node_handles_visible(s: State) -> bool {
+    let n: u64 = 0u64
+    for id in s.selected_ids() {
+        if !Net.is_arc_id(s.net, id) { n = n + 1u64 }
+    }
+    n <= HANDLE_SELECTION_LIMIT
+}
+
+/// True when waypoint handles should be drawn and hit-tested for the selected edges.
+pub fn State.edge_handles_visible(s: State) -> bool {
+    let n: u64 = 0u64
+    for id in s.selected_ids() {
+        if Net.is_arc_id(s.net, id) { n = n + 1u64 }
+    }
+    n <= HANDLE_SELECTION_LIMIT
 }
 
 /// Selected inscriptions, with the primary ref last.
@@ -1548,6 +1633,39 @@ pub fn State.set_selected_arc_tip_kind(mut s: State, end: bloodnet.model.ArcEnd,
     true
 }
 
+fn State.begin_translate(mut s: State, world: bloodnet.model.Vec2) -> bool {
+    let ids = s.selected_ids()
+    for id in ids {
+        if s.net.node_pos(id) is .Some(pos) {
+            s.clear_inscriptions()
+            s.drag = Drag.Node { id, grab_x: world.x - pos.x, grab_y: world.y - pos.y, moved: false, all_edges: true }
+            return true
+        }
+    }
+    for id in ids {
+        let .Some(arc) = s.net.find_arc(id) else { continue }
+        if arc.waypoints.is_empty() { continue }
+        let anchor = arc.waypoints[0u64]
+        s.clear_inscriptions()
+        s.drag = Drag.Translate { grab_x: world.x - anchor.x, grab_y: world.y - anchor.y, last_x: anchor.x, last_y: anchor.y, moved: false }
+        return true
+    }
+    false
+}
+
+fn State.add_id(mut s: State, id: bloodnet.model.NodeId) {
+    if s.selection == .Some(id) || s.others.contains(id) { return }
+    if s.selection is .Some(old) { s.others.push(old) }
+    s.selection = .Some(id)
+    s.sync_label_draft()
+}
+
+fn State.add_inscription_ref(mut s: State, ref_: InscriptionRef) {
+    if s.inscription == .Some(ref_) || s.inscription_others.contains(ref_) { return }
+    if s.inscription is .Some(old) { s.inscription_others.push(old) }
+    s.inscription = .Some(ref_)
+}
+
 fn State.toggle_id(mut s: State, id: bloodnet.model.NodeId) {
     if s.selection == .Some(id) {
         s.selection = s.others.try_pop()
@@ -1673,12 +1791,28 @@ pub fn State.spacer_affected_ids(s: State) -> Vec<bloodnet.model.NodeId> {
 }
 
 pub fn State.marquee(s: State) -> Option<(f32, f32, f32, f32)> {
-    let Drag.BoxSelect { start_x, start_y, x, y, moved } = s.drag else { return .None }
+    let Drag.BoxSelect { start_x, start_y, x, y, moved, .. } = s.drag else { return .None }
     if !moved { return .None }
     .Some((std.num.min(start_x, x), std.num.min(start_y, y), (x - start_x).abs(), (y - start_y).abs()))
 }
 
+fn State.apply_selection_hits(mut s: State, hits: Vec<bloodnet.model.NodeId>, mode: SelectMode) {
+    match mode {
+        .Replace => { s.set_selection_ids(hits) }
+        .Add => {
+            for id in hits { s.add_id(id) }
+        }
+        .Toggle => {
+            for id in hits { s.toggle_id(id) }
+        }
+    }
+}
+
 fn State.finish_box(mut s: State) {
+    let mode = match s.drag {
+        .BoxSelect { mode, .. } => mode
+        _ => SelectMode.Toggle
+    }
     let .Some((x, y, w, h)) = s.marquee() else { return }
     let hits: Vec<bloodnet.model.NodeId> = []
     for p in s.net.places {
@@ -1689,12 +1823,160 @@ fn State.finish_box(mut s: State) {
         let c = s.cam.to_screen(t.pos)
         if c.x >= x && c.x <= x + w && c.y >= y && c.y <= y + h { hits.push(t.id) }
     }
-    for id in hits { s.toggle_id(id) }
+    s.apply_selection_hits(hits, mode)
+}
+
+fn point_in_polygon(p: bloodnet.model.Vec2, poly: Vec<bloodnet.model.Vec2>) -> bool {
+    let n = poly.len()
+    if n < 3u64 { return false }
+    let inside = false
+    let j = n - 1u64
+    for i in 0..n {
+        let a = poly[i]
+        let b = poly[j]
+        if ((a.y > p.y) != (b.y > p.y)) && (p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x) {
+            inside = !inside
+        }
+        j = i
+    }
+    inside
+}
+
+fn State.finish_lasso(mut s: State) {
+    let pts = s.lasso_points.clone()
+    let moved = false
+    let mode = SelectMode.Replace
+    match s.drag {
+        .Lasso { moved: m, mode: md } => { moved = m; mode = md }
+        _ => {}
+    }
+    s.lasso_points.clear()
+    s.drag = Drag.None
+    if pts.is_empty() { return }
+    if !moved || pts.len() < 3u64 {
+        // A plain click selects the element under the pointer.
+        let world = s.cam.to_world(pts[0u64])
+        let arc_tol = 9.0 / std.num.max<f32>(s.cam.zoom, 0.01)
+        if s.net.hit_element(world, arc_tol) is .Some(id) {
+            match mode {
+                .Add => { s.add_id(id) }
+                .Toggle => { s.toggle_id(id) }
+                .Replace => { s.select(.Some(id)) }
+            }
+        }
+        return
+    }
+    let hits: Vec<bloodnet.model.NodeId> = []
+    for p in s.net.places {
+        let c = s.cam.to_screen(p.pos)
+        if point_in_polygon(bloodnet.model.Vec2.new(c.x, c.y), pts.clone()) { hits.push(p.id) }
+    }
+    for t in s.net.transitions {
+        let c = s.cam.to_screen(t.pos)
+        if point_in_polygon(bloodnet.model.Vec2.new(c.x, c.y), pts.clone()) { hits.push(t.id) }
+    }
+    for a in s.net.arcs {
+        if bloodnet.view.arc_midpoint(s.net, a) is .Some(mid) {
+            let c = s.cam.to_screen(mid)
+            if point_in_polygon(bloodnet.model.Vec2.new(c.x, c.y), pts.clone()) { hits.push(a.id) }
+        }
+    }
+    s.apply_selection_hits(hits, mode)
 }
 
 fn grid(p: bloodnet.model.Vec2, snap: bool) -> bloodnet.model.Vec2 {
     if !snap { return p }
     bloodnet.model.Vec2.new(std.f32.round(p.x / 20.0) * 20.0, std.f32.round(p.y / 20.0) * 20.0)
+}
+
+fn point_segment_dist2(p: bloodnet.model.Vec2, a: bloodnet.model.Vec2, b: bloodnet.model.Vec2) -> f32 {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let len2 = dx * dx + dy * dy
+    if len2 <= 0.0000001 {
+        let px = p.x - a.x
+        let py = p.y - a.y
+        return px * px + py * py
+    }
+    let t = std.num.clamp<f32>(((p.x - a.x) * dx + (p.y - a.y) * dy) / len2, 0.0, 1.0)
+    let qx = a.x + dx * t
+    let qy = a.y + dy * t
+    let ex = p.x - qx
+    let ey = p.y - qy
+    ex * ex + ey * ey
+}
+
+fn segment_cross(a: bloodnet.model.Vec2, b: bloodnet.model.Vec2, c: bloodnet.model.Vec2, d: bloodnet.model.Vec2) -> bool {
+    let o1 = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+    let o2 = (b.x - a.x) * (d.y - a.y) - (b.y - a.y) * (d.x - a.x)
+    let o3 = (d.x - c.x) * (a.y - c.y) - (d.y - c.y) * (a.x - c.x)
+    let o4 = (d.x - c.x) * (b.y - c.y) - (d.y - c.y) * (b.x - c.x)
+    ((o1 > 0.0 && o2 < 0.0) || (o1 < 0.0 && o2 > 0.0)) && ((o3 > 0.0 && o4 < 0.0) || (o3 < 0.0 && o4 > 0.0))
+}
+
+fn segment_segment_dist2(
+    a: bloodnet.model.Vec2,
+    b: bloodnet.model.Vec2,
+    c: bloodnet.model.Vec2,
+    d: bloodnet.model.Vec2,
+) -> f32 {
+    if segment_cross(a, b, c, d) { return 0.0 }
+    let best = point_segment_dist2(a, c, d)
+    let d2 = point_segment_dist2(b, c, d)
+    if d2 < best { best = d2 }
+    let d3 = point_segment_dist2(c, a, b)
+    if d3 < best { best = d3 }
+    let d4 = point_segment_dist2(d, a, b)
+    if d4 < best { return d4 }
+    best
+}
+
+fn annotation_touched(points: Vec<bloodnet.model.Vec2>, a: bloodnet.model.Vec2, b: bloodnet.model.Vec2, reach2: f32) -> bool {
+    if points.len() == 1u64 { return point_segment_dist2(points[0u64], a, b) <= reach2 }
+    for i in 1..points.len() {
+        if segment_segment_dist2(points[i - 1u64], points[i], a, b) <= reach2 { return true }
+    }
+    false
+}
+
+fn State.erase_mark(mut s: State, a: bloodnet.model.Vec2, b: bloodnet.model.Vec2) {
+    let zoom = std.num.max<f32>(s.cam.zoom, 0.01)
+    let reach = 7.0 / zoom
+    for i in 0..s.net.annotations.len() {
+        if s.erase_targets.contains(i) { continue }
+        let annotation = s.net.annotations[i]
+        let reach2 = reach + annotation.width * 0.5
+        if annotation_touched(annotation.points, a, b, reach2 * reach2) { s.erase_targets.push(i) }
+    }
+}
+
+fn State.begin_erase(mut s: State, x: f32, y: f32) {
+    let world = s.cam.to_world(bloodnet.model.Vec2.new(x, y))
+    s.erase_points.clear()
+    s.erase_targets.clear()
+    s.erase_points.push(world)
+    s.drag = Drag.Erase
+    s.erase_mark(world, world)
+}
+
+fn State.cancel_erase(mut s: State) {
+    s.erase_points.clear()
+    s.erase_targets.clear()
+    s.drag = Drag.None
+}
+
+fn State.confirm_erase(mut s: State) {
+    let targets = s.erase_targets.clone()
+    s.erase_points.clear()
+    s.erase_targets.clear()
+    if targets.is_empty() { return }
+    s.checkpoint()
+    let kept: Vec<bloodnet.model.Annotation> = []
+    for i in 0..s.net.annotations.len() {
+        if targets.contains(i) { continue }
+        kept.push(s.net.annotations[i].clone())
+    }
+    s.net.annotations = move kept
 }
 
 /// Selects `id` (node or arc) and mirrors that node's current label into the draft.
@@ -2250,15 +2532,28 @@ pub fn on_left_down(mut s: State, x: f32, y: f32, clicks: u32, mods: ui.Mods) {
     }
     // Both pointer tools support direct label editing.
     s.drag = Drag.None
+    s.annotation_points.clear()
+    s.annotation_width = 0.0
+    s.lasso_points.clear()
     let force_new = mods.ctrl || mods.cmd
     let toggle = force_new || mods.shift
+    let sel_toggle = mods.ctrl || mods.cmd
+    let sel_add = mods.shift && !sel_toggle
     // Resize handles sit on top of label/inscription hitboxes so bottom and side handles stay
     // reachable even when a label or inscription overlaps them.
-    if s.tool == Tool.Select {
+    if s.tool == Tool.Select || s.tool == Tool.Lasso {
         if resize_hit_selected(s, x, y) is .Some((selected, handle)) {
             if s.net.node_box(selected) is .Some(box) {
+                // Holding Shift bypasses resize and center-edge handles: translate the selection.
+                if mods.shift {
+                    if s.net.node_pos(selected) is .Some(pos) {
+                        s.clear_inscriptions()
+                        s.drag = Drag.Node { id: selected, grab_x: world.x - pos.x, grab_y: world.y - pos.y, moved: false, all_edges: true }
+                        return
+                    }
+                }
                 // Modified clicks stay selection toggles instead of starting an edge.
-                if handle == .Center && !toggle {
+                if handle == .Center && !sel_toggle {
                     s.clear_inscriptions()
                     s.connect_waypoints.clear()
                     s.drag = Drag.ArcPress { source: selected, x, y, toggle: false, reverse: mods.opt, force_new, threshold: .CenterHandle }
@@ -2279,10 +2574,14 @@ pub fn on_left_down(mut s: State, x: f32, y: f32, clicks: u32, mods: ui.Mods) {
             }
         }
     }
-    if s.tool == Tool.Select {
+    if s.tool == Tool.Select || s.tool == Tool.Lasso {
         if inscription_hit(s, x, y) is .Some(ref_) {
-            if toggle {
+            if sel_toggle {
                 s.toggle_inscription(ref_)
+                return
+            }
+            if sel_add {
+                s.add_inscription_ref(ref_)
                 return
             }
             // Inscriptions are edited by right-click; left-drag selects and moves them.
@@ -2294,7 +2593,7 @@ pub fn on_left_down(mut s: State, x: f32, y: f32, clicks: u32, mods: ui.Mods) {
         }
     }
     s.clear_inscriptions()
-    if !toggle && clicks >= 2u32 && (s.tool == Tool.Select || s.tool == Tool.Arc) {
+    if !toggle && clicks >= 2u32 && (s.tool == Tool.Select || s.tool == Tool.Arc || s.tool == Tool.Lasso) {
         if label_hit_any(s, x, y) is .Some(id) {
             s.start_node_label_edit(id)
             return
@@ -2305,8 +2604,8 @@ pub fn on_left_down(mut s: State, x: f32, y: f32, clicks: u32, mods: ui.Mods) {
         }
     }
     // In the Select tool, labels and inscriptions are part of their owner's hit area.
-    let text_ins: Option<InscriptionRef> = if s.tool == Tool.Select { inscription_hit_any(s, x, y) } else { .None }
-    let text_label: Option<bloodnet.model.NodeId> = if s.tool == Tool.Select { label_hit_any(s, x, y) } else { .None }
+    let text_ins: Option<InscriptionRef> = if s.tool == Tool.Select || s.tool == Tool.Lasso { inscription_hit_any(s, x, y) } else { .None }
+    let text_label: Option<bloodnet.model.NodeId> = if s.tool == Tool.Select || s.tool == Tool.Lasso { label_hit_any(s, x, y) } else { .None }
     let text_owner: Option<bloodnet.model.NodeId> = if text_ins is .Some(ref_) {
         .Some(ref_.owner)
     } else if text_label is .Some(id) {
@@ -2315,8 +2614,12 @@ pub fn on_left_down(mut s: State, x: f32, y: f32, clicks: u32, mods: ui.Mods) {
         .None
     }
     if text_owner.is_none() {
-        if s.tool == Tool.Select || s.tool == Tool.Arc {
+        if s.tool == Tool.Select || s.tool == Tool.Arc || s.tool == Tool.Lasso {
             if waypoint_hit(s, x, y) is .Some(hit) {
+                if mods.shift && (s.tool == Tool.Select || s.tool == Tool.Lasso) {
+                    let _ = s.begin_translate(world)
+                    return
+                }
                 match hit {
                     .Existing { arc, index } => {
                         if clicks >= 2u32 {
@@ -2344,8 +2647,8 @@ pub fn on_left_down(mut s: State, x: f32, y: f32, clicks: u32, mods: ui.Mods) {
     }
     // Shift-drag starts a box selection in the non-selection tools too (except the spacer,
     // where Shift selects the behind-the-tip mode).
-    if mods.shift && s.tool != Tool.Select && s.tool != Tool.Arc && s.tool != Tool.Spacer {
-        s.drag = Drag.BoxSelect { start_x: x, start_y: y, x, y, moved: false }
+    if mods.shift && s.tool != Tool.Select && s.tool != Tool.Arc && s.tool != Tool.Spacer && s.tool != Tool.Lasso {
+        s.drag = Drag.BoxSelect { start_x: x, start_y: y, x, y, moved: false, mode: SelectMode.Toggle }
         return
     }
     let hit: Option<bloodnet.model.NodeId> = if text_owner is .Some(owner) {
@@ -2355,11 +2658,21 @@ pub fn on_left_down(mut s: State, x: f32, y: f32, clicks: u32, mods: ui.Mods) {
         s.net.hit_element(world, arc_tol)
     }
     match s.tool {
-        Tool.Select | Tool.Arc => {
+        Tool.Select | Tool.Arc | Tool.Lasso => {
             match hit {
                 .Some(id) => {
                     if bloodnet.app.Net.is_arc_id(s.net, id) {
-                        if toggle { s.toggle_id(id) } else { s.select(.Some(id)) }
+                        let was_selected = s.selection == .Some(id) || s.others.contains(id)
+                        if sel_toggle { s.toggle_id(id) }
+                        else if sel_add {
+                            if !was_selected {
+                                s.add_id(id)
+                            } else {
+                                let _ = s.begin_translate(world)
+                            }
+                        } else if s.tool != Tool.Arc && was_selected {
+                            let _ = s.begin_translate(world)
+                        } else { s.select(.Some(id)) }
                         return
                     }
                     if s.tool == Tool.Arc {
@@ -2368,21 +2681,35 @@ pub fn on_left_down(mut s: State, x: f32, y: f32, clicks: u32, mods: ui.Mods) {
                         return
                     }
                     let was_selected = s.selection == .Some(id) || s.others.contains(id)
-                    if toggle {
+                    if sel_toggle {
                         s.toggle_id(id)
                         if !was_selected || s.selection != .Some(id) { return }
+                    } else if sel_add {
+                        if !was_selected {
+                            s.add_id(id)
+                            return
+                        }
                     } else if !was_selected {
                         // A plain press on an unselected node selects and drags it in one gesture.
                         s.select(.Some(id))
                     }
                     if s.net.node_pos(id) is .Some(p) {
-                        s.drag = Drag.Node { id, grab_x: world.x - p.x, grab_y: world.y - p.y, moved: false }
+                        s.drag = Drag.Node { id, grab_x: world.x - p.x, grab_y: world.y - p.y, moved: false, all_edges: sel_add }
                     }
                 }
                 .None => {
                     if s.tool == Tool.Arc && !mods.shift { return }
-                    if !toggle { s.select(.None) }
-                    s.drag = Drag.BoxSelect { start_x: x, start_y: y, x, y, moved: false }
+                    let mode = if s.tool == Tool.Arc { SelectMode.Toggle } else if sel_toggle { SelectMode.Toggle } else if sel_add { SelectMode.Add } else { SelectMode.Replace }
+                    match mode {
+                        .Replace => { s.select(.None) }
+                        _ => {}
+                    }
+                    if s.tool == Tool.Lasso {
+                        s.lasso_points.push(bloodnet.model.Vec2.new(x, y))
+                        s.drag = Drag.Lasso { moved: false, mode }
+                    } else {
+                        s.drag = Drag.BoxSelect { start_x: x, start_y: y, x, y, moved: false, mode }
+                    }
                 }
             }
         }
@@ -2391,6 +2718,11 @@ pub fn on_left_down(mut s: State, x: f32, y: f32, clicks: u32, mods: ui.Mods) {
         }
         Tool.Spacer => {
             s.drag = Drag.Spacer { start: world, pointer: world, behind: mods.shift }
+        }
+        Tool.Annotate => {
+            s.annotation_points.push(world)
+            s.annotation_width = ANNOTATION_WIDTH_PX / std.num.max<f32>(s.cam.zoom, 0.01)
+            s.drag = Drag.Annotate
         }
         Tool.Magnifier => {
             if mods.opt {
@@ -2514,6 +2846,17 @@ fn State.finish_creation(mut s: State) {
     s.select(.Some(id))
 }
 
+fn State.finish_annotation(mut s: State) {
+    let points = s.annotation_points.clone()
+    let width = s.annotation_width
+    s.annotation_points.clear()
+    s.annotation_width = 0.0
+    if points.len() < 2u64 { return }
+    s.checkpoint()
+    let smooth = bloodnet.view.smooth_stroke(points, 2u64)
+    s.net.annotations.push(bloodnet.model.Annotation { points: smooth, width, color: s.annotation_color })
+}
+
 fn State.finish_spacer(mut s: State) {
     let .Some(plan) = s.spacer_plan() else { return }
     let moved = spacer_affected(s.net, plan)
@@ -2523,7 +2866,7 @@ fn State.finish_spacer(mut s: State) {
 }
 
 priv fn resize_hit_selected(s: State, x: f32, y: f32) -> Option<(bloodnet.model.NodeId, bloodnet.resize.ResizeHandle)> {
-    if !State.handles_visible(s) { return .None }
+    if !State.node_handles_visible(s) { return .None }
     let best_id: Option<bloodnet.model.NodeId> = .None
     let best_handle: Option<bloodnet.resize.ResizeHandle> = .None
     let best_d: f32 = 0.0
@@ -2556,7 +2899,7 @@ priv enum WaypointHit {
 }
 
 priv fn waypoint_hit(s: State, x: f32, y: f32) -> Option<WaypointHit> {
-    if !State.handles_visible(s) { return .None }
+    if !State.edge_handles_visible(s) { return .None }
     let selected = s.selected_ids()
     let existing: Option<WaypointHit> = .None
     let existing_d: f32 = 0.0
@@ -2901,6 +3244,46 @@ pub fn on_move(mut s: State, x: f32, y: f32) {
             let pointer = s.cam.to_world(bloodnet.model.Vec2.new(x, y))
             s.drag = Drag.Create { start, pointer }
         }
+        Drag.Annotate => {
+            let world = s.cam.to_world(bloodnet.model.Vec2.new(x, y))
+            let zoom = std.num.max<f32>(s.cam.zoom, 0.01)
+            let last = s.annotation_points.len()
+            if last == 0u64 {
+                s.annotation_points.push(world)
+            } else {
+                let prev = s.annotation_points[last - 1u64]
+                if bloodnet.model.Vec2.dist(prev, world) >= 1.5 / zoom {
+                    s.annotation_points.push(world)
+                }
+            }
+        }
+        Drag.Lasso { mode, .. } => {
+            let p = bloodnet.model.Vec2.new(x, y)
+            let last = s.lasso_points.len()
+            if last == 0u64 {
+                s.lasso_points.push(p)
+            } else {
+                let prev = s.lasso_points[last - 1u64]
+                if bloodnet.model.Vec2.dist(prev, p) >= 3.0 { s.lasso_points.push(p) }
+            }
+            let moved_now = s.lasso_points.len() >= 3u64
+            s.drag = Drag.Lasso { moved: moved_now, mode }
+        }
+        Drag.Erase => {
+            let world = s.cam.to_world(bloodnet.model.Vec2.new(x, y))
+            let zoom = std.num.max<f32>(s.cam.zoom, 0.01)
+            let last = s.erase_points.len()
+            if last == 0u64 {
+                s.erase_points.push(world)
+                s.erase_mark(world, world)
+            } else {
+                let prev = s.erase_points[last - 1u64]
+                if bloodnet.model.Vec2.dist(prev, world) >= 1.0 / zoom {
+                    s.erase_points.push(world)
+                    s.erase_mark(prev, world)
+                }
+            }
+        }
         Drag.Spacer { start, behind, .. } => {
             let pointer = s.cam.to_world(bloodnet.model.Vec2.new(x, y))
             s.drag = Drag.Spacer { start, pointer, behind }
@@ -2922,11 +3305,11 @@ pub fn on_move(mut s: State, x: f32, y: f32) {
             s.drag = Drag.Overview { map, last_x: x, last_y: y }
         }
         Drag.Scroll(grab) => { s.cam = grab.move_camera(s.cam, x, y) }
-        Drag.BoxSelect { start_x, start_y, x: _, y: _, moved } => {
+        Drag.BoxSelect { start_x, start_y, x: _, y: _, moved, mode } => {
             let dx = x - start_x
             let dy = y - start_y
             let moved_now = moved || dx * dx + dy * dy >= BOX_SELECT_THRESHOLD * BOX_SELECT_THRESHOLD
-            s.drag = Drag.BoxSelect { start_x, start_y, x, y, moved: moved_now }
+            s.drag = Drag.BoxSelect { start_x, start_y, x, y, moved: moved_now, mode }
         }
         Drag.ZoomBox { start_x, start_y, x: _, y: _ } => {
             s.drag = Drag.ZoomBox { start_x, start_y, x, y }
@@ -2979,7 +3362,27 @@ pub fn on_move(mut s: State, x: f32, y: f32) {
             s.cam = s.cam.pan(x - last_x, y - last_y)
             s.drag = Drag.Pan { last_x: x, last_y: y }
         }
-        Drag.Node { id, grab_x, grab_y, moved } => {
+        Drag.Translate { grab_x, grab_y, last_x, last_y, moved } => {
+            let world = s.cam.to_world(bloodnet.model.Vec2.new(x, y))
+            let raw = bloodnet.model.Vec2.new(world.x - grab_x, world.y - grab_y)
+            let target = grid(raw, s.snap)
+            let delta = bloodnet.model.Vec2.new(target.x - last_x, target.y - last_y)
+            if delta.x == 0.0 && delta.y == 0.0 { return }
+            if !moved {
+                s.checkpoint()
+                s.drag = Drag.Translate { grab_x, grab_y, last_x, last_y, moved: true }
+            }
+            let ids = s.selected_ids()
+            for arc_id in ids {
+                let .Some(arc) = s.net.find_arc(arc_id) else { continue }
+                if arc.waypoints.is_empty() { continue }
+                let points: Vec<bloodnet.model.Vec2> = []
+                for wp in arc.waypoints { points.push(wp.add(delta)) }
+                let _ = s.net.set_waypoints(arc_id, points)
+            }
+            s.drag = Drag.Translate { grab_x, grab_y, last_x: target.x, last_y: target.y, moved: true }
+        }
+        Drag.Node { id, grab_x, grab_y, moved, all_edges } => {
             let world = s.cam.to_world(bloodnet.model.Vec2.new(x, y))
             let .Some(old) = s.net.node_pos(id) else { return }
             let raw = bloodnet.model.Vec2.new(world.x - grab_x, world.y - grab_y)
@@ -2988,7 +3391,7 @@ pub fn on_move(mut s: State, x: f32, y: f32) {
             if old == pos { return }
             if !moved {
                 s.checkpoint()
-                s.drag = Drag.Node { id, grab_x, grab_y, moved: true }
+                s.drag = Drag.Node { id, grab_x, grab_y, moved: true, all_edges }
             }
             let delta = pos.sub(old)
             let ids = s.selected_ids()
@@ -2998,10 +3401,12 @@ pub fn on_move(mut s: State, x: f32, y: f32) {
                 }
             }
             s.net.move_node(id, pos)
-            // A selected edge whose two endpoints both move with the group keeps its shape.
+            // A selected edge keeps its shape when both endpoints move; Shift-translation
+            // always translates waypoints of selected edges instead.
             for arc_id in ids {
                 let .Some(arc) = s.net.find_arc(arc_id) else { continue }
-                if arc.waypoints.is_empty() || !ids.contains(arc.from) || !ids.contains(arc.to) { continue }
+                let both = ids.contains(arc.from) && ids.contains(arc.to)
+                if arc.waypoints.is_empty() || (!all_edges && !both) { continue }
                 let points: Vec<bloodnet.model.Vec2> = []
                 for wp in arc.waypoints { points.push(wp.add(delta)) }
                 let _ = s.net.set_waypoints(arc_id, points)
@@ -3052,6 +3457,7 @@ pub fn on_key(mut s: State, key: ui.KeyIn, mods: ui.Mods) -> Option<InscriptionR
             } else if ch == bloodnet.keys.K_P { s.tool = Tool.Place }
             else if ch == bloodnet.keys.K_T { s.tool = Tool.Transition }
             else if ch == bloodnet.keys.K_A { s.tool = Tool.Arc }
+            else if ch == bloodnet.keys.K_L { s.tool = Tool.Lasso }
             else if ch == bloodnet.keys.K_S && !cmd { s.tool = Tool.Spacer }
             else if ch == bloodnet.keys.K_M { s.tool = Tool.Magnifier }
             else if ch == bloodnet.keys.K_V { s.tool = Tool.Select }
@@ -3079,7 +3485,12 @@ pub fn on_key(mut s: State, key: ui.KeyIn, mods: ui.Mods) -> Option<InscriptionR
             else { s.label_editing = false }
         }
         ui.KeyIn.Escape => {
-            if s.open_inscription_picker is .Some(_) {
+            if s.drag is .Erase {
+                s.cancel_erase()
+            } else if s.drag is .Lasso { .. } {
+                s.lasso_points.clear()
+                s.drag = Drag.None
+            } else if s.open_inscription_picker is .Some(_) {
                 s.open_inscription_picker = .None
             } else if s.panel_edit is .Some(_) {
                 s.cancel_panel_edit()
@@ -3152,7 +3563,11 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             }
             else if button == ui.Button.Middle { s.drag = Drag.Pan { last_x: x, last_y: y } }
             else if button == ui.Button.Right {
-                if s.tool == Tool.Magnifier && !(s.show_minimap && bloodnet.minimap.contains(vp_w, vp_h, x, y)) {
+                let over_map = s.show_minimap && bloodnet.minimap.contains(vp_w, vp_h, x, y)
+                let over_bar = bloodnet.scroll.bars(s.net, s.cam, vp_w, vp_h).hit(x, y) is .Some(_)
+                if s.tool == Tool.Annotate && !over_map && !over_bar {
+                    s.begin_erase(x, y)
+                } else if s.tool == Tool.Magnifier && !over_map {
                     let factor = if mods.opt { 1.25 } else { 0.8 }
                     s.cam = s.cam.zoom_at(bloodnet.model.Vec2.new(x, y), factor)
                 } else {
@@ -3182,6 +3597,9 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             if button == ui.Button.Left && s.drag is .Create { .. } {
                 on_move(mut s, x, y)
                 s.finish_creation()
+            } else if button == ui.Button.Left && s.drag is .Annotate {
+                on_move(mut s, x, y)
+                s.finish_annotation()
             } else if button == ui.Button.Left && s.drag is .Spacer { .. } {
                 on_move(mut s, x, y)
                 s.finish_spacer()
@@ -3201,12 +3619,23 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             } else if button == ui.Button.Left && s.drag is .BoxSelect { .. } {
                 on_move(mut s, x, y)
                 if s.marquee().is_some() { s.finish_box() }
+            } else if button == ui.Button.Left && s.drag is .Lasso { .. } {
+                on_move(mut s, x, y)
+                s.finish_lasso()
             }
-            if button == ui.Button.Left || button == ui.Button.Middle { s.drag = Drag.None }
+            if button == ui.Button.Right && s.drag is .Erase {
+                on_move(mut s, x, y)
+                s.confirm_erase()
+            }
+            if button == ui.Button.Left || button == ui.Button.Middle || button == ui.Button.Right { s.drag = Drag.None }
         }
         Msg.PointerCancel => {
             s.drag = Drag.None
             s.connect_waypoints.clear()
+            s.annotation_points.clear()
+            s.annotation_width = 0.0
+            s.lasso_points.clear()
+            s.cancel_erase()
         }
         Msg.ToolbarDown { kind, x, y, vp_w, vp_h } => {
             s.vp_w = vp_w
@@ -3251,6 +3680,9 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         Msg.Tool(t) => {
             s.last_tool_click = .None
             s.drag = Drag.None
+            s.annotation_points.clear()
+            s.annotation_width = 0.0
+            s.lasso_points.clear()
             s.connect_waypoints.clear()
             State.finish_panel_edit(mut s)
             State.finish_inline_edit(mut s)
@@ -3277,6 +3709,18 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         Msg.ExportSvg => { s.file_request = .Some(.ExportSvg) }
         Msg.ToggleSnap => { s.snap = !s.snap }
         Msg.ToggleGrid => { s.show_grid = !s.show_grid }
+        Msg.ToggleAnnotations => { s.show_annotations = !s.show_annotations }
+        Msg.SetAnnotationColor { color } => {
+            if color < bloodnet.theme.COLOR_COUNT { s.annotation_color = color }
+        }
+        Msg.ClearAnnotations => {
+            s.annotation_points.clear()
+            s.annotation_width = 0.0
+            if !s.net.annotations.is_empty() {
+                s.checkpoint()
+                s.net.annotations.clear()
+            }
+        }
         Msg.ToggleLabels => {
             s.show_labels = !s.show_labels
             if !s.show_labels && s.label_editing && s.edit_inscription.is_none() { s.commit_label_edit() }

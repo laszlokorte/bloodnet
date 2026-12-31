@@ -225,16 +225,16 @@ test "topbar exposes graph selection buttons for a selected node" {
     w.prefer(.Instant)
     let sh = ui.FakeShell {}
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
-    let top = ui.key("root").child("topbar_slot").child("topbar")
-    assert w.rect_of(top.child("b_hull").child("action")) is .Some(_)
-    assert w.rect_of(top.child("b_hull_forward").child("action")) is .Some(_)
-    assert w.rect_of(top.child("b_hull_backward").child("action")) is .Some(_)
-    assert w.rect_of(top.child("b_add_neighbors").child("action")) is .Some(_)
-    assert w.rect_of(top.child("b_add_forward").child("action")) is .Some(_)
-    assert w.rect_of(top.child("b_add_backward").child("action")) is .Some(_)
-    assert w.rect_of(top.child("b_replace_neighbors").child("action")) is .Some(_)
-    assert w.rect_of(top.child("b_replace_forward").child("action")) is .Some(_)
-    assert w.rect_of(top.child("b_replace_backward").child("action")) is .Some(_)
+    let grp = ui.key("root").child("topbar_slot").child("topbar").child("grp_sel")
+    assert w.rect_of(grp.child("b_hull").child("action")) is .Some(_)
+    assert w.rect_of(grp.child("b_hull_forward").child("action")) is .Some(_)
+    assert w.rect_of(grp.child("b_hull_backward").child("action")) is .Some(_)
+    assert w.rect_of(grp.child("b_add_neighbors").child("action")) is .Some(_)
+    assert w.rect_of(grp.child("b_add_forward").child("action")) is .Some(_)
+    assert w.rect_of(grp.child("b_add_backward").child("action")) is .Some(_)
+    assert w.rect_of(grp.child("b_replace_neighbors").child("action")) is .Some(_)
+    assert w.rect_of(grp.child("b_replace_forward").child("action")) is .Some(_)
+    assert w.rect_of(grp.child("b_replace_backward").child("action")) is .Some(_)
     let inspector_graph = ui.key("root").child("inspector_slot").child("inspector").child("nodesel").child("graphsel")
     assert w.rect_of(inspector_graph) is .None
 }
@@ -250,8 +250,8 @@ test "selected labels and inscriptions expose click-area hints" {
     app.select(.Some(p))
     let areas = bloodnet.draw.text_areas(app, cam)
     assert areas.len() == 2u64 && bloodnet.draw.text_area_layers(areas) == 1u64
-    // Label: centered below the node, 24pt minimum hit width plus 4pt padding each side.
-    assert areas[0u64].x0 == 84.0 && areas[0u64].x1 == 116.0
+    // Label: centered below the node, 8.4pt per character plus 4pt padding each side.
+    assert (areas[0u64].x0 - 87.6).abs() < 0.01 && (areas[0u64].x1 - 112.4).abs() < 0.01
     assert areas[0u64].y0 == 139.0 && areas[0u64].y1 == 159.0
     // Inscription: left-aligned at its anchor with 4pt padding and 8.4pt per character.
     assert areas[1u64].x0 == 96.0 && (areas[1u64].x1 - 137.6).abs() < 0.01
@@ -588,10 +588,11 @@ test "copy and paste buttons live in the top bar" {
     w.prefer(.Instant)
     let sh = ui.FakeShell {}
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
-    let cut = ui.key("root").child("topbar_slot").child("topbar").child("b_cut").child("action")
-    let copy = ui.key("root").child("topbar_slot").child("topbar").child("b_copy").child("action")
-    let paste = ui.key("root").child("topbar_slot").child("topbar").child("b_paste").child("action")
-    let paste_keep = ui.key("root").child("topbar_slot").child("topbar").child("b_paste_keep").child("action")
+    let grp = ui.key("root").child("topbar_slot").child("topbar").child("grp_clip")
+    let cut = grp.child("b_cut").child("action")
+    let copy = grp.child("b_copy").child("action")
+    let paste = grp.child("b_paste").child("action")
+    let paste_keep = grp.child("b_paste_keep").child("action")
     assert w.rect_of(cut) is .Some(_)
     assert w.rect_of(copy) is .Some(_)
     assert w.rect_of(paste) is .Some(_)
@@ -614,12 +615,15 @@ test "grid, snap and minimap toggles live in the top bar" {
     w.prefer(.Instant)
     let sh = ui.FakeShell {}
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
-    let grid = ui.key("root").child("topbar_slot").child("topbar").child("b_grid").child("action")
-    let snap = ui.key("root").child("topbar_slot").child("topbar").child("b_snap").child("action")
-    let map = ui.key("root").child("topbar_slot").child("topbar").child("b_minimap").child("action")
-    let styles = ui.key("root").child("topbar_slot").child("topbar").child("b_styles").child("action")
-    let layout = ui.key("root").child("topbar_slot").child("topbar").child("b_layout").child("action")
-    let layout_ins = ui.key("root").child("topbar_slot").child("topbar").child("b_layout_inscriptions").child("action")
+    let top = ui.key("root").child("topbar_slot").child("topbar")
+    let view_grp = top.child("grp_view")
+    let layout_grp = top.child("grp_layout")
+    let grid = view_grp.child("b_grid").child("action")
+    let snap = view_grp.child("b_snap").child("action")
+    let map = view_grp.child("b_minimap").child("action")
+    let styles = view_grp.child("b_styles").child("action")
+    let layout = layout_grp.child("b_layout").child("action")
+    let layout_ins = layout_grp.child("b_layout_inscriptions").child("action")
     assert w.rect_of(grid) is .Some(_)
     assert w.rect_of(snap) is .Some(_)
     assert w.rect_of(map) is .Some(_)
@@ -672,10 +676,10 @@ test "file action buttons appear in the topbar" {
     w.prefer(.Instant)
     let sh = ui.FakeShell {}
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
-    let top = ui.key("root").child("topbar_slot").child("topbar")
-    assert w.rect_of(top.child("b_open_json").child("action")) is .Some(_)
-    assert w.rect_of(top.child("b_save_json").child("action")) is .Some(_)
-    assert w.rect_of(top.child("b_export_svg").child("action")) is .Some(_)
+    let grp = ui.key("root").child("topbar_slot").child("topbar").child("grp_file")
+    assert w.rect_of(grp.child("b_open_json").child("action")) is .Some(_)
+    assert w.rect_of(grp.child("b_save_json").child("action")) is .Some(_)
+    assert w.rect_of(grp.child("b_export_svg").child("action")) is .Some(_)
 }
 
 test "selected arc properties panel exposes clear waypoints" {
@@ -713,10 +717,10 @@ test "label and inscription visibility toggles appear in the topbar" {
     w.prefer(.Instant)
     let sh = ui.FakeShell {}
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
-    let top = ui.key("root").child("topbar_slot").child("topbar")
-    assert w.rect_of(top.child("b_labels").child("action")) is .Some(_)
-    assert w.rect_of(top.child("b_inscriptions").child("action")) is .Some(_)
-    let warnings_toggle = top.child("b_warnings").child("action")
+    let grp = ui.key("root").child("topbar_slot").child("topbar").child("grp_view")
+    assert w.rect_of(grp.child("b_labels").child("action")) is .Some(_)
+    assert w.rect_of(grp.child("b_inscriptions").child("action")) is .Some(_)
+    let warnings_toggle = grp.child("b_warnings").child("action")
     assert w.rect_of(warnings_toggle) is .Some(_)
     w.input_with(mut app, ui.Input.Activate { id: warnings_toggle }, view_draw, view_on)
     assert !app.show_warnings
@@ -829,8 +833,9 @@ test "top bar auto layout button toggles play and pause" {
     w.prefer(.Instant)
     let sh = ui.FakeShell {}
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
-    let layout = ui.key("root").child("topbar_slot").child("topbar").child("b_layout").child("action")
-    let layout_ins = ui.key("root").child("topbar_slot").child("topbar").child("b_layout_inscriptions").child("action")
+    let grp = ui.key("root").child("topbar_slot").child("topbar").child("grp_layout")
+    let layout = grp.child("b_layout").child("action")
+    let layout_ins = grp.child("b_layout_inscriptions").child("action")
     assert w.rect_of(layout) is .Some(_)
     assert w.rect_of(layout_ins) is .Some(_)
     w.input_with(mut app, ui.Input.Activate { id: layout }, view_draw, view_on)
@@ -851,7 +856,7 @@ test "clicking the top bar auto layout button starts playback without cancellati
     w.prefer(.Instant)
     let sh = ui.FakeShell {}
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
-    let layout = ui.key("root").child("topbar_slot").child("topbar").child("b_layout").child("action")
+    let layout = ui.key("root").child("topbar_slot").child("topbar").child("grp_layout").child("b_layout").child("action")
     let .Some(r) = w.rect_of(layout) else { assert false; return }
     let cx = r.x + r.w * 0.5
     let cy = r.y + r.h * 0.5
@@ -920,4 +925,64 @@ test "arc style and tips controls use icon segment buttons" {
     w.input_with(mut app, ui.Input.Activate { id: rev }, view_draw, view_on)
     let .Some(flipped) = app.net.find_arc(a) else { assert false; return }
     assert flipped.from == t && flipped.to == p
+}
+
+test "window shortcuts undo redo and escape work while a toolbar button has focus" {
+    let app = bloodnet.app.State.with_example()
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let btn = ui.key("root").child("rail_slot").child("toolbar").child("b_select").child("action")
+    w.input_with(mut app, ui.Input.Focus { id: btn }, view_draw, view_on)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    w.input_with(mut app, ui.Input.Key { key: ui.KeyIn.Char { ch: bloodnet.keys.K_A }, mods: ui.Mods { ctrl: true } }, view_draw, view_on)
+    w.input_with(mut app, ui.Input.Key { key: ui.KeyIn.Delete }, view_draw, view_on)
+    assert app.net.places.is_empty() && app.net.transitions.is_empty() && app.net.arcs.is_empty()
+    w.input_with(mut app, ui.Input.Key { key: ui.KeyIn.Char { ch: bloodnet.keys.K_Z }, mods: ui.Mods { ctrl: true } }, view_draw, view_on)
+    assert app.net.places.len() == 2u64 && app.net.transitions.len() == 1u64 && app.net.arcs.len() == 2u64
+    w.input_with(mut app, ui.Input.Key { key: ui.KeyIn.Char { ch: bloodnet.keys.K_SHIFT_Z }, mods: ui.Mods { ctrl: true, shift: true } }, view_draw, view_on)
+    assert app.net.places.is_empty()
+    w.input_with(mut app, ui.Input.Key { key: ui.KeyIn.Char { ch: bloodnet.keys.K_Z }, mods: ui.Mods { ctrl: true } }, view_draw, view_on)
+    assert app.net.places.len() == 2u64
+    w.input_with(mut app, ui.Input.Key { key: ui.KeyIn.Char { ch: bloodnet.keys.K_Y }, mods: ui.Mods { ctrl: true } }, view_draw, view_on)
+    assert app.net.places.is_empty()
+    app.tool = bloodnet.app.Tool.Place
+    w.input_with(mut app, ui.Input.Key { key: ui.KeyIn.Escape }, view_draw, view_on)
+    assert app.tool == bloodnet.app.Tool.Select
+}
+
+test "tool options bar shows the clear annotations button only for the scribble tool" {
+    let app = bloodnet.app.State.new()
+    app.tool = bloodnet.app.Tool.Annotate
+    let pts: Vec<bloodnet.model.Vec2> = []
+    pts.push(bloodnet.model.Vec2.new(10.0, 10.0))
+    pts.push(bloodnet.model.Vec2.new(20.0, 20.0))
+    app.net.annotations.push(bloodnet.model.Annotation { points: pts, width: 2.0 })
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let clear = ui.key("root").child("tool_options_slot").child("tool_options").child("b_clear_annotations").child("action")
+    assert w.rect_of(clear) is .Some(_)
+    let app2 = bloodnet.app.State.new()
+    app2.tool = bloodnet.app.Tool.Select
+    let w2 = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w2.prefer(.Instant)
+    let sh2 = ui.FakeShell {}
+    let _ = w2.step_with(app2, mut sh2, ui.OutlineText {}, view_draw)
+    assert w2.rect_of(clear) is .None
+}
+
+test "scribble options bar exposes color swatches" {
+    let app = bloodnet.app.State.new()
+    app.tool = bloodnet.app.Tool.Annotate
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let swatch = ui.key("root").child("tool_options_slot").child("tool_options").child("colors").child("a5")
+    assert w.rect_of(swatch) is .Some(_)
+    w.input_with(mut app, ui.Input.Activate { id: swatch }, view_draw, view_on)
+    assert app.annotation_color == 5u8
 }

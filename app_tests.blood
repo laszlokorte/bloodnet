@@ -2839,8 +2839,8 @@ test "styled canvas text scales with zoom and plain view keeps fixed sizes" {
     let .Some(ins) = n.inscription_at(p, 0u64) else { assert false; return }
     assert bloodnet.view.label_display_size(true, 2.0) == 28.0
     assert bloodnet.view.label_display_size(false, 2.0) == 14.0
-    assert bloodnet.view.label_text_width("p1", true, 2.0) == 48.0
-    assert bloodnet.view.label_text_width("p1", false, 2.0) == 24.0
+    assert (bloodnet.view.label_text_width("p1", true, 2.0) - 33.6).abs() < 0.01
+    assert (bloodnet.view.label_text_width("p1", false, 2.0) - 16.8).abs() < 0.01
     assert bloodnet.view.label_half_height(true, 2.0) == 20.0
     assert bloodnet.view.inscription_display_size_zoom(ins, true, 2.0) == 28.0
     assert bloodnet.view.inscription_display_size_zoom(ins, false, 2.0) == 14.0
@@ -3051,7 +3051,7 @@ test "resize handles hide above the selection limit" {
         let _ = s.net.add_place(bloodnet.model.Vec2.new(300.0 + i.to_f32() * 20.0, 100.0))
     }
     s.select_all()
-    assert s.selected_ids().len() == 10u64 && s.handles_visible()
+    assert s.selected_ids().len() == 10u64 && s.node_handles_visible()
     // East handle of p is offset outward to (142, 100).
     down(mut s, 142.0, 100.0, false)
     assert s.drag is .Resize { .. }
@@ -3059,13 +3059,13 @@ test "resize handles hide above the selection limit" {
     s.drag = .None
     let _ = s.net.add_place(bloodnet.model.Vec2.new(500.0, 100.0))
     s.select_all()
-    assert s.selected_ids().len() == 11u64 && !s.handles_visible()
+    assert s.selected_ids().len() == 11u64 && !s.node_handles_visible()
     down(mut s, 142.0, 100.0, false)
     assert s.drag is .BoxSelect { .. }
     up(mut s, 142.0, 100.0)
 }
 
-test "waypoint handles hide above the selection limit" {
+test "waypoint handles hide above the edge selection limit, ignoring nodes" {
     let s = bloodnet.app.State.new()
     s.vp_w = 800.0
     s.vp_h = 600.0
@@ -3073,21 +3073,44 @@ test "waypoint handles hide above the selection limit" {
     let t = s.net.add_transition(bloodnet.model.Vec2.new(200.0, 0.0))
     let edge = (s.net.add_arc(p, t) ?? bloodnet.model.NodeId.new(0u64))
     let _ = s.net.insert_waypoint(edge, 0u64, bloodnet.model.Vec2.new(100.0, 100.0))
-    for i in 0..7u64 {
+    for i in 0..12u64 {
         let _ = s.net.add_place(bloodnet.model.Vec2.new(400.0, i.to_f32() * 50.0))
     }
     s.select_all()
-    assert s.selected_ids().len() == 10u64 && s.handles_visible()
+    // Many selected nodes do not hide waypoint handles: only edges count here.
+    assert s.selected_ids().len() == 15u64 && s.edge_handles_visible() && !s.node_handles_visible()
     down(mut s, 100.0, 100.0, false)
     assert s.drag is .Waypoint { arc, index, .. } && arc == edge && index == 0u64
     up(mut s, 100.0, 100.0)
     s.drag = .None
-    let _ = s.net.add_place(bloodnet.model.Vec2.new(400.0, 400.0))
+    for i in 0..9u64 {
+        let _ = s.net.add_arc(p, t)
+    }
     s.select_all()
-    assert s.selected_ids().len() == 11u64 && !s.handles_visible()
+    assert s.edge_handles_visible()
+    let _ = s.net.add_arc(p, t)
+    s.select_all()
+    assert !s.edge_handles_visible()
     down(mut s, 100.0, 100.0, false)
-    assert s.drag is .None
+    // No waypoint handle, but pressing the selected edge starts translation instead.
+    assert s.drag is .Node { .. }
     up(mut s, 100.0, 100.0)
+}
+
+test "node handles ignore the number of selected edges" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_sized_place(bloodnet.model.Vec2.new(100.0, 100.0), 30.0, 30.0)
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(300.0, 100.0))
+    for i in 0..11u64 {
+        let _ = s.net.add_arc(p, t)
+    }
+    s.select_all()
+    assert s.selected_ids().len() == 13u64 && s.node_handles_visible() && !s.edge_handles_visible()
+    down(mut s, 142.0, 100.0, false)
+    assert s.drag is .Resize { .. }
+    up(mut s, 142.0, 100.0)
 }
 
 test "resize handles take priority over label and inscription hitboxes" {
@@ -3172,4 +3195,416 @@ test "nodes accept zero stroke width while edges keep their minimum" {
     assert s.set_selected_arc_stroke(0.0)
     let .Some(arc) = s.net.find_arc(a) else { assert false; return }
     assert arc.stroke_w == bloodnet.model.EDGE_STROKE_MIN
+}
+
+test "freehand annotation tool records a zoom-scaled stroke and is undoable" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    s.show_minimap = false
+    s.cam = s.cam.zoom_at(bloodnet.model.Vec2.new(400.0, 300.0), 2.0)
+    s.tool = bloodnet.app.Tool.Annotate
+    down(mut s, 400.0, 300.0, false)
+    assert s.drag is .Annotate
+    bloodnet.app.on_move(mut s, 420.0, 300.0)
+    bloodnet.app.on_move(mut s, 440.0, 320.0)
+    up(mut s, 440.0, 320.0)
+    assert s.net.annotations.len() == 1u64
+    let ann = s.net.annotations[0u64]
+    assert ann.points.len() > 3u64
+    assert (ann.width - bloodnet.app.ANNOTATION_WIDTH_PX * 0.5).abs() < 0.001
+    assert s.undo.len() == 1u64
+    send(mut s, .Undo)
+    assert s.net.annotations.is_empty()
+    send(mut s, .Redo)
+    assert s.net.annotations.len() == 1u64
+}
+
+test "clicking without dragging creates no annotation" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    s.show_minimap = false
+    s.tool = bloodnet.app.Tool.Annotate
+    down(mut s, 200.0, 200.0, false)
+    up(mut s, 200.0, 200.0)
+    assert s.net.annotations.is_empty() && s.undo.is_empty()
+}
+
+test "annotations toggle and persist with drawings" {
+    let n = bloodnet.model.Net.new()
+    let p = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    n.set_label(p, "p1")
+    let pts: Vec<bloodnet.model.Vec2> = []
+    pts.push(bloodnet.model.Vec2.new(10.0, 20.0))
+    pts.push(bloodnet.model.Vec2.new(30.0, 40.0))
+    n.annotations.push(bloodnet.model.Annotation { points: pts, width: 2.5 })
+    let text = bloodnet.persist.encode(n)
+    let .Some(back) = bloodnet.persist.decode(text) else { assert false; return }
+    assert back.annotations.len() == 1u64
+    assert back.annotations[0u64].width == 2.5
+    assert back.annotations[0u64].points.len() == 2u64
+    assert back.annotations[0u64].points[1u64] == bloodnet.model.Vec2.new(30.0, 40.0)
+    let s = bloodnet.app.State.new()
+    assert s.show_annotations
+    send(mut s, .ToggleAnnotations)
+    assert !s.show_annotations
+    send(mut s, .ToggleAnnotations)
+    assert s.show_annotations
+    let svg = bloodnet.svg.render(n)
+    assert svg.contains("<polyline")
+}
+
+test "clear annotations removes scribbles in one undo step" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    s.show_minimap = false
+    let pts: Vec<bloodnet.model.Vec2> = []
+    pts.push(bloodnet.model.Vec2.new(10.0, 20.0))
+    pts.push(bloodnet.model.Vec2.new(30.0, 40.0))
+    s.net.annotations.push(bloodnet.model.Annotation { points: pts, width: 2.0 })
+    send(mut s, .ClearAnnotations)
+    assert s.net.annotations.is_empty() && s.undo.len() == 1u64
+    send(mut s, .ClearAnnotations)
+    assert s.undo.len() == 1u64
+    send(mut s, .Undo)
+    assert s.net.annotations.len() == 1u64
+}
+
+fn annotation_line(x0: f32, y0: f32, x1: f32, y1: f32) -> bloodnet.model.Annotation {
+    let pts: Vec<bloodnet.model.Vec2> = []
+    pts.push(bloodnet.model.Vec2.new(x0, y0))
+    pts.push(bloodnet.model.Vec2.new(x1, y1))
+    bloodnet.model.Annotation { points: pts, width: 3.0 }
+}
+
+test "right-drag erases struck annotations on release with undo" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    s.show_minimap = false
+    s.tool = bloodnet.app.Tool.Annotate
+    s.net.annotations.push(annotation_line(100.0, 100.0, 200.0, 100.0))
+    s.net.annotations.push(annotation_line(400.0, 400.0, 500.0, 400.0))
+    send(mut s, .PointerDown { x: 150.0, y: 80.0, button: ui.Button.Right, clicks: 1u32, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    assert s.drag is .Erase
+    bloodnet.app.on_move(mut s, 150.0, 120.0)
+    assert s.erase_targets.len() == 1u64 && s.erase_targets[0u64] == 0u64
+    // Not deleted until release.
+    assert s.net.annotations.len() == 2u64 && s.undo.is_empty()
+    send(mut s, .PointerUp { x: 150.0, y: 120.0, button: ui.Button.Right })
+    assert s.net.annotations.len() == 1u64
+    assert s.net.annotations[0u64].points[0u64] == bloodnet.model.Vec2.new(400.0, 400.0)
+    assert s.undo.len() == 1u64
+    send(mut s, .Undo)
+    assert s.net.annotations.len() == 2u64
+}
+
+test "escape cancels an eraser drag" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    s.show_minimap = false
+    s.tool = bloodnet.app.Tool.Annotate
+    s.net.annotations.push(annotation_line(100.0, 100.0, 200.0, 100.0))
+    send(mut s, .PointerDown { x: 150.0, y: 80.0, button: ui.Button.Right, clicks: 1u32, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    bloodnet.app.on_move(mut s, 150.0, 120.0)
+    assert s.erase_targets.len() == 1u64
+    send(mut s, .Key { key: ui.KeyIn.Escape, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    assert s.drag is .None && s.erase_targets.is_empty() && s.erase_points.is_empty()
+    assert s.net.annotations.len() == 1u64 && s.undo.is_empty()
+}
+
+test "tool codes roundtrip for session persistence" {
+    let s = bloodnet.app.State.new()
+    assert bloodnet.app.Tool.code(bloodnet.app.Tool.Select) == 0u8
+    assert bloodnet.app.Tool.code(bloodnet.app.Tool.Annotate) == 5u8
+    assert bloodnet.app.Tool.code(bloodnet.app.Tool.PolarRotate) == 8u8
+    assert s.set_tool_code(5u32) && s.tool == bloodnet.app.Tool.Annotate
+    assert s.set_tool_code(8u32) && s.tool == bloodnet.app.Tool.PolarRotate
+    assert !s.set_tool_code(99u32) && s.tool == bloodnet.app.Tool.PolarRotate
+}
+
+test "lasso select picks elements inside its freehand loop" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    s.show_minimap = false
+    s.tool = bloodnet.app.Tool.Lasso
+    let p1 = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(250.0, 100.0))
+    let p2 = s.net.add_place(bloodnet.model.Vec2.new(450.0, 100.0))
+    send(mut s, .PointerDown { x: 70.0, y: 70.0, button: ui.Button.Left, clicks: 1u32, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    assert s.drag is .Lasso { .. }
+    bloodnet.app.on_move(mut s, 160.0, 60.0)
+    bloodnet.app.on_move(mut s, 175.0, 100.0)
+    bloodnet.app.on_move(mut s, 160.0, 140.0)
+    bloodnet.app.on_move(mut s, 70.0, 140.0)
+    bloodnet.app.on_move(mut s, 70.0, 90.0)
+    up(mut s, 70.0, 90.0)
+    assert s.drag is .None
+    assert s.selected_ids().len() == 1u64 && s.selection == .Some(p1)
+    assert !s.selected_ids().contains(t) && !s.selected_ids().contains(p2)
+    // Clicking without lassoing selects the element under the pointer.
+    down(mut s, 450.0, 100.0, false)
+    up(mut s, 450.0, 100.0)
+    assert s.selection == .Some(p2)
+}
+
+test "escape cancels a lasso drag" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    s.show_minimap = false
+    s.tool = bloodnet.app.Tool.Lasso
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    send(mut s, .PointerDown { x: 70.0, y: 70.0, button: ui.Button.Left, clicks: 1u32, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    bloodnet.app.on_move(mut s, 160.0, 70.0)
+    bloodnet.app.on_move(mut s, 160.0, 150.0)
+    send(mut s, .Key { key: ui.KeyIn.Escape, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    assert s.drag is .None && s.lasso_points.is_empty() && s.selection.is_none()
+    assert s.net.find_place(p).is_some()
+}
+
+test "lasso tool drags selected elements and uses resize and waypoint handles" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    s.show_minimap = false
+    s.tool = bloodnet.app.Tool.Lasso
+    let p = s.net.add_sized_place(bloodnet.model.Vec2.new(100.0, 100.0), 30.0, 30.0)
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(300.0, 100.0))
+    let a = (s.net.add_arc(p, t) ?? bloodnet.model.NodeId.new(0u64))
+    let _ = s.net.insert_waypoint(a, 0u64, bloodnet.model.Vec2.new(200.0, 160.0))
+    // Drag a selected node by its body.
+    s.select(.Some(p))
+    down(mut s, 115.0, 115.0, false)
+    assert s.drag is .Node { .. }
+    bloodnet.app.on_move(mut s, 155.0, 135.0)
+    up(mut s, 155.0, 135.0)
+    assert s.net.node_pos(p) == .Some(bloodnet.model.Vec2.new(140.0, 120.0))
+    // East resize handle of p (center 140,120 + half 30 + offset 12 = 182,120).
+    down(mut s, 182.0, 120.0, false)
+    assert s.drag is .Resize { .. }
+    bloodnet.app.on_move(mut s, 212.0, 120.0)
+    up(mut s, 212.0, 120.0)
+    let .Some(box) = s.net.node_box(p) else { assert false; return }
+    assert box.half_w > 30.0
+    // Waypoint handle of the selected arc.
+    s.select(.Some(a))
+    down(mut s, 200.0, 160.0, false)
+    assert s.drag is .Waypoint { .. }
+    bloodnet.app.on_move(mut s, 220.0, 180.0)
+    up(mut s, 220.0, 180.0)
+    let .Some(arc) = s.net.find_arc(a) else { assert false; return }
+    assert arc.waypoints[0u64] == bloodnet.model.Vec2.new(220.0, 180.0)
+}
+
+test "shift on a resize or center handle translates the selection" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    s.show_minimap = false
+    s.tool = bloodnet.app.Tool.Select
+    let p = s.net.add_sized_place(bloodnet.model.Vec2.new(100.0, 100.0), 30.0, 30.0)
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(300.0, 100.0))
+    s.set_selection_ids([p, t])
+    // East resize handle of p is at (142, 100); Shift bypasses it and drags the whole selection.
+    send(mut s, .PointerDown { x: 142.0, y: 100.0, button: ui.Button.Left, clicks: 1u32, mods: mods(true), vp_w: 800.0, vp_h: 600.0 })
+    assert s.drag is .Node { id, .. } && id == p
+    bloodnet.app.on_move(mut s, 172.0, 120.0)
+    send(mut s, .PointerUp { x: 172.0, y: 120.0, shift: true, button: ui.Button.Left })
+    assert s.net.node_pos(p) == .Some(bloodnet.model.Vec2.new(130.0, 120.0))
+    assert s.net.node_pos(t) == .Some(bloodnet.model.Vec2.new(330.0, 120.0))
+    // Center handle likewise bypasses edge creation.
+    let s2 = bloodnet.app.State.new()
+    s2.vp_w = 800.0
+    s2.vp_h = 600.0
+    s2.show_minimap = false
+    s2.tool = bloodnet.app.Tool.Select
+    let q = s2.net.add_sized_place(bloodnet.model.Vec2.new(100.0, 100.0), 30.0, 30.0)
+    s2.select(.Some(q))
+    send(mut s2, .PointerDown { x: 100.0, y: 100.0, button: ui.Button.Left, clicks: 1u32, mods: mods(true), vp_w: 800.0, vp_h: 600.0 })
+    assert s2.drag is .Node { id, .. } && id == q
+}
+
+test "shift only adds and ctrl toggles in selection tools" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    s.show_minimap = false
+    s.tool = bloodnet.app.Tool.Select
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(200.0, 100.0))
+    s.set_selection_ids([p, t])
+    // Shift-clicking an already selected element keeps it selected.
+    send(mut s, .PointerDown { x: 100.0, y: 100.0, button: ui.Button.Left, clicks: 1u32, mods: mods(true), vp_w: 800.0, vp_h: 600.0 })
+    send(mut s, .PointerUp { x: 100.0, y: 100.0, shift: true, button: ui.Button.Left })
+    assert s.selected_ids().len() == 2u64 && s.selected_ids().contains(p) && s.selected_ids().contains(t)
+    // Ctrl-clicking a selected element removes it.
+    let s2 = bloodnet.app.State.new()
+    s2.vp_w = 800.0
+    s2.vp_h = 600.0
+    s2.show_minimap = false
+    s2.tool = bloodnet.app.Tool.Select
+    let a = s2.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let b = s2.net.add_transition(bloodnet.model.Vec2.new(200.0, 100.0))
+    s2.set_selection_ids([a, b])
+    send(mut s2, .PointerDown { x: 200.0, y: 100.0, button: ui.Button.Left, clicks: 1u32, mods: ui.Mods { ctrl: true }, vp_w: 800.0, vp_h: 600.0 })
+    send(mut s2, .PointerUp { x: 200.0, y: 100.0, ctrl: true, button: ui.Button.Left })
+    assert s2.selected_ids().len() == 1u64 && s2.selected_ids().contains(a)
+    // Shift box-select adds to the existing selection instead of toggling it off.
+    let s3 = bloodnet.app.State.new()
+    s3.vp_w = 800.0
+    s3.vp_h = 600.0
+    s3.show_minimap = false
+    s3.tool = bloodnet.app.Tool.Select
+    let c = s3.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let d = s3.net.add_transition(bloodnet.model.Vec2.new(300.0, 100.0))
+    s3.set_selection_ids([c, d])
+    send(mut s3, .PointerDown { x: 240.0, y: 60.0, button: ui.Button.Left, clicks: 1u32, mods: mods(true), vp_w: 800.0, vp_h: 600.0 })
+    send(mut s3, .PointerMove { x: 360.0, y: 140.0, shift: true, vp_w: 800.0, vp_h: 600.0 })
+    send(mut s3, .PointerUp { x: 360.0, y: 140.0, shift: true, button: ui.Button.Left })
+    assert s3.selected_ids().len() == 2u64 && s3.selected_ids().contains(c) && s3.selected_ids().contains(d)
+}
+
+test "shift drag on a selected node translates the selection" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    s.show_minimap = false
+    s.tool = bloodnet.app.Tool.Select
+    let p = s.net.add_sized_place(bloodnet.model.Vec2.new(100.0, 100.0), 30.0, 30.0)
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(300.0, 100.0))
+    s.set_selection_ids([p, t])
+    send(mut s, .PointerDown { x: 115.0, y: 115.0, button: ui.Button.Left, clicks: 1u32, mods: mods(true), vp_w: 800.0, vp_h: 600.0 })
+    assert s.drag is .Node { id, .. } && id == p
+    bloodnet.app.on_move(mut s, 155.0, 135.0)
+    send(mut s, .PointerUp { x: 155.0, y: 135.0, shift: true, button: ui.Button.Left })
+    assert s.net.node_pos(p) == .Some(bloodnet.model.Vec2.new(140.0, 120.0))
+    assert s.net.node_pos(t) == .Some(bloodnet.model.Vec2.new(340.0, 120.0))
+}
+
+test "shift dragging selected edge or waypoint handles translates the selection" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    s.show_minimap = false
+    s.tool = bloodnet.app.Tool.Select
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(300.0, 100.0))
+    let a = (s.net.add_arc(p, t) ?? bloodnet.model.NodeId.new(0u64))
+    let _ = s.net.insert_waypoint(a, 0u64, bloodnet.model.Vec2.new(200.0, 160.0))
+    s.set_selection_ids([p, t, a])
+    // Shift-drag on the waypoint handle translates nodes and waypoints together.
+    send(mut s, .PointerDown { x: 200.0, y: 160.0, button: ui.Button.Left, clicks: 1u32, mods: mods(true), vp_w: 800.0, vp_h: 600.0 })
+    assert s.drag is .Node { id, .. } && id == p
+    bloodnet.app.on_move(mut s, 230.0, 180.0)
+    send(mut s, .PointerUp { x: 230.0, y: 180.0, shift: true, button: ui.Button.Left })
+    assert s.net.node_pos(p) == .Some(bloodnet.model.Vec2.new(130.0, 120.0))
+    assert s.net.node_pos(t) == .Some(bloodnet.model.Vec2.new(330.0, 120.0))
+    let .Some(arc) = s.net.find_arc(a) else { assert false; return }
+    assert arc.waypoints[0u64] == bloodnet.model.Vec2.new(230.0, 180.0)
+
+    // With only the edge selected, Shift-drag on its body translates its waypoints.
+    let s2 = bloodnet.app.State.new()
+    s2.vp_w = 800.0
+    s2.vp_h = 600.0
+    s2.show_minimap = false
+    s2.tool = bloodnet.app.Tool.Select
+    let p2 = s2.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let t2 = s2.net.add_transition(bloodnet.model.Vec2.new(300.0, 100.0))
+    let a2 = (s2.net.add_arc(p2, t2) ?? bloodnet.model.NodeId.new(0u64))
+    let _ = s2.net.insert_waypoint(a2, 0u64, bloodnet.model.Vec2.new(200.0, 160.0))
+    s2.select(.Some(a2))
+    send(mut s2, .PointerDown { x: 150.0, y: 130.0, button: ui.Button.Left, clicks: 1u32, mods: mods(true), vp_w: 800.0, vp_h: 600.0 })
+    assert s2.drag is .Translate { .. }
+    bloodnet.app.on_move(mut s2, 180.0, 150.0)
+    send(mut s2, .PointerUp { x: 180.0, y: 150.0, shift: true, button: ui.Button.Left })
+    let .Some(arc2) = s2.net.find_arc(a2) else { assert false; return }
+    assert arc2.waypoints[0u64] == bloodnet.model.Vec2.new(230.0, 180.0)
+    assert s2.net.node_pos(p2) == .Some(bloodnet.model.Vec2.new(100.0, 100.0))
+}
+
+test "shift translation moves selected edge waypoints even when only one endpoint is selected" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    s.show_minimap = false
+    s.tool = bloodnet.app.Tool.Select
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(300.0, 100.0))
+    let a = (s.net.add_arc(p, t) ?? bloodnet.model.NodeId.new(0u64))
+    let _ = s.net.insert_waypoint(a, 0u64, bloodnet.model.Vec2.new(200.0, 160.0))
+    s.set_selection_ids([p, a])
+    send(mut s, .PointerDown { x: 200.0, y: 160.0, button: ui.Button.Left, clicks: 1u32, mods: mods(true), vp_w: 800.0, vp_h: 600.0 })
+    assert s.drag is .Node { id, all_edges, .. } && id == p && all_edges
+    bloodnet.app.on_move(mut s, 230.0, 180.0)
+    send(mut s, .PointerUp { x: 230.0, y: 180.0, shift: true, button: ui.Button.Left })
+    assert s.net.node_pos(p) == .Some(bloodnet.model.Vec2.new(130.0, 120.0))
+    assert s.net.node_pos(t) == .Some(bloodnet.model.Vec2.new(300.0, 100.0))
+    let .Some(arc) = s.net.find_arc(a) else { assert false; return }
+    assert arc.waypoints[0u64] == bloodnet.model.Vec2.new(230.0, 180.0)
+}
+
+test "mousedown on a selected edge starts translation without resetting selection" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    s.show_minimap = false
+    s.tool = bloodnet.app.Tool.Select
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(300.0, 100.0))
+    let a = (s.net.add_arc(p, t) ?? bloodnet.model.NodeId.new(0u64))
+    let _ = s.net.insert_waypoint(a, 0u64, bloodnet.model.Vec2.new(200.0, 160.0))
+    s.set_selection_ids([p, t, a])
+    down(mut s, 150.0, 130.0, false)
+    assert s.drag is .Node { .. }
+    assert s.selected_ids().len() == 3u64
+    bloodnet.app.on_move(mut s, 180.0, 150.0)
+    up(mut s, 180.0, 150.0)
+    assert s.selected_ids().len() == 3u64
+    assert s.net.node_pos(p) == .Some(bloodnet.model.Vec2.new(130.0, 120.0))
+    assert s.net.node_pos(t) == .Some(bloodnet.model.Vec2.new(330.0, 120.0))
+    let .Some(arc) = s.net.find_arc(a) else { assert false; return }
+    assert arc.waypoints[0u64] == bloodnet.model.Vec2.new(230.0, 180.0)
+
+    let s2 = bloodnet.app.State.new()
+    s2.vp_w = 800.0
+    s2.vp_h = 600.0
+    s2.show_minimap = false
+    s2.tool = bloodnet.app.Tool.Select
+    let p2 = s2.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let t2 = s2.net.add_transition(bloodnet.model.Vec2.new(300.0, 100.0))
+    let a2 = (s2.net.add_arc(p2, t2) ?? bloodnet.model.NodeId.new(0u64))
+    let _ = s2.net.insert_waypoint(a2, 0u64, bloodnet.model.Vec2.new(200.0, 160.0))
+    s2.select(.Some(a2))
+    down(mut s2, 150.0, 130.0, false)
+    assert s2.drag is .Translate { .. }
+    assert s2.selection == .Some(a2)
+    bloodnet.app.on_move(mut s2, 180.0, 150.0)
+    up(mut s2, 180.0, 150.0)
+    let .Some(arc2) = s2.net.find_arc(a2) else { assert false; return }
+    assert arc2.waypoints[0u64] == bloodnet.model.Vec2.new(230.0, 180.0)
+}
+
+test "annotation color is selectable and stored on new scribbles" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    s.show_minimap = false
+    s.tool = bloodnet.app.Tool.Annotate
+    assert s.annotation_color == 3u8
+    send(mut s, .SetAnnotationColor { color: 6u8 })
+    assert s.annotation_color == 6u8
+    send(mut s, .SetAnnotationColor { color: 99u8 })
+    assert s.annotation_color == 6u8
+    down(mut s, 200.0, 200.0, false)
+    bloodnet.app.on_move(mut s, 230.0, 220.0)
+    up(mut s, 230.0, 220.0)
+    assert s.net.annotations.len() == 1u64 && s.net.annotations[0u64].color == 6u8
+    let text = bloodnet.persist.encode(s.net)
+    let .Some(back) = bloodnet.persist.decode(text) else { assert false; return }
+    assert back.annotations[0u64].color == 6u8
 }

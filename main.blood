@@ -58,6 +58,15 @@ pub fn draw(s: bloodnet.app.State, mut v: ui.View<bloodnet.app.Msg>) {
         v.key(ui.KeyIn.Char { ch: bloodnet.keys.K_V }, ui.Mods { cmd: true }, bloodnet.app.Msg.Key { key: ui.KeyIn.Char { ch: bloodnet.keys.K_V }, mods: ui.Mods { cmd: true }, vp_w: cw, vp_h: ch })
         v.key(ui.KeyIn.Char { ch: bloodnet.keys.K_SHIFT_V }, ui.Mods { ctrl: true, shift: true }, bloodnet.app.Msg.Key { key: ui.KeyIn.Char { ch: bloodnet.keys.K_SHIFT_V }, mods: ui.Mods { ctrl: true, shift: true }, vp_w: cw, vp_h: ch })
         v.key(ui.KeyIn.Char { ch: bloodnet.keys.K_SHIFT_V }, ui.Mods { cmd: true, shift: true }, bloodnet.app.Msg.Key { key: ui.KeyIn.Char { ch: bloodnet.keys.K_SHIFT_V }, mods: ui.Mods { cmd: true, shift: true }, vp_w: cw, vp_h: ch })
+        v.key(ui.KeyIn.Char { ch: bloodnet.keys.K_Z }, ui.Mods { ctrl: true }, bloodnet.app.Msg.Key { key: ui.KeyIn.Char { ch: bloodnet.keys.K_Z }, mods: ui.Mods { ctrl: true }, vp_w: cw, vp_h: ch })
+        v.key(ui.KeyIn.Char { ch: bloodnet.keys.K_Z }, ui.Mods { cmd: true }, bloodnet.app.Msg.Key { key: ui.KeyIn.Char { ch: bloodnet.keys.K_Z }, mods: ui.Mods { cmd: true }, vp_w: cw, vp_h: ch })
+        v.key(ui.KeyIn.Char { ch: bloodnet.keys.K_SHIFT_Z }, ui.Mods { ctrl: true, shift: true }, bloodnet.app.Msg.Key { key: ui.KeyIn.Char { ch: bloodnet.keys.K_SHIFT_Z }, mods: ui.Mods { ctrl: true, shift: true }, vp_w: cw, vp_h: ch })
+        v.key(ui.KeyIn.Char { ch: bloodnet.keys.K_SHIFT_Z }, ui.Mods { cmd: true, shift: true }, bloodnet.app.Msg.Key { key: ui.KeyIn.Char { ch: bloodnet.keys.K_SHIFT_Z }, mods: ui.Mods { cmd: true, shift: true }, vp_w: cw, vp_h: ch })
+        v.key(ui.KeyIn.Char { ch: bloodnet.keys.K_Y }, ui.Mods { ctrl: true }, bloodnet.app.Msg.Key { key: ui.KeyIn.Char { ch: bloodnet.keys.K_Y }, mods: ui.Mods { ctrl: true }, vp_w: cw, vp_h: ch })
+        v.key(ui.KeyIn.Char { ch: bloodnet.keys.K_Y }, ui.Mods { cmd: true }, bloodnet.app.Msg.Key { key: ui.KeyIn.Char { ch: bloodnet.keys.K_Y }, mods: ui.Mods { cmd: true }, vp_w: cw, vp_h: ch })
+        v.key(ui.KeyIn.Char { ch: bloodnet.keys.K_SHIFT_Y }, ui.Mods { ctrl: true, shift: true }, bloodnet.app.Msg.Key { key: ui.KeyIn.Char { ch: bloodnet.keys.K_SHIFT_Y }, mods: ui.Mods { ctrl: true, shift: true }, vp_w: cw, vp_h: ch })
+        v.key(ui.KeyIn.Char { ch: bloodnet.keys.K_SHIFT_Y }, ui.Mods { cmd: true, shift: true }, bloodnet.app.Msg.Key { key: ui.KeyIn.Char { ch: bloodnet.keys.K_SHIFT_Y }, mods: ui.Mods { cmd: true, shift: true }, vp_w: cw, vp_h: ch })
+        v.key(ui.KeyIn.Escape, ui.Mods {}, bloodnet.app.Msg.Key { key: ui.KeyIn.Escape, mods: ui.Mods {}, vp_w: cw, vp_h: ch })
         v.key(ui.KeyIn.Delete, ui.Mods {}, bloodnet.app.Msg.Key { key: ui.KeyIn.Delete, mods: ui.Mods {}, vp_w: cw, vp_h: ch })
         v.key(ui.KeyIn.Backspace, ui.Mods {}, bloodnet.app.Msg.Key { key: ui.KeyIn.Backspace, mods: ui.Mods {}, vp_w: cw, vp_h: ch })
         // Full-window canvas with the UI panels floating above it.
@@ -72,6 +81,13 @@ pub fn draw(s: bloodnet.app.State, mut v: ui.View<bloodnet.app.Msg>) {
                     let layer = i
                     v.canvas("elems${i}", ui.Size { w: cw, h: ch }, |mut c, _| {
                         bloodnet.draw.paint_element_layer_faded(s.net, view_cam, s.show_styles, layer, fill_kind, spacer_fade, mut c)
+                    })
+                }
+                let annotation_layers = bloodnet.draw.annotation_layers(s)
+                for i in 0..annotation_layers {
+                    let layer = i
+                    v.canvas("annotations${i}", ui.Size { w: cw, h: ch }, |mut c, _| {
+                        bloodnet.draw.paint_annotation_layer(s, view_cam, layer, mut c)
                     })
                 }
                 let text_areas = bloodnet.draw.text_areas(s, view_cam)
@@ -183,6 +199,10 @@ pub fn draw(s: bloodnet.app.State, mut v: ui.View<bloodnet.app.Msg>) {
         // Floating vertical tool rail on the left.
         v.col("rail_slot", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: margin, top: top_offset } }) { mut v =>
             bloodnet.toolbar(s, cw, ch, mut v)
+        }
+        // Floating options bar for the active tool, next to the rail in the top-left corner.
+        v.col("tool_options_slot", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: margin + 52.0 + gap, top: top_offset } }) { mut v =>
+            bloodnet.tool_options(s, mut v)
         }
         // Floating inspector on the right (or floating bottom drawer when compact).
         if !compact {
@@ -476,7 +496,7 @@ pub fn canvas_label_editor_sized(
     let text_w = v.measure_text(field.value, font)
     // The field's text starts 4pt inside its box; anchor the box so its text origin aligns
     // with the centered non-editing label's text origin.
-    let width = std.num.max<f32>(text_w + 8.0, 24.0)
+    let width = std.num.max<f32>(text_w + 8.0, font_size + 8.0)
     let field_h = std.num.max<f32>(font_size * 1.7, 1.0)
     let line_h = font_size * (16.0 / 14.0)
     let left = x - text_w * 0.5 - 4.0
@@ -584,7 +604,7 @@ pub fn canvas_inscription_editor(
     let size = bloodnet.view.inscription_display_size_zoom(ins, view.styled, cam.zoom)
     let font = bloodnet.theme.font_mono(size)
     let text_w = v.measure_text(field.value, font)
-    let width = std.num.max<f32>(text_w + 8.0, 24.0)
+    let width = std.num.max<f32>(text_w + 8.0, size + 8.0)
     // The field's text starts 4pt inside its box; line it up with the left-aligned text.
     let left = pos.x - 4.0
     let field_h = std.num.max<f32>(size * 1.7, 1.0)
@@ -1532,7 +1552,11 @@ priv fn inspector(
                         if s.net.inscription_count(item) > 0u64 { any_inscriptions = true }
                     }
                     v.col("multisel", ui.Box { gap: 10.0 }) { mut v =>
-                        v.text("title", "${count} selected", title)
+                        v.row("multisel_head", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                            v.text("title", "${count} selected", title)
+                            v.space()
+                            v.button_styled("delete_all", "Delete selection", del, bloodnet.app.Msg.DeleteSelection)
+                        }
                         v.col("general_section", ui.Box { gap: 8.0 }) { mut v =>
                             v.text("heading", "General", section_heading)
                             warnings_section(warnings, s.selected_ids(), mut v)
@@ -1542,7 +1566,6 @@ priv fn inspector(
                             if any_inscriptions {
                                 v.button_styled("realign_all", "Realign inscriptions", btn, bloodnet.app.Msg.RealignInscriptions)
                             }
-                            v.button_styled("delete_all", "Delete selection", del, bloodnet.app.Msg.DeleteSelection)
                         }
                         if arc_count > 0u64 {
                             if first_selected_arc(s) is .Some(arc) {

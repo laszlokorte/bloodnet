@@ -47,9 +47,36 @@ if [ "$got_js" -ne 1 ]; then
   exit 1
 fi
 
+# WebGPU renderer loads `ui.wgsl` next to render.js; it is the same single-source WGSL as the
+# native Linux shader.
+got_wgsl=0
+if [ -n "$src" ] && git -C "$src" rev-parse --quiet --verify "refs/tags/$ref" >/dev/null 2>&1; then
+  if git -C "$src" show "$ref:pkg/ui/linux/shaders.wgsl.inc" > "$tmp_js/ui.wgsl" 2>/dev/null; then got_wgsl=1; fi
+fi
+if [ "$got_wgsl" -ne 1 ]; then
+  if curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/$ref/pkg/ui/linux/shaders.wgsl.inc" -o "$tmp_js/ui.wgsl" 2>/dev/null; then got_wgsl=1; fi
+fi
+if [ "$got_wgsl" -ne 1 ]; then
+  echo "web/build.sh: could not fetch ui shader (ui.wgsl) for $ref; set BLOOD_SRC to a Blood checkout" >&2
+  exit 1
+fi
+
 mkdir -p "$out"
 "$blood" build bloodnet.web --emit cdylib --target wasm32-unknown-unknown -o "$out/surface.wasm"
-cp "$tmp_js"/abi.js "$tmp_js"/trap.js "$tmp_js"/host.js "$tmp_js"/window.js "$tmp_js"/render.js "$tmp_js"/editor.js "$out/"
+cp "$tmp_js"/abi.js "$tmp_js"/trap.js "$tmp_js"/host.js "$tmp_js"/window.js "$tmp_js"/render.js "$tmp_js"/editor.js "$tmp_js"/ui.wgsl "$out/"
+
+# The WebGPU renderer is much slower than the Canvas 2D path in current browsers. Keep it
+# available behind `?webgpu` but default to Canvas 2D so no shader is fetched at startup.
+python3 - "$out/render.js" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = "export async function renderer(back, fail, overlay = null) {\n  if (typeof navigator !== 'undefined' && navigator.gpu) {"
+new = "export async function renderer(back, fail, overlay = null) {\n  // WebGPU is opt-in (`?webgpu`); Canvas 2D is faster in current browsers.\n  if (typeof navigator !== 'undefined' && navigator.gpu && new URLSearchParams(globalThis.location?.search ?? '').has('webgpu')) {"
+if s.count(old) != 1:
+    raise SystemExit("Unexpected renderer entry in render.js")
+open(p, 'w').write(s.replace(old, new, 1))
+PY
 cp "$here/index.html" "$out/"
 cp "$here/favicon.svg" "$out/"
 
@@ -536,8 +563,10 @@ renderer.write_text(r)
 window_path = Path(p).with_name('window.js')
 w = window_path.read_text()
 w = patch(w, "  return {\n    get dead() { return dead },", """  const PERSIST_KEY = 'bloodnet.drawing'
+  const TOOL_KEY = 'bloodnet.tool'
   let persistTimer = 0
   let lastPersisted = null
+  let lastTool = null
   function persistSaveNow() {
     if (dead) return
     try {
@@ -565,6 +594,17 @@ w = patch(w, "  return {\n    get dead() { return dead },", """  const PERSIST_K
       }
     } catch {}
   }
+  function persistTool() {
+    if (dead) return
+    try {
+      if (typeof sessionStorage === 'undefined' || typeof e.surface_tool !== 'function') return
+      const code = e.surface_tool(handle) >>> 0
+      if (code !== lastTool) {
+        sessionStorage.setItem(TOOL_KEY, String(code))
+        lastTool = code
+      }
+    } catch {}
+  }
   function schedulePersist() {
     if (persistTimer || typeof setTimeout !== 'function') return
     persistTimer = setTimeout(() => { persistTimer = 0; persistSaveNow() }, 200)
@@ -575,6 +615,7 @@ w = patch(w, "  return {\n    get dead() { return dead },", """  const PERSIST_K
       persistTimer = 0
     }
     persistSaveNow()
+    persistTool()
   }
   const onPageHide = () => flushPersist()
   const onVisibility = () => {
@@ -606,6 +647,15 @@ w = patch(w, "  return {\n    get dead() { return dead },", """  const PERSIST_K
       }
     }
   } catch {}
+  try {
+    if (typeof sessionStorage !== 'undefined' && typeof e.set_surface_tool === 'function') {
+      const savedTool = sessionStorage.getItem(TOOL_KEY)
+      if (savedTool !== null) {
+        const code = Number(savedTool)
+        if (Number.isInteger(code) && code >= 0 && e.set_surface_tool(handle, code)) lastTool = code
+      }
+    }
+  } catch {}
 
   return {
     get dead() { return dead },""")
@@ -621,6 +671,7 @@ w = patch(w, """          runBytes: viewBytes(planes.runs, nr),
           runs,
         }
       })
+      if (kind !== 0) persistTool()
       schedulePersist()
       handleFileRequest()
       return frame

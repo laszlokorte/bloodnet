@@ -58,6 +58,22 @@ pub fn export_surface_svg(handle: u64, mut out: [u8]) -> u32 {
     if n > 4294967295u64 { 4294967295u32 } else { n.to_u32() }
 }
 
+/// Numeric code of the currently selected canvas tool (stored in sessionStorage by the host).
+@export("surface_tool")
+pub fn surface_tool(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    bloodnet.app.Tool.code(s.model.tool).to_u32()
+}
+
+/// Restores the selected canvas tool from its numeric code.
+@export("set_surface_tool")
+pub fn set_surface_tool(handle: u64, code: u32) -> bool {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return false }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    s.model.set_tool_code(code)
+}
+
 /// Consumes a pending file action: 0 none, 1 save JSON, 2 import JSON, 3 export SVG.
 @export("take_surface_file_request")
 pub fn take_surface_file_request(handle: u64) -> u32 {

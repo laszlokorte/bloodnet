@@ -6,6 +6,7 @@ pub const K_C: u32 = 99u32
 pub const K_D: u32 = 100u32
 pub const K_E: u32 = 101u32
 pub const K_F: u32 = 102u32
+pub const K_L: u32 = 108u32
 pub const K_M: u32 = 109u32
 pub const K_P: u32 = 112u32
 pub const K_S: u32 = 115u32
