@@ -1,0 +1,288 @@
+/// Validation of labels and inscriptions. Invalid text is allowed in the model; the
+/// validator reports warnings that are marked on the canvas and explained in the sidebar.
+namespace bloodnet.validate
+
+@derive(Copy, Eq, Show)
+pub enum WarningTarget {
+    Label
+    Inscription { index: u64 }
+    Arc
+}
+
+@derive(Eq, Show)
+pub struct Warning {
+    pub owner: bloodnet.model.NodeId
+    pub target: WarningTarget
+    pub message: str
+}
+
+/// How an arc's end tips make its inscriptions behave from the transition's perspective.
+@derive(Copy, Eq, Show)
+priv enum ArcRole { Pattern, ListPattern, Expression, ListExpression, Invalid }
+
+priv struct Unit {
+    owner: bloodnet.model.NodeId
+    index: u64
+    binds: Vec<str>
+    pins: Vec<str>
+    rhs_free: Vec<str>
+}
+
+priv fn names_has(names: Vec<str>, name: str) -> bool {
+    for i in 0..names.len() {
+        if names[i] == name { return true }
+    }
+    false
+}
+
+priv fn first_missing(names: Vec<str>, bound: Vec<str>) -> str {
+    for i in 0..names.len() {
+        let name = names[i]
+        if !names_has(bound, name) { return name.clone() }
+    }
+    ""
+}
+
+priv fn push_warning(
+    mut out: Vec<Warning>,
+    owner: bloodnet.model.NodeId,
+    target: WarningTarget,
+    message: str,
+) {
+    out.push(Warning { owner, target, message: message.clone() })
+}
+
+priv fn requirements_ready(unit: Unit, available: Vec<str>) -> bool {
+    for pin in unit.pins {
+        if !names_has(available, pin) { return false }
+    }
+    for name in unit.rhs_free {
+        if !names_has(available, name) { return false }
+    }
+    true
+}
+
+fn label_warning_text(text: str) -> str {
+    bloodnet.syntax.label_error(text)
+}
+
+/// Tips ordered as (place end, transition end), or `.None` for a non-bipartite arc.
+priv fn arc_tips(
+    n: bloodnet.model.Net,
+    a: bloodnet.model.Arc,
+) -> Option<(bloodnet.model.ArcTip, bloodnet.model.ArcTip)> {
+    let from_kind = n.node_kind(a.from)
+    let to_kind = n.node_kind(a.to)
+    if from_kind == .Some(.Place) && to_kind == .Some(.Transition) {
+        return .Some((a.tip_from, a.tip_to))
+    }
+    if from_kind == .Some(.Transition) && to_kind == .Some(.Place) {
+        return .Some((a.tip_to, a.tip_from))
+    }
+    .None
+}
+
+priv fn arc_role(
+    place_tip: bloodnet.model.ArcTip,
+    transition_tip: bloodnet.model.ArcTip,
+) -> ArcRole {
+    if place_tip == .NoTip && transition_tip == .NoTip { return .Pattern }
+    if place_tip == .Single && transition_tip == .Single { return .Pattern }
+    if place_tip == .Single && transition_tip == .NoTip { return .Expression }
+    if place_tip == .NoTip && transition_tip == .Single { return .Pattern }
+    if place_tip == .Double && transition_tip == .NoTip { return .ListExpression }
+    if place_tip == .NoTip && transition_tip == .Double { return .ListPattern }
+    .Invalid
+}
+
+priv fn arc_role_of(n: bloodnet.model.Net, a: bloodnet.model.Arc) -> Option<ArcRole> {
+    let .Some((place_tip, transition_tip)) = arc_tips(n, a) else { return .None }
+    .Some(arc_role(place_tip, transition_tip))
+}
+
+priv fn check_pattern_inscriptions(
+    mut out: Vec<Warning>,
+    a: bloodnet.model.Arc,
+    require_list: bool,
+) {
+    for i in 0..a.inscriptions.len() {
+        let info = bloodnet.syntax.check_pattern(a.inscriptions[i].text)
+        if !info.ok {
+            push_warning(mut out, a.id, .Inscription { index: i }, info.message)
+        } else if require_list && !info.matches_list {
+            let msg = "A double-tipped arc into a transition requires a pattern that can match a list (for example [x, y], _ or a variable)."
+            push_warning(mut out, a.id, .Inscription { index: i }, msg)
+        }
+    }
+}
+
+priv fn check_expression_inscriptions(
+    mut out: Vec<Warning>,
+    a: bloodnet.model.Arc,
+    require_list: bool,
+) {
+    for i in 0..a.inscriptions.len() {
+        let info = bloodnet.syntax.check_expression(a.inscriptions[i].text)
+        if !info.ok {
+            push_warning(mut out, a.id, .Inscription { index: i }, info.message)
+        } else if require_list && !info.may_be_list {
+            let msg = "A double-tipped arc out of a transition requires an expression that can produce a list (for example [...], a variable or a list literal)."
+            push_warning(mut out, a.id, .Inscription { index: i }, msg)
+        }
+    }
+}
+
+/// All validation warnings for a net, in deterministic walk order.
+pub fn warnings(n: bloodnet.model.Net) -> Vec<Warning> {
+    let out: Vec<Warning> = []
+
+    for p in n.places {
+        let label_err = label_warning_text(p.label)
+        if label_err.len() > 0u64 {
+            push_warning(mut out, p.id, .Label, label_err)
+        }
+        for i in 0..p.inscriptions.len() {
+            let text = p.inscriptions[i].text
+            let info = bloodnet.syntax.check_expression(text)
+            if !info.ok {
+                push_warning(mut out, p.id, .Inscription { index: i }, info.message)
+            } else if !info.literal {
+                let free = first_missing(info.free, [])
+                if free.len() > 0u64 {
+                    let msg = "Place inscriptions must be literals; '${free}' is a free variable."
+                    push_warning(mut out, p.id, .Inscription { index: i }, msg)
+                } else {
+                    push_warning(mut out, p.id, .Inscription { index: i }, "Place inscriptions must be literals (number, string, atom, list or tuple).")
+                }
+            }
+        }
+    }
+
+    for t in n.transitions {
+        let label_err = label_warning_text(t.label)
+        if label_err.len() > 0u64 {
+            push_warning(mut out, t.id, .Label, label_err)
+        }
+        for i in 0..t.inscriptions.len() {
+            let info = bloodnet.syntax.check_transition(t.inscriptions[i].text)
+            if !info.ok {
+                push_warning(mut out, t.id, .Inscription { index: i }, info.message)
+            }
+        }
+    }
+
+    for a in n.arcs {
+        let .Some(role) = arc_role_of(n, a) else { continue }
+        match role {
+            .Invalid => {
+                let .Some((place_tip, transition_tip)) = arc_tips(n, a) else { continue }
+                let msg = if place_tip == .Double && transition_tip == .Double {
+                    "Double tips on both ends are not supported."
+                } else {
+                    "A double tip cannot be combined with a single tip on the other end."
+                }
+                push_warning(mut out, a.id, .Arc, msg)
+            }
+            .Pattern => check_pattern_inscriptions(mut out, a, false)
+            .ListPattern => check_pattern_inscriptions(mut out, a, true)
+            .Expression => check_expression_inscriptions(mut out, a, false)
+            .ListExpression => check_expression_inscriptions(mut out, a, true)
+        }
+    }
+
+    // Per-transition variable resolution across incoming patterns and transition bindings.
+    for t in n.transitions {
+        let units: Vec<Unit> = []
+        for a in n.arcs {
+            if a.from != t.id && a.to != t.id { continue }
+            let .Some(role) = arc_role_of(n, a) else { continue }
+            if role != .Pattern && role != .ListPattern { continue }
+            for i in 0..a.inscriptions.len() {
+                let pat = bloodnet.syntax.check_pattern(a.inscriptions[i].text)
+                if pat.ok {
+                    let empty: Vec<str> = []
+                    units.push(Unit {
+                        owner: a.id
+                        index: i
+                        binds: pat.binds
+                        pins: pat.pins
+                        rhs_free: empty
+                    })
+                }
+            }
+        }
+        for i in 0..t.inscriptions.len() {
+            let info = bloodnet.syntax.check_transition(t.inscriptions[i].text)
+            if info.ok && info.kind == .Binding {
+                units.push(Unit {
+                    owner: t.id
+                    index: i
+                    binds: info.binds
+                    pins: info.pins
+                    rhs_free: info.free
+                })
+            }
+        }
+
+        let resolved: Vec<bool> = []
+        for _ in 0..units.len() { resolved.push(false) }
+        let available: Vec<str> = []
+        let progress = true
+        while progress {
+            progress = false
+            for i in 0..units.len() {
+                if resolved[i] { continue }
+                if requirements_ready(units[i], available) {
+                    resolved[i] = true
+                    for bind in units[i].binds {
+                        if !names_has(available, bind) { available.push(bind.clone()) }
+                    }
+                    progress = true
+                }
+            }
+        }
+
+        for i in 0..units.len() {
+            if resolved[i] { continue }
+            let unit = units[i]
+            let missing = first_missing(unit.pins, available)
+            if missing.len() > 0u64 {
+                let msg = "Pinned variable ^${missing} cannot be resolved: it is unbound or part of a cyclic dependency."
+                push_warning(mut out, unit.owner, .Inscription { index: unit.index }, msg)
+            } else {
+                let var = first_missing(unit.rhs_free, available)
+                let msg = "Variable '${var}' cannot be resolved: it is unbound or part of a cyclic dependency."
+                push_warning(mut out, unit.owner, .Inscription { index: unit.index }, msg)
+            }
+        }
+
+        for i in 0..t.inscriptions.len() {
+            let info = bloodnet.syntax.check_transition(t.inscriptions[i].text)
+            if info.ok && info.kind == .Do {
+                let missing = first_missing(info.free, available)
+                if missing.len() > 0u64 {
+                    let msg = "Unbound variable '${missing}' in do expression."
+                    push_warning(mut out, t.id, .Inscription { index: i }, msg)
+                }
+            }
+        }
+
+        for a in n.arcs {
+            if a.from != t.id && a.to != t.id { continue }
+            let .Some(role) = arc_role_of(n, a) else { continue }
+            if role != .Expression && role != .ListExpression { continue }
+            for i in 0..a.inscriptions.len() {
+                let info = bloodnet.syntax.check_expression(a.inscriptions[i].text)
+                if info.ok {
+                    let missing = first_missing(info.free, available)
+                    if missing.len() > 0u64 {
+                        let msg = "Unbound variable '${missing}' on outgoing edge: bind it in an incoming pattern or transition inscription."
+                        push_warning(mut out, a.id, .Inscription { index: i }, msg)
+                    }
+                }
+            }
+        }
+    }
+
+    out
+}

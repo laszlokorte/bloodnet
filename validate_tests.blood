@@ -1,0 +1,234 @@
+namespace bloodnet.validate_tests
+
+
+fn has_owner(warnings: Vec<bloodnet.validate.Warning>, owner: bloodnet.model.NodeId) -> bool {
+    for i in 0..warnings.len() {
+        if warnings[i].owner == owner { return true }
+    }
+    false
+}
+
+fn has_message(warnings: Vec<bloodnet.validate.Warning>, owner: bloodnet.model.NodeId, part: str) -> bool {
+    for i in 0..warnings.len() {
+        if warnings[i].owner == owner && warnings[i].message.contains(part) { return true }
+    }
+    false
+}
+
+test "labels are validated as atom names except empty labels" {
+    let n = bloodnet.model.Net.new()
+    let p = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    assert bloodnet.validate.warnings(n).is_empty()
+    n.set_label(p, "bad label")
+    let ws = bloodnet.validate.warnings(n)
+    assert ws.len() == 1u64
+    assert ws[0].owner == p && ws[0].target == .Label
+    assert ws[0].message.contains("Label")
+    n.set_label(p, "p1")
+    assert bloodnet.validate.warnings(n).is_empty()
+}
+
+test "place inscriptions must be literal values" {
+    let n = bloodnet.model.Net.new()
+    let p = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let _ = n.add_inscription(p, 0.0, 20.0)
+    let _ = n.set_inscription_text(p, 0u64, "42")
+    assert bloodnet.validate.warnings(n).is_empty()
+    let _ = n.set_inscription_text(p, 0u64, "[1, {2, :a}]")
+    assert bloodnet.validate.warnings(n).is_empty()
+    let _ = n.set_inscription_text(p, 0u64, "x")
+    let ws = bloodnet.validate.warnings(n)
+    assert ws.len() == 1u64 && ws[0].owner == p
+    assert ws[0].target == .Inscription { index: 0u64 }
+    assert ws[0].message.contains("free variable")
+    let _ = n.set_inscription_text(p, 0u64, "1 + 2")
+    let ws2 = bloodnet.validate.warnings(n)
+    assert ws2.len() == 1u64 && ws2[0].message.contains("literals")
+    let _ = n.set_inscription_text(p, 0u64, "[1,")
+    let ws3 = bloodnet.validate.warnings(n)
+    assert ws3.len() == 1u64 && ws3[0].message.len() > 0u64
+}
+
+test "arc inscriptions are patterns into transitions and expressions out of them" {
+    let n = bloodnet.model.Net.new()
+    let p = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let t = n.add_transition(bloodnet.model.Vec2.new(200.0, 0.0))
+    let .Some(incoming) = n.add_arc(p, t) else { assert false; return }
+    let _ = n.add_inscription(incoming, 0.0, 20.0)
+    let _ = n.set_inscription_text(incoming, 0u64, "x")
+    let .Some(outgoing) = n.add_arc(t, p) else { assert false; return }
+    let _ = n.add_inscription(outgoing, 0.0, 20.0)
+    let _ = n.set_inscription_text(outgoing, 0u64, "x + 1")
+    assert bloodnet.validate.warnings(n).is_empty()
+
+    // A transition input cannot be an arbitrary expression.
+    let _ = n.set_inscription_text(incoming, 0u64, "x + 1")
+    let ws = bloodnet.validate.warnings(n)
+    assert ws.len() >= 1u64 && has_owner(ws, incoming)
+    assert has_message(ws, incoming, "pattern")
+}
+
+test "outgoing expressions need variables bound by incoming patterns or transition bindings" {
+    let n = bloodnet.model.Net.new()
+    let p = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let t = n.add_transition(bloodnet.model.Vec2.new(200.0, 0.0))
+    let .Some(outgoing) = n.add_arc(t, p) else { assert false; return }
+    let _ = n.add_inscription(outgoing, 0.0, 20.0)
+    let _ = n.set_inscription_text(outgoing, 0u64, "x")
+    let ws = bloodnet.validate.warnings(n)
+    assert ws.len() == 1u64 && ws[0].owner == outgoing
+    assert ws[0].message.contains("Unbound variable 'x'")
+
+    let _ = n.add_inscription(t, 20.0, 0.0)
+    let _ = n.set_inscription_text(t, 0u64, "x = 1")
+    assert bloodnet.validate.warnings(n).is_empty()
+
+    let _ = n.set_inscription_text(outgoing, 0u64, "x + 1")
+    assert bloodnet.validate.warnings(n).is_empty()
+}
+
+test "transition inscriptions validate syntax and do-expression free variables" {
+    let n = bloodnet.model.Net.new()
+    let t = n.add_transition(bloodnet.model.Vec2.new(0.0, 0.0))
+    let _ = n.add_inscription(t, 0.0, 20.0)
+    let _ = n.set_inscription_text(t, 0u64, "not valid")
+    let ws = bloodnet.validate.warnings(n)
+    assert ws.len() == 1u64 && ws[0].owner == t && ws[0].target == .Inscription { index: 0u64 }
+    let _ = n.set_inscription_text(t, 0u64, "do: x + 1")
+    let ws2 = bloodnet.validate.warnings(n)
+    assert ws2.len() == 1u64 && ws2[0].message.contains("Unbound variable 'x'")
+    let _ = n.add_inscription(t, 20.0, 0.0)
+    let _ = n.set_inscription_text(t, 1u64, "x = 2")
+    assert bloodnet.validate.warnings(n).is_empty()
+}
+
+test "pinned variables in incoming patterns must be topologically resolvable" {
+    let n = bloodnet.model.Net.new()
+    let p1 = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let p2 = n.add_place(bloodnet.model.Vec2.new(0.0, 100.0))
+    let t = n.add_transition(bloodnet.model.Vec2.new(200.0, 50.0))
+    // Add the pinning edge first; ordering in storage must not matter.
+    let .Some(pinned) = n.add_arc(p2, t) else { assert false; return }
+    let _ = n.add_inscription(pinned, 0.0, 20.0)
+    let _ = n.set_inscription_text(pinned, 0u64, "^x")
+    let .Some(binder) = n.add_arc(p1, t) else { assert false; return }
+    let _ = n.add_inscription(binder, 0.0, 20.0)
+    let _ = n.set_inscription_text(binder, 0u64, "x")
+    assert bloodnet.validate.warnings(n).is_empty()
+
+    let _ = n.set_inscription_text(binder, 0u64, "y")
+    let ws = bloodnet.validate.warnings(n)
+    assert ws.len() == 1u64 && ws[0].owner == pinned
+    assert ws[0].message.contains("Pinned variable ^x")
+}
+
+test "transition binding pins can resolve against incoming patterns and each other" {
+    let n = bloodnet.model.Net.new()
+    let p = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let t = n.add_transition(bloodnet.model.Vec2.new(200.0, 0.0))
+    let .Some(incoming) = n.add_arc(p, t) else { assert false; return }
+    let _ = n.add_inscription(incoming, 0.0, 20.0)
+    let _ = n.set_inscription_text(incoming, 0u64, "x")
+    let _ = n.add_inscription(t, 20.0, 0.0)
+    let _ = n.set_inscription_text(t, 0u64, "^x = 1")
+    assert bloodnet.validate.warnings(n).is_empty()
+
+    let m = bloodnet.model.Net.new()
+    let tm = m.add_transition(bloodnet.model.Vec2.new(0.0, 0.0))
+    let _ = m.add_inscription(tm, 0.0, 20.0)
+    let _ = m.set_inscription_text(tm, 0u64, "y = x + 1")
+    let _ = m.add_inscription(tm, 20.0, 40.0)
+    let _ = m.set_inscription_text(tm, 1u64, "x = 1")
+    assert bloodnet.validate.warnings(m).is_empty()
+}
+
+test "cyclic pinned pattern dependencies are reported" {
+    let n = bloodnet.model.Net.new()
+    let p1 = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let p2 = n.add_place(bloodnet.model.Vec2.new(0.0, 100.0))
+    let t = n.add_transition(bloodnet.model.Vec2.new(200.0, 50.0))
+    let .Some(a1) = n.add_arc(p1, t) else { assert false; return }
+    let _ = n.add_inscription(a1, 0.0, 20.0)
+    let _ = n.set_inscription_text(a1, 0u64, "{^y, x}")
+    let .Some(a2) = n.add_arc(p2, t) else { assert false; return }
+    let _ = n.add_inscription(a2, 0.0, 20.0)
+    let _ = n.set_inscription_text(a2, 0u64, "{^x, y}")
+    let ws = bloodnet.validate.warnings(n)
+    assert ws.len() == 2u64
+    assert has_owner(ws, a1) && has_owner(ws, a2)
+}
+
+test "arc end tips select pattern or expression roles and reject mixed double and single tips" {
+    let n = bloodnet.model.Net.new()
+    let p = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let t = n.add_transition(bloodnet.model.Vec2.new(200.0, 0.0))
+    let .Some(a) = n.add_arc(p, t) else { assert false; return }
+    let _ = n.add_inscription(a, 0.0, 20.0)
+
+    // Both ends no tip: pattern, like an incoming edge.
+    let _ = n.set_arc_tip_kind(a, .To, .NoTip)
+    let _ = n.set_inscription_text(a, 0u64, "x + 1")
+    let ws0 = bloodnet.validate.warnings(n)
+    assert ws0.len() >= 1u64 && has_owner(ws0, a) && has_message(ws0, a, "pattern")
+    let _ = n.set_inscription_text(a, 0u64, "x")
+    assert bloodnet.validate.warnings(n).is_empty()
+
+    // Single tip on both ends: pattern as well.
+    let _ = n.set_arc_tip_kind(a, .From, .Single)
+    let _ = n.set_arc_tip_kind(a, .To, .Single)
+    let _ = n.set_inscription_text(a, 0u64, "x + 1")
+    assert has_message(bloodnet.validate.warnings(n), a, "pattern")
+
+    // Double tip at the transition end, none at the place end: list-matching pattern.
+    let _ = n.set_arc_tip_kind(a, .From, .NoTip)
+    let _ = n.set_arc_tip_kind(a, .To, .Double)
+    let _ = n.set_inscription_text(a, 0u64, "42")
+    let ws_list = bloodnet.validate.warnings(n)
+    assert ws_list.len() == 1u64 && ws_list[0].owner == a && ws_list[0].message.contains("list")
+    let _ = n.set_inscription_text(a, 0u64, "[x, y]")
+    assert bloodnet.validate.warnings(n).is_empty()
+
+    // Double tip at the place end, none at the transition end: list-producing expression.
+    let _ = n.set_arc_tip_kind(a, .From, .Double)
+    let _ = n.set_arc_tip_kind(a, .To, .NoTip)
+    let _ = n.set_inscription_text(a, 0u64, "42")
+    let ws_expr = bloodnet.validate.warnings(n)
+    assert ws_expr.len() == 1u64 && ws_expr[0].owner == a && ws_expr[0].message.contains("list")
+    let _ = n.set_inscription_text(a, 0u64, "[1, 2]")
+    assert bloodnet.validate.warnings(n).is_empty()
+
+    // Double + single is not allowed at all.
+    let _ = n.set_arc_tip_kind(a, .From, .Double)
+    let _ = n.set_arc_tip_kind(a, .To, .Single)
+    let ws_bad = bloodnet.validate.warnings(n)
+    assert ws_bad.len() == 1u64 && ws_bad[0].owner == a && ws_bad[0].target == .Arc
+    assert ws_bad[0].message.contains("double tip")
+
+    // Double on both ends is rejected as well.
+    let _ = n.set_arc_tip_kind(a, .From, .Double)
+    let _ = n.set_arc_tip_kind(a, .To, .Double)
+    let ws_bad2 = bloodnet.validate.warnings(n)
+    assert ws_bad2.len() == 1u64 && ws_bad2[0].owner == a && ws_bad2[0].target == .Arc
+}
+
+test "transition variable resolution follows tip roles regardless of stored direction" {
+    let n = bloodnet.model.Net.new()
+    let p1 = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let p2 = n.add_place(bloodnet.model.Vec2.new(0.0, 100.0))
+    let t = n.add_transition(bloodnet.model.Vec2.new(200.0, 50.0))
+    // Stored transition -> place, but a single tip on the transition end makes it an incoming pattern.
+    let .Some(incoming) = n.add_arc(t, p1) else { assert false; return }
+    let _ = n.set_arc_tip_kind(incoming, .From, .Single)
+    let _ = n.set_arc_tip_kind(incoming, .To, .NoTip)
+    let _ = n.add_inscription(incoming, 0.0, 20.0)
+    let _ = n.set_inscription_text(incoming, 0u64, "x")
+    // Both ends no tip is an incoming pattern too, even stored place -> transition.
+    let .Some(symmetric) = n.add_arc(p2, t) else { assert false; return }
+    let _ = n.set_arc_tip_kind(symmetric, .To, .NoTip)
+    let _ = n.add_inscription(symmetric, 0.0, 20.0)
+    let _ = n.set_inscription_text(symmetric, 0u64, "y")
+    let .Some(outgoing) = n.add_arc(t, p2) else { assert false; return }
+    let _ = n.add_inscription(outgoing, 0.0, 20.0)
+    let _ = n.set_inscription_text(outgoing, 0u64, "x + y")
+    assert bloodnet.validate.warnings(n).is_empty()
+}

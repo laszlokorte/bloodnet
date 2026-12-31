@@ -9,8 +9,9 @@ struct WebState {
 
 @export("open_surface")
 pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
+    let model = bloodnet.app.State.with_example()
     std.hot.box_new<WebState>(WebState {
-        model: bloodnet.app.State.with_example()
+        model
         surface: ui.web.Surface.open<bloodnet.app.Msg>(width, height, reduced)
     })
 }
@@ -26,9 +27,7 @@ pub fn load_surface_json(handle: u64, data: [u8]) -> bool {
     let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return false }
     defer { std.hot.box_put<WebState>(handle, move s) }
     let text = try { std.text.from_utf8_slice(data)? } catch { std.Malformed => return false }
-    let .Some(net) = bloodnet.persist.decode(text) else { return false }
-    s.model.load_document(move net)
-    true
+    s.model.import_json(text)
 }
 
 /// Serializes the current document into the host-provided byte buffer; returns its full size.
@@ -36,13 +35,42 @@ pub fn load_surface_json(handle: u64, data: [u8]) -> bool {
 pub fn save_surface_json(handle: u64, mut out: [u8]) -> u32 {
     let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
     defer { std.hot.box_put<WebState>(handle, move s) }
-    let bytes = std.bytes.of_str(bloodnet.persist.encode(s.model.net))
+    let bytes = std.bytes.of_str(s.model.export_json())
     let src = bytes.view_of()
     let n = src.len()
     if out.len() >= n && n > 0u64 {
         let _ = std.slice.copy_from<u8>(mut out, src)
     }
     if n > 4294967295u64 { 4294967295u32 } else { n.to_u32() }
+}
+
+/// Serializes the drawing as SVG into the host buffer; returns its full size.
+@export("export_surface_svg")
+pub fn export_surface_svg(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    let bytes = std.bytes.of_str(s.model.export_svg())
+    let src = bytes.view_of()
+    let n = src.len()
+    if out.len() >= n && n > 0u64 {
+        let _ = std.slice.copy_from<u8>(mut out, src)
+    }
+    if n > 4294967295u64 { 4294967295u32 } else { n.to_u32() }
+}
+
+/// Consumes a pending file action: 0 none, 1 save JSON, 2 import JSON, 3 export SVG.
+@export("take_surface_file_request")
+pub fn take_surface_file_request(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    match s.model.take_file_request() {
+        .Some(request) => match request {
+            .SaveJson => 1u32
+            .ImportJson => 2u32
+            .ExportSvg => 3u32
+        }
+        .None => 0u32
+    }
 }
 
 @export("step_surface")

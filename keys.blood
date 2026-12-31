@@ -8,6 +8,7 @@ pub const K_E: u32 = 101u32
 pub const K_F: u32 = 102u32
 pub const K_M: u32 = 109u32
 pub const K_P: u32 = 112u32
+pub const K_S: u32 = 115u32
 pub const K_T: u32 = 116u32
 pub const K_V: u32 = 118u32
 pub const K_X: u32 = 120u32

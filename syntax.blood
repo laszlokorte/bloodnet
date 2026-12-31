@@ -1,0 +1,592 @@
+/// Small Elixir-like syntax layer for labels and inscriptions. It parses a deliberately
+/// small subset (literals, variables, lists, tuples, arithmetic and patterns) and reports
+/// free variables, bindings and pinned variables for the net validator.
+namespace bloodnet.syntax
+
+pub struct ExprInfo {
+    pub ok: bool = false
+    pub free: Vec<str> = []
+    pub literal: bool = false
+    pub numeric: bool = false
+    /// True when the expression can produce a list value (a list literal or a variable).
+    pub may_be_list: bool = false
+    pub message: str = ""
+}
+
+pub struct PatternInfo {
+    pub ok: bool = false
+    pub binds: Vec<str> = []
+    pub pins: Vec<str> = []
+    /// True when the pattern can match some list value.
+    pub matches_list: bool = false
+    pub message: str = ""
+}
+
+@derive(Copy, Eq, Show)
+pub enum TransitionKind { Binding, Do }
+
+pub struct TransitionInfo {
+    pub ok: bool = false
+    pub kind: TransitionKind = TransitionKind.Binding
+    pub binds: Vec<str> = []
+    pub pins: Vec<str> = []
+    pub free: Vec<str> = []
+    pub message: str = ""
+}
+
+priv struct Parser {
+    text: str
+    pos: u64
+}
+
+priv fn Parser.new(text: str) -> Parser {
+    Parser { text: text.clone(), pos: 0u64 }
+}
+
+priv fn Parser.at_end(p: Parser) -> bool {
+    p.pos >= p.text.len()
+}
+
+priv fn Parser.peek(p: Parser) -> u8 {
+    if p.pos < p.text.len() { p.text.byte(p.pos) } else { 0u8 }
+}
+
+priv fn Parser.peek_at(p: Parser, offset: u64) -> u8 {
+    let i = p.pos + offset
+    if i < p.text.len() { p.text.byte(i) } else { 0u8 }
+}
+
+priv fn Parser.advance(mut p: Parser) {
+    if p.pos < p.text.len() { p.pos += 1u64 }
+}
+
+fn is_ws(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+fn is_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+fn is_lower(b: u8) -> bool {
+    b >= 97u8 && b <= 122u8
+}
+
+fn is_upper(b: u8) -> bool {
+    b >= 65u8 && b <= 90u8
+}
+
+fn is_ident_start(b: u8) -> bool {
+    is_lower(b) || is_upper(b) || b == 95u8
+}
+
+fn is_ident_char(b: u8) -> bool {
+    is_ident_start(b) || is_digit(b) || b == 64u8 || b == 63u8 || b == 33u8
+}
+
+priv fn Parser.skip_ws(mut p: Parser) {
+    let again = true
+    while again {
+        again = false
+        while !Parser.at_end(p) && is_ws(Parser.peek(p)) {
+            Parser.advance(mut p)
+        }
+        if Parser.peek(p) == 35u8 {
+            while !Parser.at_end(p) && Parser.peek(p) != 10u8 {
+                Parser.advance(mut p)
+            }
+            again = true
+        }
+    }
+}
+
+priv fn Parser.read_ident(mut p: Parser) -> str {
+    let start = p.pos
+    while !Parser.at_end(p) && is_ident_char(Parser.peek(p)) {
+        Parser.advance(mut p)
+    }
+    p.text[start..p.pos].clone()
+}
+
+priv fn Parser.skip_string(mut p: Parser) -> bool {
+    if Parser.peek(p) != 34u8 { return false }
+    Parser.advance(mut p)
+    let closed = false
+    let failed = false
+    while !Parser.at_end(p) && !closed && !failed {
+        let b = Parser.peek(p)
+        if b == 92u8 {
+            Parser.advance(mut p)
+            if Parser.at_end(p) { failed = true }
+            else { Parser.advance(mut p) }
+        } else if b == 34u8 {
+            Parser.advance(mut p)
+            closed = true
+        } else {
+            Parser.advance(mut p)
+        }
+    }
+    closed && !failed
+}
+
+priv fn Parser.take_number(mut p: Parser) -> bool {
+    let start = p.pos
+    while !Parser.at_end(p) && is_digit(Parser.peek(p)) {
+        Parser.advance(mut p)
+    }
+    if p.pos == start { return false }
+    if Parser.peek(p) == 46u8 && is_digit(Parser.peek_at(p, 1u64)) {
+        Parser.advance(mut p)
+        while !Parser.at_end(p) && is_digit(Parser.peek(p)) {
+            Parser.advance(mut p)
+        }
+    }
+    if !Parser.at_end(p) && (is_ident_char(Parser.peek(p)) || Parser.peek(p) == 46u8) {
+        return false
+    }
+    true
+}
+
+fn has_name(names: Vec<str>, name: str) -> bool {
+    for n in names {
+        if n == name { return true }
+    }
+    false
+}
+
+priv fn add_names(mut out: Vec<str>, names: Vec<str>) {
+    for name in names {
+        if !has_name(out, name) { out.push(name.clone()) }
+    }
+}
+
+fn expr_error(message: str) -> ExprInfo {
+    ExprInfo { ok: false, message: message.clone() }
+}
+
+fn expr_atom() -> ExprInfo {
+    ExprInfo { ok: true, literal: true }
+}
+
+fn pattern_error(message: str) -> PatternInfo {
+    PatternInfo { ok: false, message: message.clone() }
+}
+
+priv fn Parser.parse_primary(mut p: Parser) -> ExprInfo {
+    Parser.skip_ws(mut p)
+    if Parser.at_end(p) { return expr_error("Expected an expression.") }
+    let b = Parser.peek(p)
+    if b == 34u8 {
+        if !Parser.skip_string(mut p) { return expr_error("Unterminated string literal.") }
+        return ExprInfo { ok: true, literal: true }
+    }
+    if b == 45u8 {
+        Parser.advance(mut p)
+        Parser.skip_ws(mut p)
+        if Parser.at_end(p) || !is_digit(Parser.peek(p)) {
+            return expr_error("Unary '-' is only supported before a number.")
+        }
+        if !Parser.take_number(mut p) { return expr_error("Invalid number literal.") }
+        return ExprInfo { ok: true, literal: true, numeric: true }
+    }
+    if is_digit(b) {
+        if !Parser.take_number(mut p) { return expr_error("Invalid number literal.") }
+        return ExprInfo { ok: true, literal: true, numeric: true }
+    }
+    if b == 58u8 {
+        Parser.advance(mut p)
+        if Parser.peek(p) == 34u8 {
+            if !Parser.skip_string(mut p) { return expr_error("Unterminated quoted atom.") }
+            return expr_atom()
+        }
+        if !is_ident_start(Parser.peek(p)) {
+            return expr_error("Expected an atom name after ':'.")
+        }
+        let _ = Parser.read_ident(mut p)
+        return expr_atom()
+    }
+    if b == 91u8 {
+        Parser.advance(mut p)
+        Parser.skip_ws(mut p)
+        if Parser.peek(p) == 93u8 {
+            Parser.advance(mut p)
+            return ExprInfo { ok: true, literal: true, may_be_list: true }
+        }
+        let free: Vec<str> = []
+        let literal = true
+        let done = false
+        while !done {
+            let item = Parser.parse_expr(mut p)
+            if !item.ok { return item }
+            add_names(mut free, item.free)
+            if !item.literal { literal = false }
+            Parser.skip_ws(mut p)
+            let sep = Parser.peek(p)
+            if sep == 44u8 {
+                Parser.advance(mut p)
+                Parser.skip_ws(mut p)
+                if Parser.peek(p) == 93u8 {
+                    Parser.advance(mut p)
+                    done = true
+                }
+            } else if sep == 93u8 {
+                Parser.advance(mut p)
+                done = true
+            } else {
+                return expr_error("Expected ',' or ']' in list.")
+            }
+        }
+        return ExprInfo { ok: true, free, literal, may_be_list: true }
+    }
+    if b == 123u8 {
+        Parser.advance(mut p)
+        Parser.skip_ws(mut p)
+        if Parser.peek(p) == 125u8 {
+            Parser.advance(mut p)
+            return ExprInfo { ok: true, literal: true }
+        }
+        let free: Vec<str> = []
+        let literal = true
+        let done = false
+        while !done {
+            let item = Parser.parse_expr(mut p)
+            if !item.ok { return item }
+            add_names(mut free, item.free)
+            if !item.literal { literal = false }
+            Parser.skip_ws(mut p)
+            let sep = Parser.peek(p)
+            if sep == 44u8 {
+                Parser.advance(mut p)
+                Parser.skip_ws(mut p)
+                if Parser.peek(p) == 125u8 {
+                    Parser.advance(mut p)
+                    done = true
+                }
+            } else if sep == 125u8 {
+                Parser.advance(mut p)
+                done = true
+            } else {
+                return expr_error("Expected ',' or '}' in tuple.")
+            }
+        }
+        return ExprInfo { ok: true, free, literal }
+    }
+    if b == 40u8 {
+        Parser.advance(mut p)
+        let inner = Parser.parse_expr(mut p)
+        if !inner.ok { return inner }
+        Parser.skip_ws(mut p)
+        if Parser.peek(p) != 41u8 { return expr_error("Expected ')'.") }
+        Parser.advance(mut p)
+        return inner
+    }
+    if is_ident_start(b) {
+        let name = Parser.read_ident(mut p)
+        if name == "true" || name == "false" || name == "nil" {
+            return expr_atom()
+        }
+        if is_upper(b) {
+            return expr_error("Uppercase names are not variables; use an :atom instead.")
+        }
+        if name == "_" {
+            return expr_error("Wildcard '_' is only allowed in patterns.")
+        }
+        let free: Vec<str> = []
+        free.push(name)
+        return ExprInfo { ok: true, free, may_be_list: true }
+    }
+    expr_error("Unexpected character in expression.")
+}
+
+priv fn Parser.parse_unary(mut p: Parser) -> ExprInfo {
+    Parser.skip_ws(mut p)
+    if Parser.peek(p) == 45u8 {
+        Parser.advance(mut p)
+        let inner = Parser.parse_unary(mut p)
+        if !inner.ok { return inner }
+        if inner.literal && inner.numeric {
+            return ExprInfo { ok: true, literal: true, numeric: true }
+        }
+        return expr_error("Unary '-' is only supported before a number.")
+    }
+    Parser.parse_primary(mut p)
+}
+
+fn expr_binary(left: ExprInfo, right: ExprInfo) -> ExprInfo {
+    let free = left.free.clone()
+    add_names(mut free, right.free)
+    ExprInfo { ok: true, free, literal: false }
+}
+
+priv fn Parser.parse_mul(mut p: Parser) -> ExprInfo {
+    let left = Parser.parse_unary(mut p)
+    if !left.ok { return left }
+    let running = true
+    while running {
+        Parser.skip_ws(mut p)
+        let b = Parser.peek(p)
+        if b == 42u8 || b == 47u8 {
+            Parser.advance(mut p)
+            let right = Parser.parse_unary(mut p)
+            if !right.ok { return right }
+            left = expr_binary(left, right)
+        } else {
+            running = false
+        }
+    }
+    left
+}
+
+priv fn Parser.parse_add(mut p: Parser) -> ExprInfo {
+    let left = Parser.parse_mul(mut p)
+    if !left.ok { return left }
+    let running = true
+    while running {
+        Parser.skip_ws(mut p)
+        let b = Parser.peek(p)
+        if b == 43u8 || b == 45u8 {
+            Parser.advance(mut p)
+            let right = Parser.parse_mul(mut p)
+            if !right.ok { return right }
+            left = expr_binary(left, right)
+        } else {
+            running = false
+        }
+    }
+    left
+}
+
+priv fn Parser.parse_expr(mut p: Parser) -> ExprInfo {
+    Parser.parse_add(mut p)
+}
+
+priv fn Parser.parse_pattern(mut p: Parser) -> PatternInfo {
+    Parser.skip_ws(mut p)
+    if Parser.at_end(p) { return pattern_error("Expected a pattern.") }
+    let b = Parser.peek(p)
+    if b == 94u8 {
+        Parser.advance(mut p)
+        if !is_ident_start(Parser.peek(p)) {
+            return pattern_error("Expected a variable name after '^'.")
+        }
+        let start_b = Parser.peek(p)
+        let name = Parser.read_ident(mut p)
+        if is_upper(start_b) {
+            return pattern_error("Pinned names must be lowercase variables.")
+        }
+        if name == "_" {
+            return pattern_error("Wildcard '_' cannot be pinned.")
+        }
+        let pins: Vec<str> = []
+        pins.push(name)
+        return PatternInfo { ok: true, pins, matches_list: true }
+    }
+    if b == 34u8 {
+        if !Parser.skip_string(mut p) { return pattern_error("Unterminated string literal.") }
+        return PatternInfo { ok: true }
+    }
+    if b == 45u8 {
+        Parser.advance(mut p)
+        Parser.skip_ws(mut p)
+        if !is_digit(Parser.peek(p)) {
+            return pattern_error("Only negative number literals are supported in patterns.")
+        }
+        if !Parser.take_number(mut p) { return pattern_error("Invalid number literal.") }
+        return PatternInfo { ok: true }
+    }
+    if is_digit(b) {
+        if !Parser.take_number(mut p) { return pattern_error("Invalid number literal.") }
+        return PatternInfo { ok: true }
+    }
+    if b == 58u8 {
+        Parser.advance(mut p)
+        if Parser.peek(p) == 34u8 {
+            if !Parser.skip_string(mut p) { return pattern_error("Unterminated quoted atom.") }
+            return PatternInfo { ok: true }
+        }
+        if !is_ident_start(Parser.peek(p)) {
+            return pattern_error("Expected an atom name after ':'.")
+        }
+        let _ = Parser.read_ident(mut p)
+        return PatternInfo { ok: true }
+    }
+    if b == 91u8 {
+        Parser.advance(mut p)
+        Parser.skip_ws(mut p)
+        if Parser.peek(p) == 93u8 {
+            Parser.advance(mut p)
+            return PatternInfo { ok: true, matches_list: true }
+        }
+        let binds: Vec<str> = []
+        let pins: Vec<str> = []
+        let done = false
+        while !done {
+            let item = Parser.parse_pattern(mut p)
+            if !item.ok { return item }
+            add_names(mut binds, item.binds)
+            add_names(mut pins, item.pins)
+            Parser.skip_ws(mut p)
+            let sep = Parser.peek(p)
+            if sep == 44u8 {
+                Parser.advance(mut p)
+                Parser.skip_ws(mut p)
+                if Parser.peek(p) == 93u8 {
+                    Parser.advance(mut p)
+                    done = true
+                }
+            } else if sep == 93u8 {
+                Parser.advance(mut p)
+                done = true
+            } else {
+                return pattern_error("Expected ',' or ']' in pattern list.")
+            }
+        }
+        return PatternInfo { ok: true, binds, pins, matches_list: true }
+    }
+    if b == 123u8 {
+        Parser.advance(mut p)
+        Parser.skip_ws(mut p)
+        if Parser.peek(p) == 125u8 {
+            Parser.advance(mut p)
+            return PatternInfo { ok: true }
+        }
+        let binds: Vec<str> = []
+        let pins: Vec<str> = []
+        let done = false
+        while !done {
+            let item = Parser.parse_pattern(mut p)
+            if !item.ok { return item }
+            add_names(mut binds, item.binds)
+            add_names(mut pins, item.pins)
+            Parser.skip_ws(mut p)
+            let sep = Parser.peek(p)
+            if sep == 44u8 {
+                Parser.advance(mut p)
+                Parser.skip_ws(mut p)
+                if Parser.peek(p) == 125u8 {
+                    Parser.advance(mut p)
+                    done = true
+                }
+            } else if sep == 125u8 {
+                Parser.advance(mut p)
+                done = true
+            } else {
+                return pattern_error("Expected ',' or '}' in pattern tuple.")
+            }
+        }
+        return PatternInfo { ok: true, binds, pins }
+    }
+    if b == 40u8 {
+        Parser.advance(mut p)
+        let inner = Parser.parse_pattern(mut p)
+        if !inner.ok { return inner }
+        Parser.skip_ws(mut p)
+        if Parser.peek(p) != 41u8 { return pattern_error("Expected ')'.") }
+        Parser.advance(mut p)
+        return inner
+    }
+    if is_ident_start(b) {
+        let name = Parser.read_ident(mut p)
+        if name == "true" || name == "false" || name == "nil" {
+            return PatternInfo { ok: true }
+        }
+        if is_upper(b) {
+            return pattern_error("Uppercase names are not variables; use an :atom instead.")
+        }
+        if name == "_" {
+            return PatternInfo { ok: true, matches_list: true }
+        }
+        let binds: Vec<str> = []
+        binds.push(name)
+        return PatternInfo { ok: true, binds, matches_list: true }
+    }
+    pattern_error("Expected a pattern.")
+}
+
+/// Empty labels are allowed (a node may have no visible name); otherwise the whole label
+/// must be one unquoted atom name.
+pub fn label_error(text: str) -> str {
+    if text.len() == 0u64 { return "" }
+    let p = Parser.new(text)
+    Parser.skip_ws(mut p)
+    if Parser.at_end(p) {
+        return "Label must be an atom name (letters, digits, _ @ ! ?), without ':'."
+    }
+    if !is_ident_start(Parser.peek(p)) {
+        return "Label must be an atom name (letters, digits, _ @ ! ?), without ':'."
+    }
+    let _ = Parser.read_ident(mut p)
+    Parser.skip_ws(mut p)
+    if !Parser.at_end(p) {
+        return "Label must be a single atom name without ':' or spaces."
+    }
+    ""
+}
+
+pub fn check_expression(text: str) -> ExprInfo {
+    let p = Parser.new(text)
+    let info = Parser.parse_expr(mut p)
+    if !info.ok { return info }
+    Parser.skip_ws(mut p)
+    if !Parser.at_end(p) {
+        return expr_error("Unexpected text after expression.")
+    }
+    info
+}
+
+pub fn check_pattern(text: str) -> PatternInfo {
+    let p = Parser.new(text)
+    let info = Parser.parse_pattern(mut p)
+    if !info.ok { return info }
+    Parser.skip_ws(mut p)
+    if !Parser.at_end(p) {
+        return pattern_error("Unexpected text after pattern.")
+    }
+    info
+}
+
+fn transition_error(message: str) -> TransitionInfo {
+    TransitionInfo { ok: false, message: message.clone() }
+}
+
+/// A transition inscription is either a binding `pattern = expression` or `do: expression`.
+pub fn check_transition(text: str) -> TransitionInfo {
+    let p = Parser.new(text)
+    Parser.skip_ws(mut p)
+    if Parser.at_end(p) {
+        return transition_error("Expected 'pattern = expression' or 'do: expression'.")
+    }
+    if is_ident_start(Parser.peek(p)) {
+        let start = p.pos
+        let name = Parser.read_ident(mut p)
+        if name == "do" {
+            Parser.skip_ws(mut p)
+            if Parser.peek(p) != 58u8 {
+                return transition_error("Expected ':' after 'do' (write 'do: expression').")
+            }
+            Parser.advance(mut p)
+            let info = Parser.parse_expr(mut p)
+            if !info.ok { return transition_error(info.message) }
+            Parser.skip_ws(mut p)
+            if !Parser.at_end(p) {
+                return transition_error("Unexpected text after do expression.")
+            }
+            return TransitionInfo { ok: true, kind: .Do, free: info.free }
+        }
+        p.pos = start
+    }
+    let pat = Parser.parse_pattern(mut p)
+    if !pat.ok { return transition_error(pat.message) }
+    Parser.skip_ws(mut p)
+    if Parser.peek(p) != 61u8 {
+        return transition_error("Expected '=' (write 'pattern = expression' or 'do: expression').")
+    }
+    Parser.advance(mut p)
+    let info = Parser.parse_expr(mut p)
+    if !info.ok { return transition_error(info.message) }
+    Parser.skip_ws(mut p)
+    if !Parser.at_end(p) {
+        return transition_error("Unexpected text after expression.")
+    }
+    TransitionInfo { ok: true, kind: .Binding, binds: pat.binds, pins: pat.pins, free: info.free }
+}

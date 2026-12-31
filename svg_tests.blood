@@ -1,0 +1,82 @@
+namespace bloodnet.svg_tests
+
+test "svg export renders styled nodes arcs routes and escaped text" {
+    let n = bloodnet.model.Net.new()
+    let p = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    n.set_label(p, "p<1>")
+    let _ = n.set_element_color(p, 4u8)
+    let _ = n.set_node_fill(p, bloodnet.model.FILL_STROKE)
+    let _ = n.add_inscription(p, 10.0, 20.0)
+    let _ = n.set_inscription_text(p, 0u64, "x & y")
+    let _ = n.set_inscription_style(p, 0u64, bloodnet.model.InscriptionStyle {
+        color: 7u8
+        font_size: 16.0
+        bold: true
+        italic: true
+        underline: true
+    })
+    let t = n.add_transition(bloodnet.model.Vec2.new(200.0, 0.0))
+    n.set_label(t, "t1")
+    let .Some(a) = n.add_arc(p, t) else { assert false; return }
+    let _ = n.set_element_color(a, 6u8)
+    let _ = n.set_arc_style(a, .Smooth)
+    let _ = n.insert_waypoint(a, 0u64, bloodnet.model.Vec2.new(100.0, 60.0))
+    let svg = bloodnet.svg.render(n)
+    assert svg.starts_with("<svg ")
+    assert svg.contains("viewBox=\"")
+    assert svg.contains("</svg>")
+    assert svg.contains("<ellipse ")
+    assert svg.contains("fill=\"#67d68b\"")
+    assert svg.contains("<rect ")
+    assert svg.contains("<polyline ")
+    assert svg.contains("stroke=\"#5fa8ff\"")
+    assert svg.contains("p&lt;1&gt;")
+    assert svg.contains("x &amp; y")
+    assert svg.contains("fill=\"#a78bfa\"")
+    assert svg.contains("font-size=\"16\"")
+    assert svg.contains("font-weight=\"700\"")
+    assert svg.contains("font-style=\"italic\"")
+    assert svg.contains("text-decoration=\"underline\"")
+    assert svg.contains("stroke-linecap=\"round\"")
+}
+
+test "svg export of an empty net still yields a valid background document" {
+    let n = bloodnet.model.Net.new()
+    let svg = bloodnet.svg.render(n)
+    assert svg.starts_with("<svg ")
+    assert svg.contains("fill=\"#0a0a0a\"")
+    assert !svg.contains("<ellipse ")
+    assert !svg.contains("<polyline ")
+    assert svg.ends_with("</svg>")
+}
+
+priv fn polyline_count(text: str) -> u64 {
+    let count = 0u64
+    for _ in text.split("<polyline") { count += 1u64 }
+    count - 1u64
+}
+
+test "svg export draws the configured tip kind at each arc end" {
+    let n = bloodnet.model.Net.new()
+    let p = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let t = n.add_transition(bloodnet.model.Vec2.new(200.0, 0.0))
+    let .Some(a) = n.add_arc(p, t) else { assert false; return }
+    let _ = n.set_arc_tip_kind(a, .From, .NoTip)
+    let _ = n.set_arc_tip_kind(a, .To, .NoTip)
+    assert polyline_count(bloodnet.svg.render(n)) == 1u64
+    let _ = n.set_arc_tip_kind(a, .From, .Single)
+    let _ = n.set_arc_tip_kind(a, .To, .Double)
+    assert polyline_count(bloodnet.svg.render(n)) == 4u64
+}
+
+test "svg export respects node fill choices and default colors" {
+    let n = bloodnet.model.Net.new()
+    let p = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let _ = n.set_node_fill(p, bloodnet.model.FILL_NONE)
+    let t = n.add_transition(bloodnet.model.Vec2.new(200.0, 0.0))
+    let _ = n.set_node_fill(t, bloodnet.model.FILL_COLOR_BASE + 2u8)
+    let svg = bloodnet.svg.render(n)
+    assert svg.contains("stroke=\"#f4f2ee\"")
+    assert svg.contains("fill=\"none\"")
+    assert svg.contains("fill=\"#ff9a4d\"")
+}

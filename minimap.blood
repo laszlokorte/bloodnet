@@ -3,7 +3,8 @@ namespace bloodnet.minimap
 
 pub const WIDTH: f32 = 192.0
 pub const HEIGHT: f32 = 120.0
-pub const MARGIN: f32 = 20.0
+/// Inset between the minimap frame and the fitted document bounds on every side.
+pub const CONTENT_PADDING: f32 = 16.0
 
 @derive(Copy, Eq, Show)
 pub struct MapView {
@@ -14,8 +15,25 @@ pub struct MapView {
     projection: bloodnet.model.Transform
 }
 
+/// Top-left corner of the minimap: left of the inspector, aligned with its top edge
+/// (or the top-right corner when the inspector collapses into the compact dock).
+fn panel_left(w: f32) -> f32 {
+    if w >= bloodnet.app.COMPACT_W {
+        std.num.max<f32>(w - bloodnet.app.UI_MARGIN - bloodnet.app.INSPECTOR_W - bloodnet.app.UI_GAP - WIDTH, bloodnet.app.UI_MARGIN)
+    } else {
+        std.num.max<f32>(w - WIDTH - bloodnet.app.UI_MARGIN, bloodnet.app.UI_MARGIN)
+    }
+}
+
+fn panel_top() -> f32 {
+    bloodnet.app.UI_MARGIN + bloodnet.app.TOOLBAR_H + bloodnet.app.UI_GAP
+}
+
 pub fn contains(w: f32, h: f32, x: f32, y: f32) -> bool {
-    w >= 360.0 && h >= 280.0 && x >= w - WIDTH - MARGIN && x <= w - MARGIN && y >= h - HEIGHT - MARGIN && y <= h - MARGIN
+    if w < 360.0 || h < 280.0 { return false }
+    let left = panel_left(w)
+    let top = panel_top()
+    x >= left && x <= left + WIDTH && y >= top && y <= top + HEIGHT
 }
 
 pub fn layout(net: bloodnet.model.Net, w: f32, h: f32) -> Option<MapView> {
@@ -30,9 +48,10 @@ pub fn layout(net: bloodnet.model.Net, w: f32, h: f32) -> Option<MapView> {
     let mw = WIDTH
     let mh = HEIGHT
     // Unlike the editor camera, the overview must zoom out arbitrarily far.
-    let zoom = std.num.min<f32>((mw - 20.0) / b.width(), (mh - 20.0) / b.height())
+    let pad = CONTENT_PADDING * 2.0
+    let zoom = std.num.min<f32>((mw - pad) / b.width(), (mh - pad) / b.height())
     let projection = bloodnet.model.Transform { zoom, pan_x: mw * 0.5 - b.center_x() * zoom, pan_y: mh * 0.5 - b.center_y() * zoom }
-    .Some(MapView { left: w - mw - MARGIN, top: h - mh - MARGIN, w: mw, h: mh, projection })
+    .Some(MapView { left: panel_left(w), top: panel_top(), w: mw, h: mh, projection })
 }
 
 /// Moves the camera by a minimap pointer delta relative to its current pan.

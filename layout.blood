@@ -3,8 +3,12 @@
 /// relaxes existing waypoints around their transformed edge routes.
 namespace bloodnet.layout
 
-/// Preferred distance between connected nodes.
+/// Preferred surface-to-surface distance between connected nodes.
 pub const IDEAL_LENGTH: f32 = 150.0
+/// Minimum surface gap kept between node bounding circles.
+const NODE_GAP: f32 = 12.0
+/// Extra relaxation passes that resolve any remaining bounding-circle overlaps.
+const COLLISION_ITERATIONS: u64 = 64u64
 
 /// Repulsion strength derived from the ideal edge length (1.5 * IDEAL_LENGTH^2).
 const REPULSION: f32 = 33750.0
@@ -47,6 +51,11 @@ priv fn dist(xa: f32, ya: f32, xb: f32, yb: f32) -> f32 {
     std.f32.sqrt(dx * dx + dy * dy)
 }
 
+/// Bounding-circle radius of a node, used for repulsion and overlap resolution.
+priv fn node_radius(half_w: f32, half_h: f32) -> f32 {
+    std.f32.sqrt(half_w * half_w + half_h * half_h)
+}
+
 /// Runs the automatic layout in place on the net's nodes and existing arc waypoints.
 pub fn Net.auto_layout(mut n: bloodnet.model.Net) {
     let none: Vec<bloodnet.model.NodeId> = []
@@ -63,12 +72,14 @@ pub fn Net.auto_layout_subset(mut n: bloodnet.model.Net, selected: Vec<bloodnet.
     let orig_y: Vec<f32> = []
     let xs: Vec<f32> = []
     let ys: Vec<f32> = []
+    let radii: Vec<f32> = []
     for p in n.places {
         node_ids.push(p.id)
         orig_x.push(p.pos.x)
         orig_y.push(p.pos.y)
         xs.push(p.pos.x)
         ys.push(p.pos.y)
+        radii.push(node_radius(p.half_w, p.half_h))
     }
     for t in n.transitions {
         node_ids.push(t.id)
@@ -76,6 +87,7 @@ pub fn Net.auto_layout_subset(mut n: bloodnet.model.Net, selected: Vec<bloodnet.
         orig_y.push(t.pos.y)
         xs.push(t.pos.x)
         ys.push(t.pos.y)
+        radii.push(node_radius(t.half_w, t.half_h))
     }
     let node_count = xs.len()
     if node_count == 0u64 { return }
@@ -89,7 +101,7 @@ pub fn Net.auto_layout_subset(mut n: bloodnet.model.Net, selected: Vec<bloodnet.
         for s in springs {
             if (s.a == fi && s.b == ti) || (s.a == ti && s.b == fi) { exists = true }
         }
-        if !exists { springs.push(Spring { a: fi, b: ti, rest: IDEAL_LENGTH }) }
+        if !exists { springs.push(Spring { a: fi, b: ti, rest: IDEAL_LENGTH + radii[fi] + radii[ti] }) }
     }
 
     if node_count > 1u64 {
@@ -116,8 +128,8 @@ pub fn Net.auto_layout_subset(mut n: bloodnet.model.Net, selected: Vec<bloodnet.
                     let angle = (i.to_f32() + 1.0) * 2.4 + (j.to_f32() + 1.0) * 1.7
                     let ux = if d > 0.001 { dx / d } else { std.f32.cos(angle) }
                     let uy = if d > 0.001 { dy / d } else { std.f32.sin(angle) }
-                    let safe = std.num.max<f32>(d, 1.0)
-                    let rep = REPULSION / (safe * safe)
+                    let surface = std.num.max<f32>(d - radii[i] - radii[j], 1.0)
+                    let rep = REPULSION / (surface * surface)
                     fx[i] -= ux * rep
                     fy[i] -= uy * rep
                     fx[j] += ux * rep
@@ -146,6 +158,38 @@ pub fn Net.auto_layout_subset(mut n: bloodnet.model.Net, selected: Vec<bloodnet.
                 let scale = if len > MAX_STEP { MAX_STEP / len } else { 1.0 }
                 xs[i] += dx * scale
                 ys[i] += dy * scale
+            }
+        }
+    }
+
+    // Resolve any remaining bounding-circle overlaps deterministically, moving selected
+    // nodes out of fixed nodes and splitting overlaps evenly between movable pairs.
+    for _ in 0..COLLISION_ITERATIONS {
+        for i in 0..node_count {
+            for j in i + 1u64..node_count {
+                let dx = xs[j] - xs[i]
+                let dy = ys[j] - ys[i]
+                let d = std.f32.sqrt(dx * dx + dy * dy)
+                let min_d = radii[i] + radii[j] + NODE_GAP
+                if d >= min_d { continue }
+                let angle = (i.to_f32() + 1.0) * 2.4 + (j.to_f32() + 1.0) * 1.7
+                let ux = if d > 0.001 { dx / d } else { std.f32.cos(angle) }
+                let uy = if d > 0.001 { dy / d } else { std.f32.sin(angle) }
+                let overlap = min_d - d
+                let move_i = whole || selected.contains(node_ids[i])
+                let move_j = whole || selected.contains(node_ids[j])
+                if move_i && move_j {
+                    xs[i] -= ux * overlap * 0.5
+                    ys[i] -= uy * overlap * 0.5
+                    xs[j] += ux * overlap * 0.5
+                    ys[j] += uy * overlap * 0.5
+                } else if move_i {
+                    xs[i] -= ux * overlap
+                    ys[i] -= uy * overlap
+                } else if move_j {
+                    xs[j] += ux * overlap
+                    ys[j] += uy * overlap
+                }
             }
         }
     }

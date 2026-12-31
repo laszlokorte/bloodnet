@@ -1,0 +1,130 @@
+/// Native desktop file dialogs and document read/write helpers.
+namespace bloodnet.file_io
+
+enum DialogResult { Path(str), Cancelled, Unavailable }
+
+/// Labels and default filename for a native file dialog.
+pub struct FileDialog {
+    pub title: str
+    pub default_name: str
+    pub filter_name: str
+    pub filter_glob: str
+}
+
+fn run_dialog(move cmd: std.sys.Command) -> DialogResult needs { std.sys.Process } {
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { .. } => return .Cancelled
+        std.sys.IoError { .. } => return .Unavailable
+    }
+    let path = out.stdout.trim()
+    if path.len() == 0u64 { return .Cancelled }
+    .Path(path)
+}
+
+fn zenity_cmd(d: FileDialog, save: bool) -> std.sys.Command {
+    let cmd = std.sys.command("zenity")
+    std.sys.arg(mut cmd, "--file-selection")
+    if save {
+        std.sys.arg(mut cmd, "--save")
+        std.sys.arg(mut cmd, "--confirm-overwrite")
+        std.sys.arg(mut cmd, "--filename=${d.default_name}")
+    }
+    std.sys.arg(mut cmd, "--title=${d.title}")
+    std.sys.arg(mut cmd, "--file-filter=${d.filter_name} | *${d.filter_glob}")
+    cmd
+}
+
+fn kdialog_cmd(d: FileDialog, save: bool) -> std.sys.Command {
+    let cmd = std.sys.command("kdialog")
+    if save {
+        std.sys.arg(mut cmd, "--getsavefilename")
+        std.sys.arg(mut cmd, d.default_name)
+        std.sys.arg(mut cmd, "${d.filter_name} (*${d.filter_glob})")
+        std.sys.arg(mut cmd, "--title")
+        std.sys.arg(mut cmd, d.title)
+    } else {
+        std.sys.arg(mut cmd, "--getopenfilename")
+        std.sys.arg(mut cmd, ".")
+        std.sys.arg(mut cmd, "${d.filter_name} (*${d.filter_glob})")
+        std.sys.arg(mut cmd, "--title")
+        std.sys.arg(mut cmd, d.title)
+    }
+    cmd
+}
+
+fn osascript_cmd(title: str, default_name: str, save: bool) -> std.sys.Command {
+    let cmd = std.sys.command("osascript")
+    std.sys.arg(mut cmd, "-e")
+    if save {
+        std.sys.arg(mut cmd, "POSIX path of (choose file name with prompt \"${title}\" default name \"${default_name}\")")
+    } else {
+        std.sys.arg(mut cmd, "POSIX path of (choose file with prompt \"${title}\")")
+    }
+    cmd
+}
+
+fn powershell_cmd(d: FileDialog, save: bool) -> std.sys.Command {
+    let cmd = std.sys.command("powershell")
+    std.sys.arg(mut cmd, "-NoProfile")
+    std.sys.arg(mut cmd, "-STA")
+    std.sys.arg(mut cmd, "-Command")
+    let script = if save {
+        "Add-Type -AssemblyName System.Windows.Forms; $$d = New-Object System.Windows.Forms.SaveFileDialog; $$d.Title = '${d.title}'; $$d.Filter = '${d.filter_name} (*${d.filter_glob})|*${d.filter_glob}'; $$d.FileName = '${d.default_name}'; if ($$d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $$d.FileName }"
+    } else {
+        "Add-Type -AssemblyName System.Windows.Forms; $$d = New-Object System.Windows.Forms.OpenFileDialog; $$d.Title = '${d.title}'; $$d.Filter = '${d.filter_name} (*${d.filter_glob})|*${d.filter_glob}'; if ($$d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $$d.FileName }"
+    }
+    std.sys.arg(mut cmd, script)
+    cmd
+}
+
+fn choose_path(d: FileDialog, save: bool) -> Option<str> needs { std.sys.Process } {
+    match run_dialog(zenity_cmd(d, save)) {
+        .Path(path) => return .Some(path)
+        .Cancelled => return .None
+        .Unavailable => {}
+    }
+    match run_dialog(kdialog_cmd(d, save)) {
+        .Path(path) => return .Some(path)
+        .Cancelled => return .None
+        .Unavailable => {}
+    }
+    match run_dialog(osascript_cmd(d.title, d.default_name, save)) {
+        .Path(path) => return .Some(path)
+        .Cancelled => return .None
+        .Unavailable => {}
+    }
+    match run_dialog(powershell_cmd(d, save)) {
+        .Path(path) => return .Some(path)
+        .Cancelled => return .None
+        .Unavailable => {}
+    }
+    .None
+}
+
+/// Opens the platform save dialog and returns the chosen path.
+pub fn choose_save(d: FileDialog) -> Option<str> needs { std.sys.Process } {
+    choose_path(d, true)
+}
+
+/// Opens the platform open dialog and returns the chosen path.
+pub fn choose_open(d: FileDialog) -> Option<str> needs { std.sys.Process } {
+    choose_path(d, false)
+}
+
+pub fn read_text(path: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        .Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+        std.Malformed { .. } => .None
+    }
+}
+
+pub fn write_text(path: str, text: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.write_text(path, text)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}

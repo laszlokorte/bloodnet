@@ -6,6 +6,7 @@ test "saved drawings roundtrip through versioned JSON" {
     n.set_label(p, "place \"α\"\nline")
     let _ = n.add_inscription(p, 4.0, 6.0)
     let _ = n.set_inscription_text(p, 0u64, "ins \"1\"")
+    let _ = n.set_inscription_style(p, 0u64, bloodnet.model.InscriptionStyle { color: 5u8, font_size: 20.0, bold: true, italic: true, underline: true })
     let t = n.add_sized_transition(bloodnet.model.Vec2.new(210.0, 36.0), 44.0, 30.0)
     n.set_label(t, "t1")
     let a = (n.add_arc(p, t) ?? bloodnet.model.NodeId.new(0u64))
@@ -14,6 +15,15 @@ test "saved drawings roundtrip through versioned JSON" {
     let _ = n.insert_waypoint(a, 1u64, bloodnet.model.Vec2.new(150.0, 60.0))
     let _ = n.add_inscription(a, 2.0, 20.0)
     let _ = n.set_inscription_text(a, 0u64, "flow")
+    let _ = n.set_element_color(p, 4u8)
+    let _ = n.set_node_stroke_width(p, 4.5)
+    let _ = n.set_node_fill(p, bloodnet.model.FILL_COLOR_BASE + 6u8)
+    let _ = n.set_node_fill(t, bloodnet.model.FILL_NONE)
+    let _ = n.set_element_color(a, 7u8)
+    let _ = n.set_arc_stroke_width(a, 5.5)
+    let _ = n.set_arc_tip_size(a, 3.8)
+    let _ = n.set_arc_tip_kind(a, .From, .Double)
+    let _ = n.set_arc_tip_kind(a, .To, .NoTip)
     let z_sel: Vec<bloodnet.model.NodeId> = []
     z_sel.push(a)
     assert n.reorder(z_sel, .Front)
@@ -27,10 +37,15 @@ test "saved drawings roundtrip through versioned JSON" {
     assert bp.label == "place \"α\"\nline"
     let .Some(bi) = back.inscription_at(p, 0u64) else { assert false; return }
     assert bi.text == "ins \"1\"" && bi.dx == 4.0 && bi.dy == 6.0
+    assert bi.color == 5u8 && bi.font_size == 20.0 && bi.bold && bi.italic && bi.underline
     let .Some(bt) = back.find_transition(t) else { assert false; return }
     assert bt.label == "t1" && bt.half_w == 44.0 && bt.half_h == 30.0
+    assert bp.color == 4u8 && bp.stroke_w == 4.5 && bp.fill == bloodnet.model.FILL_COLOR_BASE + 6u8
+    assert bt.fill == bloodnet.model.FILL_NONE && bt.stroke_w == bloodnet.model.NODE_STROKE_DEFAULT
     let .Some(ba) = back.find_arc(a) else { assert false; return }
     assert ba.style == .Step && ba.waypoints.len() == 2u64
+    assert ba.color == 7u8 && ba.stroke_w == 5.5 && ba.tip_size == 3.8
+    assert ba.tip_from == .Double && ba.tip_to == .NoTip
     assert ba.waypoints[0] == bloodnet.model.Vec2.new(100.0, 60.0)
     assert ba.waypoints[1] == bloodnet.model.Vec2.new(150.0, 60.0)
     let .Some(ai) = back.inscription_at(a, 0u64) else { assert false; return }
@@ -49,6 +64,23 @@ test "legacy drawings without explicit z-order load in layer order" {
     assert n.places.len() == 1u64
     let z = bloodnet.model.Net.z_ids(n)
     assert z.len() == 1u64 && z[0] == n.places[0].id
+}
+
+test "version 2 drawings load with default node stroke and fill" {
+    let text = "{\"version\":2,\"net\":{\"places\":[{\"id\":{\"raw\":1},\"pos\":{\"x\":1.0,\"y\":2.0}}],\"transitions\":[],\"arcs\":[],\"next_id\":2}}"
+    let .Some(n) = bloodnet.persist.decode(text) else { assert false; return }
+    assert n.places[0u64].stroke_w == bloodnet.model.NODE_STROKE_DEFAULT
+    assert n.places[0u64].fill == bloodnet.model.FILL_DEFAULT
+}
+
+test "version 1 drawings migrate absolute tip sizes to stroke multipliers" {
+    let text = "{\"version\":1,\"net\":{\"places\":[{\"id\":{\"raw\":1},\"pos\":{\"x\":0.0,\"y\":0.0}}],\"transitions\":[{\"id\":{\"raw\":2},\"pos\":{\"x\":200.0,\"y\":0.0}}],\"arcs\":[{\"id\":{\"raw\":3},\"from\":{\"raw\":1},\"to\":{\"raw\":2},\"stroke_w\":5.5,\"tip_size\":21.0}],\"next_id\":4}}"
+    let .Some(n) = bloodnet.persist.decode(text) else { assert false; return }
+    let .Some(arc) = n.find_arc(bloodnet.model.NodeId.new(3u64)) else { assert false; return }
+    assert (arc.stroke_w - 5.5).abs() < 0.001
+    assert (arc.tip_size - 21.0 / 5.5).abs() < 0.001
+    assert (arc.tip_length() - 21.0).abs() < 0.001
+    assert arc.tip_from == .NoTip && arc.tip_to == .Single
 }
 
 test "saved drawings are ignored when the version or payload is invalid" {

@@ -30,6 +30,49 @@ pub fn Vec2.dist(a: Vec2, b: Vec2) -> f32 {
     std.f32.sqrt(dx * dx + dy * dy)
 }
 
+/// Sentinel inscription color meaning "inherit the element color".
+/// Other values 0..9 are palette indices.
+pub const INSCRIPTION_COLOR_INHERIT: u8 = 255u8
+pub const INSCRIPTION_FONT_DEFAULT: f32 = 14.0
+pub const INSCRIPTION_FONT_MIN: f32 = 8.0
+pub const INSCRIPTION_FONT_MAX: f32 = 48.0
+pub const INSCRIPTION_FONT_SIZE_COUNT: u64 = 8u64
+
+/// Font size presets exposed by the properties dropdown.
+pub fn inscription_font_size_option(index: u64) -> f32 {
+    match index {
+        0u64 => 10.0
+        1u64 => 12.0
+        2u64 => 14.0
+        3u64 => 16.0
+        4u64 => 18.0
+        5u64 => 20.0
+        6u64 => 24.0
+        7u64 => 32.0
+        _ => INSCRIPTION_FONT_DEFAULT
+    }
+}
+
+pub fn inscription_font_size_index(size: f32) -> Option<u64> {
+    for i in 0..INSCRIPTION_FONT_SIZE_COUNT {
+        if (inscription_font_size_option(i) - size).abs() < 0.01 {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Optional per-inscription styling edited from the properties panel.
+@derive(Copy, Eq, Show)
+pub struct InscriptionStyle {
+    /// Palette color index override, or `INSCRIPTION_COLOR_INHERIT` to follow the element.
+    pub color: u8 = INSCRIPTION_COLOR_INHERIT
+    pub font_size: f32 = INSCRIPTION_FONT_DEFAULT
+    pub bold: bool = false
+    pub italic: bool = false
+    pub underline: bool = false
+}
+
 /// A free-floating text annotation attached to a node or an arc. `dx` and `dy` offset the
 /// text's left edge and vertical center from its owner's anchor (node center or arc
 /// midpoint) in world units.
@@ -38,6 +81,12 @@ pub struct Inscription {
     pub text: str = ""
     pub dx: f32 = 0.0
     pub dy: f32 = 0.0
+    /// Palette color index override, or `INSCRIPTION_COLOR_INHERIT` to follow the element.
+    pub color: u8 = INSCRIPTION_COLOR_INHERIT
+    pub font_size: f32 = INSCRIPTION_FONT_DEFAULT
+    pub bold: bool = false
+    pub italic: bool = false
+    pub underline: bool = false
 }
 
 /// A Place: an elliptical node. `half_w` and `half_h` are its semi-axes; equal values make
@@ -50,6 +99,12 @@ pub struct Place {
     pub half_h: f32 = PLACE_RADIUS
     pub label: str = ""
     pub inscriptions: Vec<Inscription> = []
+    /// Palette color index; 0 keeps the default theme ink.
+    pub color: u8 = 0u8
+    /// Stroke thickness in world units.
+    pub stroke_w: f32 = NODE_STROKE_DEFAULT
+    /// Fill choice: `FILL_DEFAULT`, `FILL_NONE`, `FILL_STROKE`, or `FILL_COLOR_BASE + palette`.
+    pub fill: u8 = FILL_DEFAULT
 }
 
 /// A Transition: a near-square node. `label` is its optional name.
@@ -61,6 +116,12 @@ pub struct Transition {
     pub half_h: f32 = TRANS_HALF_H
     pub label: str = ""
     pub inscriptions: Vec<Inscription> = []
+    /// Palette color index; 0 keeps the default theme ink.
+    pub color: u8 = 0u8
+    /// Stroke thickness in world units.
+    pub stroke_w: f32 = NODE_STROKE_DEFAULT
+    /// Fill choice: `FILL_DEFAULT`, `FILL_NONE`, `FILL_STROKE`, or `FILL_COLOR_BASE + palette`.
+    pub fill: u8 = FILL_DEFAULT
 }
 
 /// Which kind of node an `Arc` endpoint refers to.
@@ -70,6 +131,14 @@ pub enum NodeKind { Place, Transition }
 /// How an arc's waypoints are joined.
 @derive(std.Json, Eq, Hash, Copy, Show, Ord)
 pub enum EdgeStyle { Linear, Smooth, Step }
+
+/// Arrowhead kind drawn at one endpoint of an arc.
+@derive(std.Json, Eq, Hash, Copy, Show, Ord)
+pub enum ArcTip { NoTip, Single, Double }
+
+/// Which endpoint of an arc a tip setting applies to.
+@derive(Copy, Eq, Hash, Show, Ord)
+pub enum ArcEnd { From, To }
 
 /// Layer-order operation applied to the current selection.
 @derive(Copy, Eq, Show)
@@ -84,6 +153,16 @@ pub struct Arc {
     pub style: EdgeStyle = EdgeStyle.Linear
     pub waypoints: Vec<Vec2> = []
     pub inscriptions: Vec<Inscription> = []
+    /// Palette color index; 0 keeps the default theme arc ink.
+    pub color: u8 = 0u8
+    /// Stroke thickness in world units.
+    pub stroke_w: f32 = 2.0f32
+    /// Arrowhead length as a multiple of the stroke width.
+    pub tip_size: f32 = EDGE_TIP_DEFAULT
+    /// Arrowhead kind at the `from` endpoint.
+    pub tip_from: ArcTip = ArcTip.NoTip
+    /// Arrowhead kind at the `to` endpoint.
+    pub tip_to: ArcTip = ArcTip.Single
 }
 
 /// The net: node collections plus their arcs and the next id to hand out.
@@ -116,6 +195,52 @@ pub const TRANS_HALF_H: f32 = 20.0
 /// Distance from the node boundary at which an arc's arrowhead tip lands.
 pub const ARROW_LEN: f32 = 11.0
 pub const ARROW_HALF_W: f32 = 5.0
+
+/// Default stroke width for places and transitions, in world units.
+pub const NODE_STROKE_DEFAULT: f32 = 2.0
+/// Node fill choices.
+pub const FILL_DEFAULT: u8 = 0u8
+pub const FILL_NONE: u8 = 1u8
+pub const FILL_STROKE: u8 = 2u8
+/// Palette fills are encoded as `FILL_COLOR_BASE + palette index` (0..9).
+pub const FILL_COLOR_BASE: u8 = 3u8
+pub const FILL_COLOR_LAST: u8 = 12u8
+pub const FILL_PALETTE_COUNT: u8 = 10u8
+/// Default arrowhead length multiplier (11 units at the default 2-unit stroke).
+pub const EDGE_TIP_DEFAULT: f32 = 5.5
+
+/// Bounds for editable edge style values.
+pub const EDGE_STROKE_MIN: f32 = 0.5
+pub const EDGE_STROKE_MAX: f32 = 80.0
+pub const EDGE_TIP_MIN: f32 = 0.5
+pub const EDGE_TIP_MAX: f32 = 20.0
+
+/// Average visual span of two endpoint nodes, used to match edge metrics to both endpoints.
+pub fn edge_span_avg(half_w_a: f32, half_h_a: f32, half_w_b: f32, half_h_b: f32) -> f32 {
+    let span_a = std.num.max<f32>(half_w_a, half_h_a)
+    let span_b = std.num.max<f32>(half_w_b, half_h_b)
+    (span_a + span_b) * 0.5
+}
+
+/// Proposed default stroke width for an edge between nodes with these half sizes.
+pub fn edge_stroke_for(half_w_a: f32, half_h_a: f32, half_w_b: f32, half_h_b: f32) -> f32 {
+    let avg = edge_span_avg(half_w_a, half_h_a, half_w_b, half_h_b)
+    std.num.max<f32>(1.0, avg * 0.09)
+}
+
+/// Proposed default arrowhead length multiplier for an edge between nodes with these half
+/// sizes, preserving the previous absolute arrowhead length relative to the derived stroke.
+pub fn edge_tip_for(half_w_a: f32, half_h_a: f32, half_w_b: f32, half_h_b: f32) -> f32 {
+    let avg = edge_span_avg(half_w_a, half_h_a, half_w_b, half_h_b)
+    let stroke = edge_stroke_for(half_w_a, half_h_a, half_w_b, half_h_b)
+    let length = std.num.max<f32>(4.0, avg * 0.5)
+    length / std.num.max<f32>(stroke, 0.0001)
+}
+
+/// Arrowhead length in world units for an arc.
+pub fn Arc.tip_length(a: Arc) -> f32 {
+    a.tip_size * std.num.max<f32>(a.stroke_w, 0.0001)
+}
 
 /// Largest distance a node's geometry can reach from its origin, for bounding/hit tests.
 pub fn NodeKind.extent(kind: NodeKind) -> f32 {
@@ -197,8 +322,18 @@ pub fn Net.can_arc(n: Net, a: NodeId, b: NodeId) -> bool {
     ka != kb
 }
 
-/// How far a parallel arc's initial waypoint bows away from the straight center line.
+/// How far a parallel arc's initial waypoint bows away from the straight center line for the
+/// default place/transition endpoint pair.
 pub const PARALLEL_ARC_OFFSET: f32 = 26.0
+/// Average endpoint span of the default place/transition pair, used to scale parallel offsets.
+priv const PARALLEL_ARC_REFERENCE_AVG: f32 = 25.0
+
+/// Initial parallel-arc bow distance for an edge between nodes with these half sizes, matching
+/// the average endpoint size like the edge's stroke width and tip size.
+pub fn edge_parallel_offset(half_w_a: f32, half_h_a: f32, half_w_b: f32, half_h_b: f32) -> f32 {
+    let avg = edge_span_avg(half_w_a, half_h_a, half_w_b, half_h_b)
+    std.num.max<f32>(4.0, PARALLEL_ARC_OFFSET * avg / PARALLEL_ARC_REFERENCE_AVG)
+}
 
 /// Initial style and waypoints for adding an arc between two existing nodes. A duplicate edge
 /// (any existing edge between the pair, in either direction) becomes a smooth curve with one
@@ -229,19 +364,28 @@ pub fn Net.arc_seed(n: Net, from: NodeId, to: NodeId) -> ArcSeed {
     let nx = -dy / len
     let ny = dx / len
     let mid = Vec2.new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5)
+    let (ahw, ahh) = match n.node_half_size(from) {
+        .Some(size) => size
+        .None => (PLACE_RADIUS, PLACE_RADIUS)
+    }
+    let (bhw, bhh) = match n.node_half_size(to) {
+        .Some(size) => size
+        .None => (TRANS_HALF_W, TRANS_HALF_H)
+    }
+    let base_offset = edge_parallel_offset(ahw, ahh, bhw, bhh)
     // Find the first free parallel slot on this edge's bow side, so arcs created after
     // reverse-direction arcs do not reuse an already occupied offset.
     let slot: u64 = 1u64
     let chosen = mid
     let placed = false
     while !placed {
-        let offset = PARALLEL_ARC_OFFSET * slot.to_f32()
+        let offset = base_offset * slot.to_f32()
         let candidate = Vec2.new(mid.x + nx * offset, mid.y + ny * offset)
         let clash = false
         for arc in n.arcs {
             if (arc.from == from && arc.to == to) || (arc.from == to && arc.to == from) {
                 for wp in arc.waypoints {
-                    if Vec2.dist(wp, candidate) < PARALLEL_ARC_OFFSET * 0.5 { clash = true }
+                    if Vec2.dist(wp, candidate) < base_offset * 0.5 { clash = true }
                 }
             }
         }
@@ -263,7 +407,17 @@ pub fn Net.add_arc(mut n: Net, from: NodeId, to: NodeId) -> Option<NodeId> {
     if !n.can_arc(from, to) { return .None }
     let seed = n.arc_seed(from, to)
     let id = n.alloc_id()
-    n.arcs.push(Arc { id, from, to, style: seed.style, waypoints: seed.waypoints })
+    let (ahw, ahh) = match n.node_half_size(from) {
+        .Some(size) => size
+        .None => (PLACE_RADIUS, PLACE_RADIUS)
+    }
+    let (bhw, bhh) = match n.node_half_size(to) {
+        .Some(size) => size
+        .None => (TRANS_HALF_W, TRANS_HALF_H)
+    }
+    let stroke_w = edge_stroke_for(ahw, ahh, bhw, bhh)
+    let tip_size = edge_tip_for(ahw, ahh, bhw, bhh)
+    n.arcs.push(Arc { id, from, to, style: seed.style, waypoints: seed.waypoints, stroke_w, tip_size })
     // New arcs sit above older arcs but below nodes, preserving the original layer split.
     let at = n.z_order.len()
     let placed = false
@@ -437,7 +591,7 @@ pub fn Net.reverse_arc(mut n: Net, id: NodeId) -> bool {
             for j in 0..old.waypoints.len() {
                 waypoints.push(old.waypoints[old.waypoints.len() - 1u64 - j])
             }
-            let flipped = Arc { id: old.id, from: old.to, to: old.from, style: old.style, waypoints, inscriptions: old.inscriptions }
+            let flipped = Arc { id: old.id, from: old.to, to: old.from, waypoints, ..old }
             std.mem.replace(mut n.arcs[i], flipped)
             return true
         }
@@ -457,7 +611,126 @@ pub fn Net.set_arc_style(mut n: Net, id: NodeId, style: EdgeStyle) -> bool {
     for i in 0..n.arcs.len() {
         if n.arcs[i].id == id {
             let old = n.arcs[i].clone()
-            let updated = Arc { id: old.id, from: old.from, to: old.to, style, waypoints: old.waypoints, inscriptions: old.inscriptions }
+            let updated = Arc { style, ..old }
+            std.mem.replace(mut n.arcs[i], updated)
+            return true
+        }
+    }
+    false
+}
+
+/// Palette color of any place, transition or arc.
+pub fn Net.element_color(n: Net, id: NodeId) -> Option<u8> {
+    if n.find_place(id) is .Some(p) { return .Some(p.color) }
+    if n.find_transition(id) is .Some(t) { return .Some(t.color) }
+    if n.find_arc(id) is .Some(a) { return .Some(a.color) }
+    .None
+}
+
+pub fn Net.set_element_color(mut n: Net, id: NodeId, color: u8) -> bool {
+    for i in 0..n.places.len() {
+        if n.places[i].id == id {
+            let old = n.places[i].clone()
+            std.mem.replace(mut n.places[i], Place { color, ..old })
+            return true
+        }
+    }
+    for i in 0..n.transitions.len() {
+        if n.transitions[i].id == id {
+            let old = n.transitions[i].clone()
+            std.mem.replace(mut n.transitions[i], Transition { color, ..old })
+            return true
+        }
+    }
+    for i in 0..n.arcs.len() {
+        if n.arcs[i].id == id {
+            let old = n.arcs[i].clone()
+            std.mem.replace(mut n.arcs[i], Arc { color, ..old })
+            return true
+        }
+    }
+    false
+}
+
+pub fn Net.node_fill(n: Net, id: NodeId) -> Option<u8> {
+    if n.find_place(id) is .Some(p) { return .Some(p.fill) }
+    if n.find_transition(id) is .Some(t) { return .Some(t.fill) }
+    .None
+}
+
+pub fn Net.node_stroke_width(n: Net, id: NodeId) -> Option<f32> {
+    if n.find_place(id) is .Some(p) { return .Some(p.stroke_w) }
+    if n.find_transition(id) is .Some(t) { return .Some(t.stroke_w) }
+    .None
+}
+
+pub fn Net.set_node_stroke_width(mut n: Net, id: NodeId, width: f32) -> bool {
+    for i in 0..n.places.len() {
+        if n.places[i].id == id {
+            let old = n.places[i].clone()
+            std.mem.replace(mut n.places[i], Place { stroke_w: width, ..old })
+            return true
+        }
+    }
+    for i in 0..n.transitions.len() {
+        if n.transitions[i].id == id {
+            let old = n.transitions[i].clone()
+            std.mem.replace(mut n.transitions[i], Transition { stroke_w: width, ..old })
+            return true
+        }
+    }
+    false
+}
+
+pub fn Net.set_node_fill(mut n: Net, id: NodeId, fill: u8) -> bool {
+    for i in 0..n.places.len() {
+        if n.places[i].id == id {
+            let old = n.places[i].clone()
+            std.mem.replace(mut n.places[i], Place { fill, ..old })
+            return true
+        }
+    }
+    for i in 0..n.transitions.len() {
+        if n.transitions[i].id == id {
+            let old = n.transitions[i].clone()
+            std.mem.replace(mut n.transitions[i], Transition { fill, ..old })
+            return true
+        }
+    }
+    false
+}
+
+pub fn Net.set_arc_stroke_width(mut n: Net, id: NodeId, width: f32) -> bool {
+    for i in 0..n.arcs.len() {
+        if n.arcs[i].id == id {
+            let old = n.arcs[i].clone()
+            std.mem.replace(mut n.arcs[i], Arc { stroke_w: width, ..old })
+            return true
+        }
+    }
+    false
+}
+
+pub fn Net.set_arc_tip_size(mut n: Net, id: NodeId, size: f32) -> bool {
+    for i in 0..n.arcs.len() {
+        if n.arcs[i].id == id {
+            let old = n.arcs[i].clone()
+            std.mem.replace(mut n.arcs[i], Arc { tip_size: size, ..old })
+            return true
+        }
+    }
+    false
+}
+
+/// Sets the tip kind drawn at one end of arc `id`.
+pub fn Net.set_arc_tip_kind(mut n: Net, id: NodeId, end: ArcEnd, tip: ArcTip) -> bool {
+    for i in 0..n.arcs.len() {
+        if n.arcs[i].id == id {
+            let old = n.arcs[i].clone()
+            let updated = match end {
+                .From => Arc { tip_from: tip, ..old }
+                .To => Arc { tip_to: tip, ..old }
+            }
             std.mem.replace(mut n.arcs[i], updated)
             return true
         }
@@ -476,7 +749,7 @@ pub fn Net.insert_waypoint(mut n: Net, id: NodeId, index: u64, pos: Vec2) -> boo
                 if j == at { points.push(pos) }
                 if j < old.waypoints.len() { points.push(old.waypoints[j]) }
             }
-            let updated = Arc { id: old.id, from: old.from, to: old.to, style: old.style, waypoints: points.clone(), inscriptions: old.inscriptions }
+            let updated = Arc { waypoints: points.clone(), ..old }
             std.mem.replace(mut n.arcs[i], updated)
             return true
         }
@@ -493,7 +766,7 @@ pub fn Net.set_waypoint(mut n: Net, id: NodeId, index: u64, pos: Vec2) -> bool {
             for j in 0..old.waypoints.len() {
                 points.push(if j == index { pos } else { old.waypoints[j] })
             }
-            let updated = Arc { id: old.id, from: old.from, to: old.to, style: old.style, waypoints: points.clone(), inscriptions: old.inscriptions }
+            let updated = Arc { waypoints: points.clone(), ..old }
             std.mem.replace(mut n.arcs[i], updated)
             return true
         }
@@ -505,7 +778,7 @@ pub fn Net.set_waypoints(mut n: Net, id: NodeId, points: Vec<Vec2>) -> bool {
     for i in 0..n.arcs.len() {
         if n.arcs[i].id == id {
             let old = n.arcs[i].clone()
-            let updated = Arc { id: old.id, from: old.from, to: old.to, style: old.style, waypoints: points.clone(), inscriptions: old.inscriptions }
+            let updated = Arc { waypoints: points.clone(), ..old }
             std.mem.replace(mut n.arcs[i], updated)
             return true
         }
@@ -522,7 +795,7 @@ pub fn Net.remove_waypoint(mut n: Net, id: NodeId, index: u64) -> bool {
             for j in 0..old.waypoints.len() {
                 if j != index { points.push(old.waypoints[j]) }
             }
-            let updated = Arc { id: old.id, from: old.from, to: old.to, style: old.style, waypoints: points.clone(), inscriptions: old.inscriptions }
+            let updated = Arc { waypoints: points.clone(), ..old }
             std.mem.replace(mut n.arcs[i], updated)
             return true
         }
@@ -751,6 +1024,55 @@ pub fn Net.set_inscription_offset(mut n: Net, owner: NodeId, index: u64, dx: f32
 }
 
 /// Deletes one inscription from a node or arc.
+pub fn Net.set_inscription_style(mut n: Net, owner: NodeId, index: u64, style: InscriptionStyle) -> bool {
+    for i in 0..n.places.len() {
+        if n.places[i].id == owner {
+            let old = n.places[i].clone()
+            if index >= old.inscriptions.len() { return false }
+            let list: Vec<Inscription> = []
+            for j in 0..old.inscriptions.len() {
+                if j == index {
+                    let cur = old.inscriptions[j].clone()
+                    list.push(Inscription { color: style.color, font_size: style.font_size, bold: style.bold, italic: style.italic, underline: style.underline, ..cur })
+                } else { list.push(old.inscriptions[j].clone()) }
+            }
+            std.mem.replace(mut n.places[i], Place { inscriptions: list, ..old })
+            return true
+        }
+    }
+    for i in 0..n.transitions.len() {
+        if n.transitions[i].id == owner {
+            let old = n.transitions[i].clone()
+            if index >= old.inscriptions.len() { return false }
+            let list: Vec<Inscription> = []
+            for j in 0..old.inscriptions.len() {
+                if j == index {
+                    let cur = old.inscriptions[j].clone()
+                    list.push(Inscription { color: style.color, font_size: style.font_size, bold: style.bold, italic: style.italic, underline: style.underline, ..cur })
+                } else { list.push(old.inscriptions[j].clone()) }
+            }
+            std.mem.replace(mut n.transitions[i], Transition { inscriptions: list, ..old })
+            return true
+        }
+    }
+    for i in 0..n.arcs.len() {
+        if n.arcs[i].id == owner {
+            let old = n.arcs[i].clone()
+            if index >= old.inscriptions.len() { return false }
+            let list: Vec<Inscription> = []
+            for j in 0..old.inscriptions.len() {
+                if j == index {
+                    let cur = old.inscriptions[j].clone()
+                    list.push(Inscription { color: style.color, font_size: style.font_size, bold: style.bold, italic: style.italic, underline: style.underline, ..cur })
+                } else { list.push(old.inscriptions[j].clone()) }
+            }
+            std.mem.replace(mut n.arcs[i], Arc { inscriptions: list, ..old })
+            return true
+        }
+    }
+    false
+}
+
 pub fn Net.remove_inscription(mut n: Net, owner: NodeId, index: u64) -> bool {
     for i in 0..n.places.len() {
         if n.places[i].id == owner {
@@ -881,6 +1203,20 @@ pub fn Net.hit_node_near(n: Net, world: Vec2, margin: f32, kind: Option<NodeKind
         }
     }
     .None
+}
+
+/// True when `world` lies inside the node's exact ellipse (places) or rectangle (transitions).
+pub fn Net.node_contains(n: Net, id: NodeId, world: Vec2) -> bool {
+    if n.find_place(id) is .Some(p) {
+        if p.half_w <= 0.0 || p.half_h <= 0.0 { return false }
+        let dx = world.x - p.pos.x
+        let dy = world.y - p.pos.y
+        return (dx / p.half_w) * (dx / p.half_w) + (dy / p.half_h) * (dy / p.half_h) <= 1.0
+    }
+    if n.find_transition(id) is .Some(t) {
+        return (world.x - t.pos.x).abs() <= t.half_w && (world.y - t.pos.y).abs() <= t.half_h
+    }
+    false
 }
 
 /// Topmost element (node or arc) under `world`, respecting the net's z-order.

@@ -60,6 +60,27 @@ test "layout keeps parallel arc waypoints separated" {
     assert bloodnet.model.Vec2.dist(w1, w2) > 8.0
 }
 
+test "layout uses node sizes and keeps large nodes from overlapping" {
+    let n = bloodnet.model.Net.new()
+    let p = n.add_sized_place(bloodnet.model.Vec2.new(0.0, 0.0), 120.0, 80.0)
+    let t = n.add_sized_transition(bloodnet.model.Vec2.new(10.0, 0.0), 100.0, 60.0)
+    let _ = n.add_arc(p, t)
+    bloodnet.layout.Net.auto_layout(mut n)
+    let .Some(a) = n.node_pos(p) else { assert false; return }
+    let .Some(b) = n.node_pos(t) else { assert false; return }
+    let ra = std.f32.sqrt(120.0 * 120.0 + 80.0 * 80.0)
+    let rb = std.f32.sqrt(100.0 * 100.0 + 60.0 * 60.0)
+    assert bloodnet.model.Vec2.dist(a, b) > ra + rb
+
+    let m = bloodnet.model.Net.new()
+    let c1 = m.add_sized_place(bloodnet.model.Vec2.new(0.0, 0.0), 100.0, 100.0)
+    let c2 = m.add_sized_place(bloodnet.model.Vec2.new(0.0, 0.0), 100.0, 100.0)
+    bloodnet.layout.Net.auto_layout(mut m)
+    let .Some(x) = m.node_pos(c1) else { assert false; return }
+    let .Some(y) = m.node_pos(c2) else { assert false; return }
+    assert bloodnet.model.Vec2.dist(x, y) > 2.0 * std.f32.sqrt(100.0 * 100.0 + 100.0 * 100.0)
+}
+
 test "layout subset keeps unselected nodes fixed" {
     let n = bloodnet.model.Net.new()
     let p = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
@@ -132,6 +153,31 @@ test "auto layout message is undoable and skipped for an empty net" {
     let empty = bloodnet.app.State.new()
     send_auto_layout(mut empty)
     assert empty.undo.is_empty()
+}
+
+test "auto layout with inscriptions realigns them in the same undo step" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(20.0, 0.0))
+    let _ = s.net.add_arc(p, t)
+    let _ = s.net.add_inscription(p, 100.0, 100.0)
+    let _ = s.net.set_inscription_text(p, 0u64, "tok")
+    let cmds = ui.Cmds.new<bloodnet.app.Msg>()
+    let cmds = bloodnet.app.on(mut s, bloodnet.app.Msg.AutoLayoutInscriptions, cmds)
+    let _ = cmds
+    let .Some(moved) = s.net.node_pos(p) else { assert false; return }
+    assert moved != bloodnet.model.Vec2.new(0.0, 0.0)
+    let .Some(ins) = s.net.inscription_at(p, 0u64) else { assert false; return }
+    // 3 chars at 14pt: block width 25.2; below a default place with no label: top 38pt.
+    assert (ins.dx + 12.6).abs() < 0.01
+    assert (ins.dy - 47.1).abs() < 0.01
+    assert s.undo.len() == 1u64
+    s.undo_step()
+    assert s.net.node_pos(p) == .Some(bloodnet.model.Vec2.new(0.0, 0.0))
+    let .Some(restored) = s.net.inscription_at(p, 0u64) else { assert false; return }
+    assert restored.dx == 100.0 && restored.dy == 100.0
 }
 
 priv fn send_auto_layout(mut s: bloodnet.app.State) {

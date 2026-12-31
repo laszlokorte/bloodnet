@@ -38,12 +38,62 @@ test "a pointer drag moves a node through the real input path" {
     assert app.selection is .Some(_)
     // Advance past the double-click window so the second press starts a drag.
     when.input_with(mut app, ui.Input.Tick { now_ns: 1_000_000_000u64 }, view_draw, view_on)
-    when.input_with(mut app, ui.Input.Down { x: 163.0, y: 380.0 }, view_draw, view_on)
-    when.input_with(mut app, ui.Input.Move { x: 213.0, y: 380.0 }, view_draw, view_on)
-    when.input_with(mut app, ui.Input.Up { x: 213.0, y: 380.0 }, view_draw, view_on)
+    when.input_with(mut app, ui.Input.Down { x: 178.0, y: 380.0 }, view_draw, view_on)
+    when.input_with(mut app, ui.Input.Move { x: 228.0, y: 380.0 }, view_draw, view_on)
+    when.input_with(mut app, ui.Input.Up { x: 228.0, y: 380.0 }, view_draw, view_on)
     assert app.net.places[0u64].pos.x > -160.0
     // The node now moved (grab offset preserved).
     assert app.selection is .Some(_)
+}
+
+test "floating zoom panel lives bottom-left and its slider zooms the canvas" {
+    let app = bloodnet.app.State.new()
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let base = ui.key("root").child("zoom_slot").child("zoom_panel")
+    let slider = base.child("zoom_slider").child("action")
+    assert w.rect_of(base.child("zoom_out")) is .Some(_)
+    assert w.rect_of(base.child("zoom_in")) is .Some(_)
+    assert w.rect_of(base.child("zoom_fit")) is .None
+    let .Some(r) = w.rect_of(slider) else { assert false; return }
+    assert r.x < 200.0 && r.y > 660.0
+    let cx = r.x + r.w * 0.5
+    let cy = r.y + r.h * 0.5
+    w.input_with(mut app, ui.Input.Move { x: cx, y: cy }, view_draw, view_on)
+    w.input_with(mut app, ui.Input.Down { x: cx, y: cy }, view_draw, view_on)
+    w.input_with(mut app, ui.Input.Move { x: cx + 40.0, y: cy }, view_draw, view_on)
+    w.input_with(mut app, ui.Input.Up { x: cx + 40.0, y: cy }, view_draw, view_on)
+    assert app.cam.zoom > 1.0
+}
+
+test "fit lives in the toolbar and examples dropdown replaces sidebar document buttons" {
+    let app = bloodnet.app.State.with_example()
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let rail = ui.key("root").child("rail_slot").child("toolbar")
+    assert w.rect_of(rail.child("b_fit").child("action")) is .Some(_)
+    let zoom_panel = ui.key("root").child("zoom_slot").child("zoom_panel")
+    assert w.rect_of(zoom_panel.child("zoom_fit")) is .None
+    let inspector = ui.key("root").child("inspector_slot").child("inspector")
+    assert w.rect_of(inspector.child("document").child("example")) is .None
+    assert w.rect_of(inspector.child("document").child("clear")) is .None
+    let top = ui.key("root").child("topbar_slot").child("topbar")
+    let trigger = top.child("example_box").child("example_select").child("trigger").child("action")
+    assert w.rect_of(trigger) is .Some(_)
+    w.input_with(mut app, ui.Input.Activate { id: trigger }, view_draw, view_on)
+    assert app.example_menu_open
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let menu = top.child("example_box").child("example_select").child("menu")
+    assert w.rect_of(menu.index(0u64).child("item")) is .Some(_)
+    assert w.rect_of(menu.index(1u64).child("item")) is .Some(_)
+    assert w.rect_of(menu.index(2u64).child("item")) is .Some(_)
+    w.input_with(mut app, ui.Input.Activate { id: menu.index(1u64).child("item") }, view_draw, view_on)
+    assert !app.example_menu_open
+    assert app.net.places[0u64].label == "input"
 }
 
 test "toolbar buttons appear as controls" {
@@ -176,6 +226,8 @@ test "topbar exposes graph selection buttons for a selected node" {
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
     let top = ui.key("root").child("topbar_slot").child("topbar")
     assert w.rect_of(top.child("b_hull").child("action")) is .Some(_)
+    assert w.rect_of(top.child("b_hull_forward").child("action")) is .Some(_)
+    assert w.rect_of(top.child("b_hull_backward").child("action")) is .Some(_)
     assert w.rect_of(top.child("b_add_neighbors").child("action")) is .Some(_)
     assert w.rect_of(top.child("b_add_forward").child("action")) is .Some(_)
     assert w.rect_of(top.child("b_add_backward").child("action")) is .Some(_)
@@ -210,6 +262,278 @@ test "selected labels and inscriptions expose click-area hints" {
     assert bloodnet.draw.text_areas(app, cam).len() == 1u64
 }
 
+test "invalid inscriptions show a warning triangle beside their input" {
+    let app = bloodnet.app.State.new()
+    let p = app.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let _ = app.net.add_inscription(p, 0.0, 80.0)
+    let _ = app.net.set_inscription_text(p, 0u64, "rate")
+    app.select(.Some(p))
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let icon = ui.key("root").child("inspector_slot").child("inspector").child("nodesel").child("inscriptions").child("row0").child("warn0").child("icon")
+    assert w.rect_of(icon) is .Some(_)
+    let valid = bloodnet.app.State.new()
+    let q = valid.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let _ = valid.net.add_inscription(q, 0.0, 80.0)
+    let _ = valid.net.set_inscription_text(q, 0u64, "42")
+    valid.select(.Some(q))
+    let w2 = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w2.prefer(.Instant)
+    let _ = w2.step_with(valid, mut sh, ui.OutlineText {}, view_draw)
+    let icon2 = ui.key("root").child("inspector_slot").child("inspector").child("nodesel").child("inscriptions").child("row0").child("warn0").child("icon")
+    assert w2.rect_of(icon2) is .None
+}
+
+test "selected elements with invalid labels show warnings in the sidebar" {
+    let app = bloodnet.app.State.new()
+    let p = app.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    app.net.set_label(p, "bad label")
+    app.select(.Some(p))
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let warning = ui.key("root").child("inspector_slot").child("inspector").child("nodesel").child("warnings").child("caption")
+    assert w.rect_of(warning) is .Some(_)
+    let label_warn = ui.key("root").child("inspector_slot").child("inspector").child("nodesel").child("label_section").child("label").child("warn").child("icon")
+    assert w.rect_of(label_warn) is .Some(_)
+    let valid = bloodnet.app.State.new()
+    let q = valid.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    valid.net.set_label(q, "p1")
+    valid.select(.Some(q))
+    let w2 = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w2.prefer(.Instant)
+    let _ = w2.step_with(valid, mut sh, ui.OutlineText {}, view_draw)
+    let warning2 = ui.key("root").child("inspector_slot").child("inspector").child("nodesel").child("warnings").child("caption")
+    assert w2.rect_of(warning2) is .None
+    assert w2.rect_of(label_warn) is .None
+}
+
+test "net overview warnings list selectable elements" {
+    let app = bloodnet.app.State.new()
+    let p = app.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    app.net.set_label(p, "bad label")
+    let t = app.net.add_transition(bloodnet.model.Vec2.new(300.0, 100.0))
+    app.net.set_label(t, "bad label")
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let base = ui.key("root").child("inspector_slot").child("inspector").child("overview_warnings")
+    let first = base.child("wgroup0").child("elem0")
+    let second = base.child("wgroup1").child("elem1")
+    assert w.rect_of(first) is .Some(_)
+    assert w.rect_of(base.child("wgroup0").child("w0")) is .Some(_)
+    assert w.rect_of(base.child("wgroup1").child("w1")) is .Some(_)
+    let .Some(r) = w.rect_of(second) else { assert false; return }
+    let cx = r.x + r.w * 0.5
+    let cy = r.y + r.h * 0.5
+    w.input_with(mut app, ui.Input.Down { x: cx, y: cy }, view_draw, view_on)
+    w.input_with(mut app, ui.Input.Up { x: cx, y: cy }, view_draw, view_on)
+    assert app.selection == .Some(t)
+}
+
+test "selected elements expose color and edge metric controls" {
+    let app = bloodnet.app.State.new()
+    let p = app.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let t = app.net.add_transition(bloodnet.model.Vec2.new(300.0, 100.0))
+    let .Some(a) = app.net.add_arc(p, t) else { assert false; return }
+    app.select(.Some(a))
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let base = ui.key("root").child("inspector_slot").child("inspector").child("arcsel")
+    let swatch = base.child("color_section").child("swatches").child("c0")
+    let stroke_slider = base.child("stroke_section").child("stroke_control").child("stroke_slider").child("action")
+    let tip_slider = base.child("stroke_section").child("tip_control").child("tip_slider").child("action")
+    assert w.rect_of(swatch) is .Some(_)
+    assert w.rect_of(stroke_slider) is .Some(_)
+    assert w.rect_of(tip_slider) is .Some(_)
+}
+
+test "dragging the arc stroke scale changes the stroke width in one undo step" {
+    let app = bloodnet.app.State.new()
+    let p = app.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let t = app.net.add_transition(bloodnet.model.Vec2.new(300.0, 100.0))
+    let .Some(a) = app.net.add_arc(p, t) else { assert false; return }
+    app.select(.Some(a))
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let slider_id = ui.key("root").child("inspector_slot").child("inspector").child("arcsel").child("stroke_section").child("stroke_control").child("stroke_slider").child("action")
+    let .Some(r) = w.rect_of(slider_id) else { assert false; return }
+    let cx = r.x + r.w * 0.5
+    let cy = r.y + r.h * 0.5
+    w.input_with(mut app, ui.Input.Down { x: cx, y: cy }, view_draw, view_on)
+    w.input_with(mut app, ui.Input.Move { x: cx - 20.0, y: cy }, view_draw, view_on)
+    w.input_with(mut app, ui.Input.Up { x: cx - 20.0, y: cy }, view_draw, view_on)
+    let .Some(arc) = app.net.find_arc(a) else { assert false; return }
+    assert (arc.stroke_w - 7.3).abs() < 0.001
+    assert app.undo.len() == 1u64
+}
+
+test "selected nodes expose stroke width and fill controls" {
+    let app = bloodnet.app.State.new()
+    let p = app.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    app.select(.Some(p))
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let base = ui.key("root").child("inspector_slot").child("inspector").child("nodesel")
+    assert w.rect_of(base.child("stroke_section").child("stroke_control").child("stroke_slider").child("action")) is .Some(_)
+    let fill = base.child("fill_section")
+    assert w.rect_of(fill.child("fill_modes").child("default")) is .Some(_)
+    assert w.rect_of(fill.child("fill_modes").child("none")) is .Some(_)
+    assert w.rect_of(fill.child("fill_modes").child("stroke")) is .Some(_)
+    assert w.rect_of(fill.child("fill_swatches").child("f0")) is .Some(_)
+}
+
+test "inscription rows expose size and color dropdowns plus style toggles" {
+    let app = bloodnet.app.State.new()
+    let p = app.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let _ = app.net.add_inscription(p, 0.0, 80.0)
+    let _ = app.net.set_inscription_text(p, 0u64, "rate")
+    let _ = app.net.set_inscription_style(p, 0u64, bloodnet.model.InscriptionStyle { color: bloodnet.model.INSCRIPTION_COLOR_INHERIT, font_size: 14.0 })
+    app.select(.Some(p))
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let base = ui.key("root").child("inspector_slot").child("inspector").child("nodesel").child("inscriptions")
+    let style_row = base.child("style0")
+    assert w.rect_of(style_row.child("size_sel").child("select").child("trigger").child("action")) is .Some(_)
+    assert w.rect_of(style_row.child("color_sel").child("select").child("trigger").child("action")) is .Some(_)
+    assert w.rect_of(style_row.child("bold")) is .Some(_)
+    assert w.rect_of(style_row.child("italic")) is .Some(_)
+    assert w.rect_of(style_row.child("underline")) is .Some(_)
+}
+
+test "styled inscriptions render with bold italic underline and custom size and color" {
+    let app = bloodnet.app.State.new()
+    let p = app.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let _ = app.net.add_inscription(p, 0.0, 80.0)
+    let _ = app.net.set_inscription_text(p, 0u64, "aé b")
+    let _ = app.net.set_inscription_style(p, 0u64, bloodnet.model.InscriptionStyle { color: 6u8, font_size: 20.0, bold: true, italic: true, underline: true })
+    app.select(.Some(p))
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    assert w.frames > 0u64
+    let cam = bloodnet.model.Transform.identity()
+    let areas = bloodnet.draw.text_areas(app, cam)
+    assert areas.len() == 1u64 && areas[0u64].y1 - areas[0u64].y0 > 20.0
+}
+
+test "plain view mode renders a styled net without errors" {
+    let app = bloodnet.app.State.with_example()
+    let p = app.net.places[0u64].id
+    let _ = app.net.set_element_color(p, 4u8)
+    let _ = app.net.set_node_fill(p, bloodnet.model.FILL_NONE)
+    let _ = app.net.set_node_stroke_width(p, 6.0)
+    app.show_styles = false
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    assert w.frames > 0u64
+}
+
+test "multi-node selection exposes alignment and spread controls" {
+    let app = bloodnet.app.State.new()
+    let p = app.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let p2 = app.net.add_place(bloodnet.model.Vec2.new(300.0, 200.0))
+    app.set_selection_ids([p, p2])
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let align = ui.key("root").child("inspector_slot").child("inspector").child("multisel").child("general_section").child("align")
+    let row_x = align.child("align_x")
+    let row_y = align.child("align_y")
+    assert w.rect_of(row_x.child("left")) is .Some(_)
+    assert w.rect_of(row_x.child("center_x")) is .Some(_)
+    assert w.rect_of(row_x.child("right")) is .Some(_)
+    assert w.rect_of(row_x.child("spread_x")) is .Some(_)
+    assert w.rect_of(row_y.child("top")) is .Some(_)
+    assert w.rect_of(row_y.child("center_y")) is .Some(_)
+    assert w.rect_of(row_y.child("bottom")) is .Some(_)
+    assert w.rect_of(row_y.child("spread_y")) is .Some(_)
+
+    let single = bloodnet.app.State.new()
+    let q = single.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    single.select(.Some(q))
+    let w2 = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w2.prefer(.Instant)
+    let _ = w2.step_with(single, mut sh, ui.OutlineText {}, view_draw)
+    let single_align = ui.key("root").child("inspector_slot").child("inspector").child("nodesel").child("align")
+    assert w2.rect_of(single_align) is .None
+}
+
+test "multi-selection exposes selection reduce controls" {
+    let app = bloodnet.app.State.new()
+    let p = app.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let t = app.net.add_transition(bloodnet.model.Vec2.new(300.0, 100.0))
+    let .Some(a) = app.net.add_arc(p, t) else { assert false; return }
+    app.set_selection_ids([p, t, a])
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let reduce = ui.key("root").child("inspector_slot").child("inspector").child("multisel").child("general_section").child("reduce")
+    assert w.rect_of(reduce.child("row0").child("nodes")) is .Some(_)
+    assert w.rect_of(reduce.child("row0").child("edges")) is .Some(_)
+    assert w.rect_of(reduce.child("row1").child("transitions")) is .Some(_)
+    assert w.rect_of(reduce.child("row1").child("places")) is .Some(_)
+}
+
+test "multi-selection inspector groups general edges and nodes" {
+    let app = bloodnet.app.State.new()
+    let p = app.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let t = app.net.add_transition(bloodnet.model.Vec2.new(300.0, 100.0))
+    let p2 = app.net.add_place(bloodnet.model.Vec2.new(500.0, 100.0))
+    let .Some(a1) = app.net.add_arc(p, t) else { assert false; return }
+    let .Some(a2) = app.net.add_arc(t, p2) else { assert false; return }
+    let mixed: Vec<bloodnet.model.NodeId> = []
+    mixed.push(p); mixed.push(t); mixed.push(p2); mixed.push(a1); mixed.push(a2)
+    app.set_selection_ids(mixed)
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let base = ui.key("root").child("inspector_slot").child("inspector").child("multisel")
+    assert w.rect_of(base.child("general_section").child("heading")) is .Some(_)
+    assert w.rect_of(base.child("edges_section").child("heading")) is .Some(_)
+    assert w.rect_of(base.child("nodes_section").child("heading")) is .Some(_)
+    assert w.rect_of(base.child("edges_section").child("styles").child("step")) is .Some(_)
+    assert w.rect_of(base.child("edges_section").child("color_section").child("swatches").child("c0")) is .Some(_)
+    assert w.rect_of(base.child("nodes_section").child("fill_section").child("fill_modes").child("none")) is .Some(_)
+}
+
+test "arc-only multi-selection hides the nodes section" {
+    let app = bloodnet.app.State.new()
+    let p = app.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let t = app.net.add_transition(bloodnet.model.Vec2.new(300.0, 100.0))
+    let p2 = app.net.add_place(bloodnet.model.Vec2.new(500.0, 100.0))
+    let .Some(a1) = app.net.add_arc(p, t) else { assert false; return }
+    let .Some(a2) = app.net.add_arc(t, p2) else { assert false; return }
+    let arcs: Vec<bloodnet.model.NodeId> = []
+    arcs.push(a1); arcs.push(a2)
+    app.set_selection_ids(arcs)
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let base = ui.key("root").child("inspector_slot").child("inspector").child("multisel")
+    assert w.rect_of(base.child("edges_section").child("heading")) is .Some(_)
+    assert w.rect_of(base.child("nodes_section").child("heading")) is .None
+}
+
 test "copy and paste buttons live in the top bar" {
     let app = bloodnet.app.State.new()
     let p = app.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
@@ -229,6 +553,16 @@ test "copy and paste buttons live in the top bar" {
     assert w.rect_of(paste_keep) is .Some(_)
 }
 
+test "canvas labels and inscriptions inherit element colors" {
+    assert bloodnet.theme.canvas_label_for(4u8, false).color == .Some(bloodnet.theme.palette_color(4u8))
+    assert bloodnet.theme.canvas_label_for(4u8, true).color == .Some(bloodnet.theme.palette_color(4u8))
+    assert bloodnet.theme.canvas_label_for(0u8, false).color == .Some(bloodnet.theme.ink_body())
+    assert bloodnet.theme.canvas_label_for(0u8, true).color == .Some(bloodnet.theme.red_bright())
+    assert bloodnet.theme.canvas_text_for(6u8, false).color == .Some(bloodnet.theme.palette_color(6u8))
+    assert bloodnet.theme.canvas_text_for(6u8, true).color == .Some(bloodnet.theme.palette_color(6u8))
+    assert bloodnet.theme.canvas_text_for(0u8, true).color == .Some(bloodnet.theme.red_bright())
+}
+
 test "grid, snap and minimap toggles live in the top bar" {
     let app = bloodnet.app.State.with_example()
     let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
@@ -238,11 +572,146 @@ test "grid, snap and minimap toggles live in the top bar" {
     let grid = ui.key("root").child("topbar_slot").child("topbar").child("b_grid").child("action")
     let snap = ui.key("root").child("topbar_slot").child("topbar").child("b_snap").child("action")
     let map = ui.key("root").child("topbar_slot").child("topbar").child("b_minimap").child("action")
+    let styles = ui.key("root").child("topbar_slot").child("topbar").child("b_styles").child("action")
     let layout = ui.key("root").child("topbar_slot").child("topbar").child("b_layout").child("action")
+    let layout_ins = ui.key("root").child("topbar_slot").child("topbar").child("b_layout_inscriptions").child("action")
     assert w.rect_of(grid) is .Some(_)
     assert w.rect_of(snap) is .Some(_)
     assert w.rect_of(map) is .Some(_)
+    assert w.rect_of(styles) is .Some(_)
     assert w.rect_of(layout) is .Some(_)
+    assert w.rect_of(layout_ins) is .Some(_)
     let rail_grid = ui.key("root").child("rail_slot").child("toolbar").child("b_grid").child("action")
     assert w.rect_of(rail_grid) is .None
+}
+
+test "long properties-panel warning messages wrap inside the panel" {
+    let app = bloodnet.app.State.new()
+    let p = app.net.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let _ = app.net.add_inscription(p, 40.0, 20.0)
+    let _ = app.net.set_inscription_text(p, 0u64, "thisisaverylongvariablename_without_any_spaces_that_must_break_across_lines")
+    app.select(.Some(p))
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let warnings = ui.key("root").child("inspector_slot").child("inspector").child("nodesel").child("warnings")
+    assert w.rect_of(warnings.child("whead").child("field")) is .Some(_)
+    assert w.rect_of(warnings.child("whead").child("msg")) is .Some(_)
+    let key = warnings.child("w0")
+    assert w.rect_of(key) is .Some(r) && r.w <= 268.0 && r.h > 30.0
+    assert w.rect_of(key.child("field")) is .Some(_)
+    assert w.rect_of(key.child("msg")) is .Some(_)
+}
+
+test "file action buttons appear in the topbar" {
+    let app = bloodnet.app.State.new()
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let top = ui.key("root").child("topbar_slot").child("topbar")
+    assert w.rect_of(top.child("b_open_json").child("action")) is .Some(_)
+    assert w.rect_of(top.child("b_save_json").child("action")) is .Some(_)
+    assert w.rect_of(top.child("b_export_svg").child("action")) is .Some(_)
+}
+
+test "selected arc properties panel exposes clear waypoints" {
+    let app = bloodnet.app.State.new()
+    let p = app.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let t = app.net.add_transition(bloodnet.model.Vec2.new(300.0, 100.0))
+    let a = (app.net.add_arc(p, t) ?? bloodnet.model.NodeId.new(0u64))
+    let _ = app.net.insert_waypoint(a, 0u64, bloodnet.model.Vec2.new(200.0, 160.0))
+    app.select(.Some(a))
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let key = ui.key("root").child("inspector_slot").child("inspector").child("arcsel").child("actions").child("clear_wp")
+    assert w.rect_of(key) is .Some(_)
+}
+
+test "selected element properties panel exposes realign inscriptions" {
+    let app = bloodnet.app.State.new()
+    let p = app.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let _ = app.net.add_inscription(p, 40.0, 20.0)
+    let _ = app.net.set_inscription_text(p, 0u64, "tok")
+    app.select(.Some(p))
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let key = ui.key("root").child("inspector_slot").child("inspector").child("nodesel").child("inscriptions").child("realign")
+    assert w.rect_of(key) is .Some(_)
+}
+
+test "label and inscription visibility toggles appear in the topbar" {
+    let app = bloodnet.app.State.new()
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let top = ui.key("root").child("topbar_slot").child("topbar")
+    assert w.rect_of(top.child("b_labels").child("action")) is .Some(_)
+    assert w.rect_of(top.child("b_inscriptions").child("action")) is .Some(_)
+}
+
+test "properties panel scrolls when content overflows" {
+    let app = bloodnet.app.State.new()
+    let p = app.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    for i in 0..12u64 {
+        let _ = app.net.add_inscription(p, 0.0, 40.0 + i.to_f32() * 18.0)
+        let _ = app.net.set_inscription_text(p, i, "1")
+    }
+    app.select(.Some(p))
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let key = ui.key("root").child("inspector_slot").child("inspector").child("nodesel").child("label_section").child("label")
+    let .Some(before) = w.rect_of(key) else { assert false; return }
+    w.input_with(mut app, ui.Input.Move { x: 795.0, y: 400.0 }, view_draw, view_on)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    w.input_with(mut app, ui.Input.Wheel { x: 795.0, y: 400.0, dy: 120.0 }, view_draw, view_on)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let .Some(after) = w.rect_of(key) else { assert false; return }
+    assert after.y < before.y - 1.0
+}
+
+test "ignore style mode fades and disables sidebar appearance controls" {
+    let app = bloodnet.app.State.new()
+    let p = app.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let _ = app.net.add_inscription(p, 0.0, 80.0)
+    let _ = app.net.set_inscription_text(p, 0u64, "rate")
+    app.select(.Some(p))
+    app.show_styles = false
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let base = ui.key("root").child("inspector_slot").child("inspector").child("nodesel")
+    let style_row = base.child("inscriptions").child("style0")
+    let fill_none = base.child("fill_section").child("fill_modes").child("none")
+    let swatch = base.child("color_section").child("swatches").child("c3")
+    let size_action = style_row.child("size_sel").child("select").child("trigger").child("action")
+    assert w.rect_of(base.child("stroke_section").child("stroke_control").child("stroke_slider").child("action")) is .Some(_)
+    assert w.rect_of(style_row.child("bold")) is .Some(_)
+    let before_fill = app.net.node_fill(p)
+    let before_color = app.net.element_color(p)
+    let .Some(fr) = w.rect_of(fill_none) else { assert false; return }
+    w.input_with(mut app, ui.Input.Down { x: fr.x + fr.w * 0.5, y: fr.y + fr.h * 0.5 }, view_draw, view_on)
+    w.input_with(mut app, ui.Input.Up { x: fr.x + fr.w * 0.5, y: fr.y + fr.h * 0.5 }, view_draw, view_on)
+    let .Some(sr) = w.rect_of(swatch) else { assert false; return }
+    w.input_with(mut app, ui.Input.Down { x: sr.x + sr.w * 0.5, y: sr.y + sr.h * 0.5 }, view_draw, view_on)
+    w.input_with(mut app, ui.Input.Up { x: sr.x + sr.w * 0.5, y: sr.y + sr.h * 0.5 }, view_draw, view_on)
+    let .Some(br) = w.rect_of(style_row.child("bold")) else { assert false; return }
+    w.input_with(mut app, ui.Input.Down { x: br.x + br.w * 0.5, y: br.y + br.h * 0.5 }, view_draw, view_on)
+    w.input_with(mut app, ui.Input.Up { x: br.x + br.w * 0.5, y: br.y + br.h * 0.5 }, view_draw, view_on)
+    let .Some(ar) = w.rect_of(size_action) else { assert false; return }
+    w.input_with(mut app, ui.Input.Down { x: ar.x + ar.w * 0.5, y: ar.y + ar.h * 0.5 }, view_draw, view_on)
+    w.input_with(mut app, ui.Input.Up { x: ar.x + ar.w * 0.5, y: ar.y + ar.h * 0.5 }, view_draw, view_on)
+    assert app.net.node_fill(p) == before_fill && app.net.element_color(p) == before_color
+    let .Some(ins) = app.net.inscription_at(p, 0u64) else { assert false; return }
+    assert !ins.bold && app.open_inscription_picker is .None && app.undo.is_empty()
 }

@@ -3,9 +3,17 @@ namespace bloodnet
 @derive(Copy)
 priv enum ToolbarIcon {
     Draw(bloodnet.app.Tool)
+    FileOpen
+    FileSave
+    FileSvg
     Grid
     Snap
+    Labels
+    Inscriptions
     Minimap
+    Styles
+    Fit
+    LayoutInscriptions
     Layout
     Undo
     Redo
@@ -14,6 +22,8 @@ priv enum ToolbarIcon {
     PasteRelabel
     PasteKeep
     Hull
+    HullForward
+    HullBackward
     NeighborsAdd
     ForwardAdd
     BackwardAdd
@@ -22,22 +32,47 @@ priv enum ToolbarIcon {
     BackwardReplace
 }
 
+const EXAMPLE_LABELS: [str; 3] = ["Chain", "Producer / consumer", "Pipeline"]
+
 /// Floating top bar: brand on the left, view toggles and undo/redo on the right.
 pub fn topbar(s: bloodnet.app.State, mut v: ui.View<bloodnet.app.Msg>) {
     let w = v.width()
     let side: f32 = 36.0
-    v.row("topbar", ui.Box { w: .Fill, h: .Fixed { pt: bloodnet.app.TOOLBAR_H }, gap: 6.0, align: .Center, style: v.style(bloodnet.theme.toolbar_style()) }) { mut v =>
-        if w >= 950.0 {
+    v.row("topbar", ui.Box { w: .Fill, h: .Fixed { pt: bloodnet.app.TOOLBAR_H }, gap: 5.0, align: .Center, style: v.style(bloodnet.theme.toolbar_style()) }) { mut v =>
+        if w >= 1300.0 {
             v.text("brand", "  bloodnet   /   ", v.style(ui.Style { color: .Some(bloodnet.theme.ink()), font: bloodnet.theme.font_mono(16.0) }))
         }
+        v.col("example_box", ui.Box { w: .Fixed { pt: 150.0 } }) { mut v =>
+            ui.kit.select(
+                mut v,
+                "example_select",
+                "Examples",
+                EXAMPLE_LABELS,
+                .None,
+                s.example_menu_open,
+                .Dark,
+                bloodnet.app.Msg.ToggleExampleMenu,
+                |ix| bloodnet.app.Msg.LoadExample { which: ix.to_u8() },
+            )
+        }
         v.space()
+        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_open_json", "Open JSON", .FileOpen)
+        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_save_json", "Save JSON", .FileSave)
+        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_export_svg", "Export SVG", .FileSvg)
+        topbar_divider("sep_file", mut v)
         toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_grid", "Hide grid", .Grid)
         toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_snap", "Snap to grid", .Snap)
+        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_labels", "Hide labels", .Labels)
+        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_inscriptions", "Hide inscriptions", .Inscriptions)
         toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_minimap", "Show minimap", .Minimap)
+        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_styles", "Ignore styles", .Styles)
         topbar_divider("sep_doc", mut v)
         toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_layout", "Auto layout", .Layout)
+        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_layout_inscriptions", "Auto layout + realign inscriptions", .LayoutInscriptions)
         topbar_divider("sep_sel", mut v)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_hull", "Select transitive hull", .Hull)
+        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_hull", "Select undirected transitive hull", .Hull)
+        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_hull_forward", "Select forward transitive hull", .HullForward)
+        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_hull_backward", "Select backward transitive hull", .HullBackward)
         toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_add_neighbors", "Add neighbors to selection", .NeighborsAdd)
         toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_add_forward", "Add forward neighbors", .ForwardAdd)
         toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_add_backward", "Add backward neighbors", .BackwardAdd)
@@ -63,10 +98,12 @@ pub fn toolbar(s: bloodnet.app.State, vp_w: f32, vp_h: f32, mut v: ui.View<blood
         toolbar_button(s, mut v, side, vp_w, vp_h, true, "b_place", "Place", .Draw(.Place))
         toolbar_button(s, mut v, side, vp_w, vp_h, true, "b_trans", "Transition", .Draw(.Transition))
         toolbar_button(s, mut v, side, vp_w, vp_h, true, "b_arc", "Arc", .Draw(.Arc))
+        toolbar_button(s, mut v, side, vp_w, vp_h, true, "b_spacer", "Spacer", .Draw(.Spacer))
         rail_divider("sep_edit", mut v)
         toolbar_button(s, mut v, side, vp_w, vp_h, true, "b_magnifier", "Magnifier", .Draw(.Magnifier))
         toolbar_button(s, mut v, side, vp_w, vp_h, true, "b_polar", "Polar zoom", .Draw(.PolarZoom))
         toolbar_button(s, mut v, side, vp_w, vp_h, true, "b_polar_rotate", "Polar rotate", .Draw(.PolarRotate))
+        toolbar_button(s, mut v, side, vp_w, vp_h, true, "b_fit", "Fit view", .Fit)
     }
 }
 
@@ -95,13 +132,26 @@ priv fn toolbar_button(
         if s.show_grid { "Hide grid" } else { "Show grid" }
     } else if icon is .Minimap {
         if s.show_minimap { "Hide minimap" } else { "Show minimap" }
+    } else if icon is .Styles {
+        if s.show_styles { "Ignore styles" } else { "Show styles" }
+    } else if icon is .Labels {
+        if s.show_labels { "Hide labels" } else { "Show labels" }
+    } else if icon is .Inscriptions {
+        if s.show_inscriptions { "Hide inscriptions" } else { "Show inscriptions" }
     } else { label }
     let (active, enabled) = match icon {
         .Draw(tool) => (s.tool == tool, true)
+        .FileOpen => (false, true)
+        .FileSave => (false, true)
+        .FileSvg => (false, true)
         .Grid => (s.show_grid, true)
         .Snap => (s.snap, true)
+        .Labels => (s.show_labels, true)
+        .Inscriptions => (s.show_inscriptions, true)
         .Minimap => (s.show_minimap, true)
-        .Layout => (false, !s.net.places.is_empty() || !s.net.transitions.is_empty())
+        .Styles => (s.show_styles, true)
+        .Fit => (false, true)
+        .Layout | .LayoutInscriptions => (false, !s.net.places.is_empty() || !s.net.transitions.is_empty())
         .Undo => (false, !s.undo.is_empty())
         .Redo => (false, !s.redo.is_empty())
         .Cut => (false, s.selection.is_some())
@@ -109,6 +159,8 @@ priv fn toolbar_button(
         .PasteRelabel => (false, s.can_paste())
         .PasteKeep => (false, s.can_paste())
         .Hull => (false, s.selection.is_some())
+        .HullForward => (false, s.selection.is_some())
+        .HullBackward => (false, s.selection.is_some())
         .NeighborsAdd => (false, s.selection.is_some())
         .ForwardAdd => (false, s.selection.is_some())
         .BackwardAdd => (false, s.selection.is_some())
@@ -122,17 +174,27 @@ priv fn toolbar_button(
         if enabled {
             let msg: bloodnet.app.Msg = match icon {
                 .Draw(tool) => .Tool(tool)
+                .FileOpen => .ImportJson
+                .FileSave => .SaveJson
+                .FileSvg => .ExportSvg
                 .Grid => .ToggleGrid
                 .Snap => .ToggleSnap
+                .Labels => .ToggleLabels
+                .Inscriptions => .ToggleInscriptions
                 .Minimap => .ToggleMinimap
+                .Styles => .ToggleStyles
+                .Fit => .FitView
                 .Layout => .AutoLayout
+                .LayoutInscriptions => .AutoLayoutInscriptions
                 .Undo => .Undo
                 .Redo => .Redo
                 .Cut => .CutSelection
                 .Copy => .CopySelection
                 .PasteRelabel => .Paste { mode: .Relabel }
                 .PasteKeep => .Paste { mode: .KeepLabels }
-                .Hull => .SelectHull
+                .Hull => .SelectHull { kind: .All }
+                .HullForward => .SelectHull { kind: .Forward }
+                .HullBackward => .SelectHull { kind: .Backward }
                 .NeighborsAdd => .GrowSelection { kind: .All, replace: false }
                 .ForwardAdd => .GrowSelection { kind: .Forward, replace: false }
                 .BackwardAdd => .GrowSelection { kind: .Backward, replace: false }
@@ -169,7 +231,7 @@ priv fn toolbar_button(
                 }
             }
             if icon is .Draw(_) { v.describe_radio(active) }
-            if icon is .Snap || icon is .Grid || icon is .Minimap { v.describe_switch(active) }
+            if icon is .Snap || icon is .Grid || icon is .Labels || icon is .Inscriptions || icon is .Minimap || icon is .Styles { v.describe_switch(active) }
         }
         v.col("glyph", ui.Box { pad: ui.Insets.all((side - 20.0) * 0.5) }) { mut v =>
             v.decorative()
@@ -225,6 +287,52 @@ priv fn paint_toolbar_icon(icon: ToolbarIcon, ink: ui.Color, mut c: ui.canvas.Ct
             c.line(ui.canvas.Pt.new(9.0, 3.0), tip, st)
             c.line(ui.canvas.Pt.new(17.0, 11.0), tip, st)
         }
+        .Draw(.Spacer) => {
+            c.line(ui.canvas.Pt.new(3.5, 4.0), ui.canvas.Pt.new(3.5, 16.0), st)
+            c.line(ui.canvas.Pt.new(16.5, 4.0), ui.canvas.Pt.new(16.5, 16.0), st)
+            c.line(ui.canvas.Pt.new(6.0, 10.0), ui.canvas.Pt.new(14.0, 10.0), st)
+            c.line(ui.canvas.Pt.new(10.8, 7.4), ui.canvas.Pt.new(14.0, 10.0), st)
+            c.line(ui.canvas.Pt.new(10.8, 12.6), ui.canvas.Pt.new(14.0, 10.0), st)
+        }
+        .FileOpen => {
+            c.line(ui.canvas.Pt.new(10.0, 13.0), ui.canvas.Pt.new(10.0, 4.0), st)
+            c.line(ui.canvas.Pt.new(6.8, 7.2), ui.canvas.Pt.new(10.0, 4.0), st)
+            c.line(ui.canvas.Pt.new(13.2, 7.2), ui.canvas.Pt.new(10.0, 4.0), st)
+            c.line(ui.canvas.Pt.new(4.0, 12.0), ui.canvas.Pt.new(4.0, 16.5), st)
+            c.line(ui.canvas.Pt.new(4.0, 16.5), ui.canvas.Pt.new(16.0, 16.5), st)
+            c.line(ui.canvas.Pt.new(16.0, 16.5), ui.canvas.Pt.new(16.0, 12.0), st)
+        }
+        .FileSave => {
+            c.line(ui.canvas.Pt.new(10.0, 4.0), ui.canvas.Pt.new(10.0, 13.0), st)
+            c.line(ui.canvas.Pt.new(6.8, 9.8), ui.canvas.Pt.new(10.0, 13.0), st)
+            c.line(ui.canvas.Pt.new(13.2, 9.8), ui.canvas.Pt.new(10.0, 13.0), st)
+            c.line(ui.canvas.Pt.new(4.0, 12.0), ui.canvas.Pt.new(4.0, 16.5), st)
+            c.line(ui.canvas.Pt.new(4.0, 16.5), ui.canvas.Pt.new(16.0, 16.5), st)
+            c.line(ui.canvas.Pt.new(16.0, 16.5), ui.canvas.Pt.new(16.0, 12.0), st)
+        }
+        .FileSvg => {
+            c.line(ui.canvas.Pt.new(3.0, 4.5), ui.canvas.Pt.new(17.0, 4.5), st)
+            c.line(ui.canvas.Pt.new(17.0, 4.5), ui.canvas.Pt.new(17.0, 15.5), st)
+            c.line(ui.canvas.Pt.new(17.0, 15.5), ui.canvas.Pt.new(3.0, 15.5), st)
+            c.line(ui.canvas.Pt.new(3.0, 15.5), ui.canvas.Pt.new(3.0, 4.5), st)
+            c.arc(ui.canvas.Pt.new(6.8, 8.0), 1.5, 0.0, 6.2831853, st)
+            c.line(ui.canvas.Pt.new(4.2, 14.3), ui.canvas.Pt.new(8.6, 10.4), st)
+            c.line(ui.canvas.Pt.new(8.6, 10.4), ui.canvas.Pt.new(11.4, 12.8), st)
+            c.line(ui.canvas.Pt.new(11.4, 12.8), ui.canvas.Pt.new(15.8, 8.8), st)
+        }
+        .Labels => {
+            c.line(ui.canvas.Pt.new(3.0, 6.0), ui.canvas.Pt.new(13.0, 6.0), st)
+            c.line(ui.canvas.Pt.new(13.0, 6.0), ui.canvas.Pt.new(17.0, 10.0), st)
+            c.line(ui.canvas.Pt.new(17.0, 10.0), ui.canvas.Pt.new(13.0, 14.0), st)
+            c.line(ui.canvas.Pt.new(13.0, 14.0), ui.canvas.Pt.new(3.0, 14.0), st)
+            c.line(ui.canvas.Pt.new(3.0, 14.0), ui.canvas.Pt.new(3.0, 6.0), st)
+            c.arc(ui.canvas.Pt.new(7.0, 10.0), 1.3, 0.0, 6.2831853, st)
+        }
+        .Inscriptions => {
+            c.line(ui.canvas.Pt.new(4.0, 5.0), ui.canvas.Pt.new(16.0, 5.0), st)
+            c.line(ui.canvas.Pt.new(4.0, 10.0), ui.canvas.Pt.new(13.0, 10.0), st)
+            c.line(ui.canvas.Pt.new(4.0, 15.0), ui.canvas.Pt.new(15.0, 15.0), st)
+        }
         .Draw(.Magnifier) => {
             c.arc(ui.canvas.Pt.new(8.0, 8.0), 5.0, 0.0, 6.2831853, st)
             c.line(ui.canvas.Pt.new(8.0, 5.5), ui.canvas.Pt.new(8.0, 10.5), st)
@@ -260,6 +368,27 @@ priv fn paint_toolbar_icon(icon: ToolbarIcon, ink: ui.Color, mut c: ui.canvas.Ct
                 c.line(ui.canvas.Pt.new(2.0, p), ui.canvas.Pt.new(18.0, p), st)
             }
         }
+        .Styles => {
+            let center = ui.canvas.Pt.new(10.0, 10.0)
+            c.arc(center, 6.8, 0.0, 6.2831853, st)
+            let dot = ui.canvas.StrokeStyle { width: 2.4, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
+            c.arc(ui.canvas.Pt.new(7.2, 8.4), 0.7, 0.0, 6.2831853, dot)
+            c.arc(ui.canvas.Pt.new(11.9, 6.9), 0.7, 0.0, 6.2831853, dot)
+            c.arc(ui.canvas.Pt.new(12.7, 11.7), 0.7, 0.0, 6.2831853, dot)
+        }
+        .Fit => {
+            let lo: f32 = 3.5
+            let hi: f32 = 16.5
+            let len: f32 = 4.5
+            c.line(ui.canvas.Pt.new(lo, lo + len), ui.canvas.Pt.new(lo, lo), st)
+            c.line(ui.canvas.Pt.new(lo, lo), ui.canvas.Pt.new(lo + len, lo), st)
+            c.line(ui.canvas.Pt.new(hi - len, lo), ui.canvas.Pt.new(hi, lo), st)
+            c.line(ui.canvas.Pt.new(hi, lo), ui.canvas.Pt.new(hi, lo + len), st)
+            c.line(ui.canvas.Pt.new(hi, hi - len), ui.canvas.Pt.new(hi, hi), st)
+            c.line(ui.canvas.Pt.new(hi, hi), ui.canvas.Pt.new(hi - len, hi), st)
+            c.line(ui.canvas.Pt.new(lo + len, hi), ui.canvas.Pt.new(lo, hi), st)
+            c.line(ui.canvas.Pt.new(lo, hi), ui.canvas.Pt.new(lo, hi - len), st)
+        }
         .Minimap => {
             let a = ui.canvas.Pt.new(2.5, 4.5)
             let b = ui.canvas.Pt.new(17.5, 4.5)
@@ -279,6 +408,22 @@ priv fn paint_toolbar_icon(icon: ToolbarIcon, ink: ui.Color, mut c: ui.canvas.Ct
             c.line(ui.canvas.Pt.new(x1, y1), ui.canvas.Pt.new(x0, y1), inner)
             c.line(ui.canvas.Pt.new(x0, y1), ui.canvas.Pt.new(x0, y0), inner)
             c.arc(ui.canvas.Pt.new(7.0, 10.0), 1.6, 0.0, 6.2831853, inner)
+        }
+        .LayoutInscriptions => {
+            let n0 = ui.canvas.Pt.new(10.0, 3.0)
+            let n1 = ui.canvas.Pt.new(4.5, 8.2)
+            let n2 = ui.canvas.Pt.new(15.5, 8.2)
+            let link = ui.canvas.StrokeStyle { width: 1.1, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
+            c.line(n0, n1, link)
+            c.line(n1, n2, link)
+            c.line(n2, n0, link)
+            let ring = ui.canvas.StrokeStyle { width: 1.4, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
+            c.arc(n0, 1.6, 0.0, 6.2831853, ring)
+            c.arc(n1, 1.6, 0.0, 6.2831853, ring)
+            c.arc(n2, 1.6, 0.0, 6.2831853, ring)
+            let text_st = ui.canvas.StrokeStyle { width: 1.4, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
+            c.line(ui.canvas.Pt.new(6.5, 13.2), ui.canvas.Pt.new(15.5, 13.2), text_st)
+            c.line(ui.canvas.Pt.new(6.5, 17.0), ui.canvas.Pt.new(13.0, 17.0), text_st)
         }
         .Layout => {
             let n0 = ui.canvas.Pt.new(10.0, 4.5)
@@ -307,6 +452,26 @@ priv fn paint_toolbar_icon(icon: ToolbarIcon, ink: ui.Color, mut c: ui.canvas.Ct
             c.arc(n1, 2.0, 0.0, 6.2831853, ring)
             c.arc(n2, 2.0, 0.0, 6.2831853, ring)
             c.arc(n3, 2.0, 0.0, 6.2831853, ring)
+        }
+        .HullForward => {
+            let ring = ui.canvas.StrokeStyle { width: 1.6, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
+            let a = ui.canvas.Pt.new(4.0, 10.0)
+            let b = ui.canvas.Pt.new(16.0, 10.0)
+            c.arc(a, 2.2, 0.0, 6.2831853, ring)
+            c.arc(b, 2.2, 0.0, 6.2831853, ring)
+            c.line(ui.canvas.Pt.new(6.4, 10.0), ui.canvas.Pt.new(13.6, 10.0), ring)
+            c.line(ui.canvas.Pt.new(13.6, 10.0), ui.canvas.Pt.new(10.4, 7.0), ring)
+            c.line(ui.canvas.Pt.new(13.6, 10.0), ui.canvas.Pt.new(10.4, 13.0), ring)
+        }
+        .HullBackward => {
+            let ring = ui.canvas.StrokeStyle { width: 1.6, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
+            let a = ui.canvas.Pt.new(4.0, 10.0)
+            let b = ui.canvas.Pt.new(16.0, 10.0)
+            c.arc(a, 2.2, 0.0, 6.2831853, ring)
+            c.arc(b, 2.2, 0.0, 6.2831853, ring)
+            c.line(ui.canvas.Pt.new(13.6, 10.0), ui.canvas.Pt.new(6.4, 10.0), ring)
+            c.line(ui.canvas.Pt.new(6.4, 10.0), ui.canvas.Pt.new(9.6, 7.0), ring)
+            c.line(ui.canvas.Pt.new(6.4, 10.0), ui.canvas.Pt.new(9.6, 13.0), ring)
         }
         .NeighborsAdd | .NeighborsReplace => {
             let center = ui.canvas.Pt.new(8.5, 9.5)

@@ -223,6 +223,14 @@ s = patch(s,
         return
       }
 """)
+s = patch(s,
+    """  runtimeReady = true
+
+  function clearSchedule() {""",
+    """  runtimeReady = true
+  if (ui && typeof ui.setRefresh === 'function') ui.setRefresh(() => { if (!tornDown && !ui.dead) send() })
+
+  function clearSchedule() {""")
 open(p, "w").write(s)
 
 # Draw at the platform font's natural width. Keep the enclosing panel clip, not
@@ -232,7 +240,135 @@ renderer = Path(p).with_name('render.js')
 r = renderer.read_text()
 start = r.index('    // Intersect with the shifted screen-space run box', r.index('function paintRun('))
 end = r.index('    ink.font =', start)
-renderer.write_text(r[:start] + r[end:])
+r = r[:start] + r[end:]
+
+# The stock Canvas 2D renderer ignores the canvas triangle pass, which made the app fall
+# back to thousands of scanline strokes for ellipse fills. Draw triangles as batched path
+# fills in each draw band before strokes, matching the GPU rank order.
+tri_helpers = """const TRI_META_CLIP = 48
+const TRI_META_FLAGS = 52
+
+function scanTris(frame) {
+  const count = validCount(frame.tris, frame.triCount, STRIDE.tri)
+  const info = { base: 0, overlay: 0, maxBase: 0, maxOverlay: 0 }
+  if (!count) return info
+  const data = new DataView(frame.tris.buffer, frame.tris.byteOffset, count * STRIDE.tri)
+  for (let i = 0; i < count; i++) {
+    const p = i * STRIDE.tri
+    const flags = data.getUint32(p + TRI_META_FLAGS, true)
+    const band = (flags >>> 8) & 0xff
+    if ((flags & QUAD_OVERLAY) !== 0) {
+      info.overlay++
+      if (band > info.maxOverlay) info.maxOverlay = band
+    } else {
+      info.base++
+      if (band > info.maxBase) info.maxBase = band
+    }
+  }
+  return info
+}
+
+function drawTris2d(ctx, frame, wantOverlay, band) {
+  const count = validCount(frame.tris, frame.triCount, STRIDE.tri)
+  if (!count) return
+  const data = new DataView(frame.tris.buffer, frame.tris.byteOffset, count * STRIDE.tri)
+  ctx.save()
+  try {
+    reset2dPaintState(ctx)
+    let open = false
+    let fillStyle = null
+    const flush = () => { if (open) { ctx.fill(); open = false } }
+    for (let i = 0; i < count; i++) {
+      const p = i * STRIDE.tri
+      const flags = data.getUint32(p + TRI_META_FLAGS, true)
+      if (((flags & QUAD_OVERLAY) !== 0) !== wantOverlay) continue
+      if (((flags >>> 8) & 0xff) !== band) continue
+      const ax = data.getFloat32(p, true)
+      const ay = data.getFloat32(p + 4, true)
+      const bx = data.getFloat32(p + 8, true)
+      const by = data.getFloat32(p + 12, true)
+      const cx = data.getFloat32(p + 16, true)
+      const cy = data.getFloat32(p + 20, true)
+      if (!Number.isFinite(ax + ay + bx + by + cx + cy)) continue
+      const color = decodePremulColor(data, p + 24)
+      if (color === 'transparent') continue
+      if (!open || color !== fillStyle) {
+        flush()
+        ctx.beginPath()
+        ctx.fillStyle = color
+        fillStyle = color
+        open = true
+      }
+      ctx.moveTo(ax, ay)
+      ctx.lineTo(bx, by)
+      ctx.lineTo(cx, cy)
+      ctx.closePath()
+    }
+    flush()
+  } finally {
+    ctx.restore()
+  }
+}
+
+"""
+anchor = 'export async function renderer(back, fail, overlay = null) {'
+if r.count(anchor) != 1:
+    raise SystemExit('Unexpected render.js renderer anchor')
+r = r.replace(anchor, tri_helpers + anchor, 1)
+
+old_counts = """    const baseShapeCount = part.baseCount + strokePart.baseCount
+    const ovShapeCount = part.overlayCount + strokePart.overlayCount
+    const baseBandMax = Math.max(part.baseMaxBand, strokePart.baseMaxBand)
+    const ovBandMax = Math.max(part.ovMaxBand, strokePart.ovMaxBand)"""
+new_counts = """    const triInfo = scanTris(frame)
+    const baseShapeCount = part.baseCount + strokePart.baseCount + triInfo.base
+    const ovShapeCount = part.overlayCount + strokePart.overlayCount + triInfo.overlay
+    const baseBandMax = Math.max(part.baseMaxBand, strokePart.baseMaxBand, triInfo.maxBase)
+    const ovBandMax = Math.max(part.ovMaxBand, strokePart.ovMaxBand, triInfo.maxOverlay)"""
+if r.count(old_counts) != 1:
+    raise SystemExit('Unexpected render.js shape counts')
+r = r.replace(old_counts, new_counts, 1)
+
+old_comp = """    const composite2dLayer = (target, wantOverlay, runsInfo = null, runBuckets = null) => {
+      const qTotal = wantOverlay ? part.overlayCount : part.baseCount
+      const sTotal = wantOverlay ? strokePart.overlayCount : strokePart.baseCount
+      const hasRuns = !!(runsInfo && runsInfo.count > 0)
+      if (!qTotal && !sTotal && !hasRuns) return"""
+new_comp = """    const composite2dLayer = (target, wantOverlay, runsInfo = null, runBuckets = null) => {
+      const qTotal = wantOverlay ? part.overlayCount : part.baseCount
+      const sTotal = wantOverlay ? strokePart.overlayCount : strokePart.baseCount
+      const triTotal = wantOverlay ? triInfo.overlay : triInfo.base
+      const hasRuns = !!(runsInfo && runsInfo.count > 0)
+      if (!qTotal && !sTotal && !triTotal && !hasRuns) return"""
+if r.count(old_comp) != 1:
+    raise SystemExit('Unexpected render.js composite header')
+r = r.replace(old_comp, new_comp, 1)
+
+r = r.replace("""      if (!sTotal && !hasRuns) {""", """      if (!sTotal && !triTotal && !hasRuns) {""", 1)
+r = r.replace("""      if (!qTotal && !hasRuns) {""", """      if (!qTotal && !triTotal && !hasRuns) {""", 1)
+
+old_top = """      const qMax = qTotal ? (wantOverlay ? part.ovMaxBand : part.baseMaxBand) : 0
+      const sMax = sTotal ? (wantOverlay ? strokePart.ovMaxBand : strokePart.baseMaxBand) : 0
+      const top = Math.max(qMax, sMax, hasRuns ? runsInfo.maxBand : 0)
+      for (let b = 0; b <= top; b++) {
+        const qn = bandCount(qCounts, qTotal, b)
+        if (qn > 0) emitQuads(qOrder, qFirst ? qFirst[b] : qBase, qn)
+        const sn = bandCount(sCounts, sTotal, b)
+        if (sn > 0) emitStrokes(sOrder, sFirst ? sFirst[b] : sBase, sn)"""
+new_top = """      const qMax = qTotal ? (wantOverlay ? part.ovMaxBand : part.baseMaxBand) : 0
+      const sMax = sTotal ? (wantOverlay ? strokePart.ovMaxBand : strokePart.baseMaxBand) : 0
+      const tMax = triTotal ? (wantOverlay ? triInfo.maxOverlay : triInfo.maxBase) : 0
+      const top = Math.max(qMax, sMax, tMax, hasRuns ? runsInfo.maxBand : 0)
+      for (let b = 0; b <= top; b++) {
+        const qn = bandCount(qCounts, qTotal, b)
+        if (qn > 0) emitQuads(qOrder, qFirst ? qFirst[b] : qBase, qn)
+        if (triTotal > 0) drawTris2d(target, frame, wantOverlay, b)
+        const sn = bandCount(sCounts, sTotal, b)
+        if (sn > 0) emitStrokes(sOrder, sFirst ? sFirst[b] : sBase, sn)"""
+if r.count(old_top) != 1:
+    raise SystemExit('Unexpected render.js draw band loop')
+r = r.replace(old_top, new_top, 1)
+renderer.write_text(r)
 
 # Persist the current drawing in browser localStorage; the Wasm side validates the
 # serialized version before loading it back.
@@ -325,6 +461,7 @@ w = patch(w, """          runBytes: viewBytes(planes.runs, nr),
         }
       })
       schedulePersist()
+      handleFileRequest()
       return frame
     },
   }
@@ -343,6 +480,102 @@ w = patch(w, """    close() {
         document.removeEventListener('visibilitychange', onVisibility)
       }
       dead = true""")
+w = patch(w, """  return {
+    get dead() { return dead },
+    edit(now, id, command, anchor, caret, data = '', basis = undefined) {""", """  let refresh = null
+  function readExportText(fn) {
+    if (typeof fn !== 'function') return null
+    let cap = 1024
+    let ptr = alloc(cap)
+    try {
+      let n = fn(handle, ptr, cap) >>> 0
+      if (n > cap) {
+        e.blood_free(ptr, cap)
+        ptr = 0
+        cap = n
+        ptr = alloc(cap)
+        n = fn(handle, ptr, cap) >>> 0
+      }
+      if (n > 0 && n <= cap) return decoder.decode(new Uint8Array(e.memory.buffer, ptr, n))
+      return null
+    } finally {
+      if (ptr) e.blood_free(ptr, cap)
+    }
+  }
+  function downloadText(filename, mime, text) {
+    if (typeof document === 'undefined' || typeof Blob === 'undefined' || typeof URL === 'undefined') return
+    try {
+      const blob = new Blob([text], { type: mime })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = filename
+      a.style.display = 'none'
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      if (typeof setTimeout === 'function') setTimeout(() => URL.revokeObjectURL(url), 0)
+    } catch {}
+  }
+  let importInput = null
+  function pickImportFile(onText) {
+    if (typeof document === 'undefined') return
+    if (!importInput) {
+      importInput = document.createElement('input')
+      importInput.type = 'file'
+      importInput.accept = '.json,application/json'
+      importInput.style.display = 'none'
+      document.body.appendChild(importInput)
+      importInput.addEventListener('change', () => {
+        const file = importInput.files && importInput.files[0]
+        importInput.value = ''
+        if (!file || typeof FileReader === 'undefined') return
+        const reader = new FileReader()
+        reader.onload = () => { try { onText(String(reader.result ?? '')) } catch {} }
+        reader.readAsText(file)
+      })
+    }
+    importInput.click()
+  }
+  function handleFileRequest() {
+    if (dead || typeof e.take_surface_file_request !== 'function') return
+    const action = e.take_surface_file_request(handle) >>> 0
+    if (!action) return
+    if (action === 1) {
+      const text = readExportText(e.save_surface_json)
+      if (text !== null) downloadText('bloodnet.json', 'application/json', text)
+      return
+    }
+    if (action === 2) {
+      pickImportFile(text => {
+        const bytes = encoder.encode(text)
+        if (!bytes.length) return
+        const ptr = alloc(bytes.length)
+        let ok = false
+        try {
+          new Uint8Array(e.memory.buffer, ptr, bytes.length).set(bytes)
+          ok = !!e.load_surface_json(handle, ptr, bytes.length)
+        } finally {
+          e.blood_free(ptr, bytes.length)
+        }
+        if (ok) {
+          lastPersisted = null
+          schedulePersist()
+          if (refresh) refresh()
+        }
+      })
+      return
+    }
+    if (action === 3) {
+      const svg = readExportText(e.export_surface_svg)
+      if (svg !== null) downloadText('bloodnet.svg', 'image/svg+xml', svg)
+    }
+  }
+
+  return {
+    get dead() { return dead },
+    setRefresh(fn) { refresh = fn },
+    edit(now, id, command, anchor, caret, data = '', basis = undefined) {""")
 window_path.write_text(w)
 PY
 

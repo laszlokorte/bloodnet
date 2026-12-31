@@ -1,0 +1,108 @@
+namespace bloodnet.syntax_tests
+
+fn has(names: Vec<str>, name: str) -> bool {
+    for i in 0..names.len() {
+        if names[i] == name { return true }
+    }
+    false
+}
+
+test "labels must be bare atom names" {
+    assert bloodnet.syntax.label_error("") == ""
+    assert bloodnet.syntax.label_error("p1") == ""
+    assert bloodnet.syntax.label_error("Place") == ""
+    assert bloodnet.syntax.label_error("ready?") == ""
+    assert bloodnet.syntax.label_error("bang!") == ""
+    assert bloodnet.syntax.label_error("_x") == ""
+    assert bloodnet.syntax.label_error(":p1").len() > 0u64
+    assert bloodnet.syntax.label_error("foo bar").len() > 0u64
+    assert bloodnet.syntax.label_error("1p").len() > 0u64
+    assert bloodnet.syntax.label_error("p-1").len() > 0u64
+}
+
+test "expressions distinguish literals, free variables and syntax errors" {
+    let num = bloodnet.syntax.check_expression("42")
+    assert num.ok && num.literal && num.free.is_empty()
+    let flt = bloodnet.syntax.check_expression("3.14")
+    assert flt.ok && flt.literal
+    let neg = bloodnet.syntax.check_expression("-7")
+    assert neg.ok && neg.literal
+    let text = bloodnet.syntax.check_expression("\"hi\\n\"")
+    assert text.ok && text.literal
+    let atom = bloodnet.syntax.check_expression(":ok")
+    assert atom.ok && atom.literal
+    let quoted = bloodnet.syntax.check_expression(":\"a b\"")
+    assert quoted.ok && quoted.literal
+    let list = bloodnet.syntax.check_expression("[1, :a, {2, \"x\"}]")
+    assert list.ok && list.literal && list.free.is_empty()
+    let var = bloodnet.syntax.check_expression("x + 1")
+    assert var.ok && !var.literal && has(var.free, "x")
+    let nested = bloodnet.syntax.check_expression("[x, {y, :ok}]")
+    assert nested.ok && !nested.literal && has(nested.free, "x") && has(nested.free, "y")
+    let bad = bloodnet.syntax.check_expression("[1,")
+    assert !bad.ok && bad.message.len() > 0u64
+    let alias = bloodnet.syntax.check_expression("Foo")
+    assert !alias.ok
+    let empty = bloodnet.syntax.check_expression("")
+    assert !empty.ok
+}
+
+test "patterns collect bindings and pinned variables" {
+    let p = bloodnet.syntax.check_pattern("x")
+    assert p.ok && has(p.binds, "x") && p.pins.is_empty()
+    let w = bloodnet.syntax.check_pattern("_")
+    assert w.ok && w.binds.is_empty() && w.pins.is_empty()
+    let pin = bloodnet.syntax.check_pattern("^x")
+    assert pin.ok && pin.binds.is_empty() && has(pin.pins, "x")
+    let tuple = bloodnet.syntax.check_pattern("{x, ^y, :ok, [z, _]}")
+    assert tuple.ok && has(tuple.binds, "x") && has(tuple.binds, "z")
+    assert has(tuple.pins, "y") && tuple.pins.len() == 1u64
+    let bad_pin = bloodnet.syntax.check_pattern("^")
+    assert !bad_pin.ok
+    let bad = bloodnet.syntax.check_pattern("x + 1")
+    assert !bad.ok
+}
+
+test "transition inscriptions are bindings or do expressions" {
+    let binding = bloodnet.syntax.check_transition("x = y + 1")
+    assert binding.ok && binding.kind == .Binding
+    assert has(binding.binds, "x") && has(binding.free, "y")
+    let pinned = bloodnet.syntax.check_transition("^x = 1")
+    assert pinned.ok && pinned.kind == .Binding && has(pinned.pins, "x")
+    let action = bloodnet.syntax.check_transition("do: x + 1")
+    assert action.ok && action.kind == .Do && has(action.free, "x")
+    let bad = bloodnet.syntax.check_transition("x + 1")
+    assert !bad.ok && bad.message.len() > 0u64
+    let bad_do = bloodnet.syntax.check_transition("do x")
+    assert !bad_do.ok
+}
+
+test "patterns and expressions report list compatibility" {
+    let list = bloodnet.syntax.check_pattern("[x, y]")
+    assert list.ok && list.matches_list
+    let empty = bloodnet.syntax.check_pattern("[]")
+    assert empty.ok && empty.matches_list
+    let wildcard = bloodnet.syntax.check_pattern("_")
+    assert wildcard.ok && wildcard.matches_list
+    let var = bloodnet.syntax.check_pattern("xs")
+    assert var.ok && var.matches_list
+    let pin = bloodnet.syntax.check_pattern("^xs")
+    assert pin.ok && pin.matches_list
+    let number = bloodnet.syntax.check_pattern("42")
+    assert number.ok && !number.matches_list
+    let atom = bloodnet.syntax.check_pattern(":ok")
+    assert atom.ok && !atom.matches_list
+    let tuple = bloodnet.syntax.check_pattern("{x, y}")
+    assert tuple.ok && !tuple.matches_list
+
+    let expr_list = bloodnet.syntax.check_expression("[1, x]")
+    assert expr_list.ok && expr_list.may_be_list
+    let expr_var = bloodnet.syntax.check_expression("xs")
+    assert expr_var.ok && expr_var.may_be_list
+    let expr_num = bloodnet.syntax.check_expression("42")
+    assert expr_num.ok && !expr_num.may_be_list
+    let expr_add = bloodnet.syntax.check_expression("x + 1")
+    assert expr_add.ok && !expr_add.may_be_list
+    let expr_tuple = bloodnet.syntax.check_expression("{x}")
+    assert expr_tuple.ok && !expr_tuple.may_be_list
+}

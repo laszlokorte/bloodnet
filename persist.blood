@@ -2,8 +2,11 @@
 /// localStorage and only loads it back when the stored version matches this one.
 namespace bloodnet.persist
 
-/// Bump whenever the serialized model shape changes; older saved drawings are ignored.
-pub const VERSION: u64 = 1u64
+/// Bump whenever the serialized model shape changes. Version 1 stored `Arc.tip_size` in
+/// world units; version 2 stores it as a multiplier of the stroke width; version 3 adds
+/// node stroke width and fill choice; version 4 adds per-inscription typography and color;
+/// version 5 adds a `NoTip`/`Single`/`Double` arrowhead kind at each arc end.
+pub const VERSION: u64 = 5u64
 
 @derive(std.Json)
 pub struct SavedDrawing {
@@ -17,8 +20,18 @@ pub fn encode(n: bloodnet.model.Net) -> str {
 
 pub fn decode(text: str) -> Option<bloodnet.model.Net> {
     let saved = try { std.json.decode<SavedDrawing>(text)? } catch { std.json.Bad { .. } => return .None }
-    if saved.version != VERSION { return .None }
+    let version = saved.version
+    if version < 1u64 || version > VERSION { return .None }
     let net = saved.net
+    if version == 1u64 {
+        // Migrate absolute arrowhead lengths to stroke-width multipliers.
+        for i in 0..net.arcs.len() {
+            let old = net.arcs[i].clone()
+            let stroke = std.num.max<f32>(old.stroke_w, bloodnet.model.EDGE_STROKE_MIN)
+            let ratio = std.num.clamp<f32>(old.tip_size / stroke, bloodnet.model.EDGE_TIP_MIN, bloodnet.model.EDGE_TIP_MAX)
+            let _ = net.set_arc_tip_size(old.id, ratio)
+        }
+    }
     bloodnet.model.Net.ensure_z_order(mut net)
     .Some(net)
 }

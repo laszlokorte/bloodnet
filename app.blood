@@ -8,11 +8,11 @@ pub const TOOLBAR_H: f32 = 52.0
 pub const UI_MARGIN: f32 = 12.0
 pub const UI_GAP: f32 = 12.0
 /// Right inspector width and compact-mode breakpoint.
-pub const INSPECTOR_W: f32 = 250.0
+pub const INSPECTOR_W: f32 = 300.0
 pub const COMPACT_W: f32 = 760.0
 /// Width/height of the floating left tool rail panel (36pt buttons + panel padding and gap).
 const RAIL_PANEL_W: f32 = 52.0
-const RAIL_PANEL_H: f32 = 311.0
+const RAIL_PANEL_H: f32 = 395.0
 
 /// True when a viewport point lies over a floating top bar, rail, inspector or compact dock.
 pub fn panel_hit(s: State, w: f32, h: f32, x: f32, y: f32) -> bool {
@@ -26,11 +26,22 @@ pub fn panel_hit(s: State, w: f32, h: f32, x: f32, y: f32) -> bool {
         let dock_w = std.num.max<f32>(w - margin * 2.0, 1.0)
         return x >= margin && x <= margin + dock_w && y >= dock_top && y <= h - margin
     }
-    let inspector_h = if s.show_minimap {
-        std.num.max<f32>(h - top_offset - bloodnet.minimap.HEIGHT - bloodnet.minimap.MARGIN - UI_GAP, 1.0)
-    } else {
-        std.num.max<f32>(h - top_offset - margin, 1.0)
+    let inspector_h = std.num.max<f32>(h - top_offset - margin, 1.0)
+    let left = std.num.max<f32>(w - margin - INSPECTOR_W, 0.0)
+    x >= left && x <= w - margin && y >= top_offset && y <= top_offset + inspector_h
+}
+
+/// True when a viewport point lies over the scrollable inspector (or compact dock).
+pub fn inspector_hit(w: f32, h: f32, has_selection: bool, x: f32, y: f32) -> bool {
+    let margin = UI_MARGIN
+    let top_offset = margin + TOOLBAR_H + UI_GAP
+    if w < COMPACT_W {
+        let dock = if has_selection { 250.0 } else { 64.0 }
+        let dock_top = std.num.max<f32>(h - margin - dock, 0.0)
+        let dock_w = std.num.max<f32>(w - margin * 2.0, 1.0)
+        return x >= margin && x <= margin + dock_w && y >= dock_top && y <= h - margin
     }
+    let inspector_h = std.num.max<f32>(h - top_offset - margin, 1.0)
     let left = std.num.max<f32>(w - margin - INSPECTOR_W, 0.0)
     x >= left && x <= w - margin && y >= top_offset && y <= top_offset + inspector_h
 }
@@ -47,6 +58,11 @@ pub fn fit_viewport(w: f32, h: f32) -> (f32, f32) {
 pub const POLAR_ROTATE_THRESHOLD: f32 = 80.0
 /// Screen-space drag distance before a box selection becomes visible and active.
 const BOX_SELECT_THRESHOLD: f32 = 4.0
+/// Screen-space drag distance for starting edge creation from a selected node's center handle.
+const CENTER_HANDLE_DRAG_THRESHOLD: f32 = 1.0
+
+@derive(Copy, Eq, Show)
+pub enum ArcPressThreshold { NodeShape, CenterHandle }
 
 /// A snapshot of the net for undo/redo.
 pub struct Snapshot {
@@ -66,9 +82,61 @@ pub struct InscriptionRef {
 @derive(Copy, Eq, Show)
 pub enum SelectionGrow { All, Forward, Backward }
 
+/// Alignment and equal-spread operations for selected nodes.
+@derive(Copy, Eq, Show)
+pub enum AlignOp { Left, CenterX, Right, Top, CenterY, Bottom, DistributeX, DistributeY }
+
+/// Filter used to reduce a multi-selection to one element kind.
+@derive(Copy, Eq, Show)
+pub enum SelectionFilter { Nodes, Edges, Transitions, Places }
+
+@derive(Copy)
+priv struct AlignNode {
+    id: bloodnet.model.NodeId
+    x: f32
+    y: f32
+    hw: f32
+    hh: f32
+}
+
+/// Which inscription typography flag a toggle edits.
+@derive(Copy, Eq, Show)
+pub enum InscriptionFlag { Bold, Italic, Underline }
+
+/// The two properties-panel dropdowns attached to one inscription.
+@derive(Copy, Eq, Show)
+pub enum InscriptionPickerKind { FontSize, Color }
+
+@derive(Copy, Eq, Show)
+pub struct InscriptionPickerRef {
+    pub owner: bloodnet.model.NodeId
+    pub index: u64
+    pub kind: InscriptionPickerKind
+}
+
+/// Numeric property controlled by a fixed-center scale slider.
+@derive(Copy, Eq, Show)
+pub enum AdjustTarget { ArcStroke, ArcTip, NodeStroke }
+
+/// Lifecycle phase of a scale-slider drag.
+@derive(Copy, Eq, Show)
+pub enum AdjustPhase { Start, Move, End, Cancel }
+
+@derive(Copy, Eq, Show)
+priv struct SliderDrag {
+    target: AdjustTarget
+    start_value: f32
+    last_value: f32
+    checkpointed: bool
+}
+
 /// How pasted node labels are handled.
 @derive(Copy, Eq, Show)
 pub enum PasteMode { Relabel, KeepLabels }
+
+/// File action requested from the UI; the platform host performs dialogs, downloads and IO.
+@derive(Copy, Eq, Show)
+pub enum FileRequest { SaveJson, ImportJson, ExportSvg }
 
 /// Copied subgraph plus pasted IDs (remapped on each paste).
 pub struct Clipboard {
@@ -91,15 +159,19 @@ pub enum Drag {
     None
     /// Dragging a node by id; `grab` is the world offset from node center to press point.
     Node { id: bloodnet.model.NodeId, grab_x: f32, grab_y: f32, moved: bool }
-    /// Dragging one inscription relative to its owner anchor.
+    /// Dragging one inscription relative to its owner anchor; `grab` is the screen offset
+    /// from the inscription's anchor to the press point.
     Inscription { owner: bloodnet.model.NodeId, index: u64, grab_x: f32, grab_y: f32, press_x: f32, press_y: f32, moved: bool }
     Toolbar { kind: bloodnet.model.NodeKind, start_x: f32, start_y: f32, x: f32, y: f32, moved: bool }
     Create { start: bloodnet.model.Vec2, pointer: bloodnet.model.Vec2 }
+    /// Dragging a spacer vector from `start` (tail) to `pointer` (tip). `behind` is the
+    /// Shift mode that moves elements behind the tip backward along the vector.
+    Spacer { start: bloodnet.model.Vec2, pointer: bloodnet.model.Vec2, behind: bool }
     BoxSelect { start_x: f32, start_y: f32, x: f32, y: f32, moved: bool }
     ZoomBox { start_x: f32, start_y: f32, x: f32, y: f32 }
     PolarZoom { pivot_x: f32, pivot_y: f32, last_x: f32, last_y: f32 }
     PolarRotate { pivot_x: f32, pivot_y: f32, last_x: f32, last_y: f32, engaged: bool, angle: f32 }
-    ArcPress { source: bloodnet.model.NodeId, x: f32, y: f32, toggle: bool, reverse: bool, force_new: bool }
+    ArcPress { source: bloodnet.model.NodeId, x: f32, y: f32, toggle: bool, reverse: bool, force_new: bool, threshold: ArcPressThreshold }
     Connect { source: bloodnet.model.NodeId, x: f32, y: f32, reverse: bool, force_new: bool, all_sources: bool, all_targets: bool }
     Waypoint { arc: bloodnet.model.NodeId, index: u64, creating: bool, grab_x: f32, grab_y: f32, press_x: f32, press_y: f32, moved: bool }
     Segment { arc: bloodnet.model.NodeId, segment: u64, first: bloodnet.model.Vec2, second: bloodnet.model.Vec2, horizontal: bool, press_x: f32, press_y: f32, press_world: bloodnet.model.Vec2, moved: bool }
@@ -117,9 +189,26 @@ pub enum Tool {
     Place
     Transition
     Arc
+    Spacer
     Magnifier
     PolarZoom
     PolarRotate
+}
+
+/// A resolved spacer gesture in world coordinates. `delta` is the vector from tail to tip;
+/// `behind` selects the Shift mode (elements behind the tip move back along the vector).
+@derive(Copy, Eq, Show)
+pub struct SpacerPlan {
+    pub tail: bloodnet.model.Vec2
+    pub tip: bloodnet.model.Vec2
+    pub delta: bloodnet.model.Vec2
+    pub behind: bool
+}
+
+/// Ghost copy of the net after a spacer move, with the moved element ids for the preview.
+pub struct SpacerPreview {
+    pub net: bloodnet.model.Net
+    pub ids: Vec<bloodnet.model.NodeId>
 }
 
 /// Application state.
@@ -133,6 +222,10 @@ pub struct State {
     priv others: Vec<bloodnet.model.NodeId> = []
     pub snap: bool = false
     pub show_grid: bool = true
+    /// When false, canvas rendering ignores element colors, typography, fills and stroke sizes.
+    pub show_styles: bool = true
+    pub show_labels: bool = true
+    pub show_inscriptions: bool = true
     pub show_minimap: bool = true
     pub hover_minimap: bool = false
     priv last_tool_click: Option<Tool> = .None
@@ -175,6 +268,16 @@ pub struct State {
     /// Active properties-panel text edit target (grouped into one undo step per field session).
     pub panel_edit: Option<PanelTarget> = .None
     priv panel_checkpointed: bool = false
+    /// Active fixed-center scale-slider drag (one undo step for the whole drag).
+    priv slider_drag: Option<SliderDrag> = .None
+    /// Currently open inscription style dropdown in the properties panel.
+    pub open_inscription_picker: Option<InscriptionPickerRef> = .None
+    /// Whether the top-bar examples dropdown is open.
+    pub example_menu_open: bool = false
+    /// Whether the host renders canvas triangles (false on the browser host).
+    pub tri_fills: bool = true
+    /// Pending file dialog/download request consumed by the platform host.
+    pub file_request: Option<FileRequest> = .None
 }
 
 /// Messages sent by the canvas and toolbar. `str` variants are only for text-field edits.
@@ -196,39 +299,65 @@ pub enum Msg {
     ToolbarCancel
     /// Key pressed; `vp` is the canvas size.
     Key { key: ui.KeyIn, mods: ui.Mods, vp_w: f32, vp_h: f32 }
+    /// Save the drawing as versioned JSON.
+    SaveJson
+    /// Import a drawing from JSON.
+    ImportJson
+    /// Export the drawing as an SVG document.
+    ExportSvg
     /// Select a tool from the toolbar.
     Tool(bloodnet.app.Tool)
     Undo
     Redo
     DeleteSelection
+    /// Remove all waypoints from every selected arc.
+    ClearWaypoints
+    /// Re-layout the inscriptions of every selected element in centered, left-aligned blocks.
+    RealignInscriptions
     CutSelection
     CopySelection
     Paste { mode: PasteMode }
-    /// Replace the selection with its undirected transitive hull.
-    SelectHull
+    /// Select a single element (used by the selectable warning list).
+    SelectElement { id: bloodnet.model.NodeId }
+    /// Replace the selection with its transitive hull in the given direction.
+    SelectHull { kind: SelectionGrow }
     /// Add or replace with one-step graph neighbors in the given direction.
     GrowSelection { kind: SelectionGrow, replace: bool }
     /// Change the z-order of the selected elements.
     MoveSelection { action: bloodnet.model.ZMove }
+    /// Align or equally spread the selected nodes.
+    AlignSelection { op: AlignOp }
+    /// Keep only the selected elements matching the filter.
+    ReduceSelection { filter: SelectionFilter }
     ToggleSnap
     ToggleGrid
+    ToggleLabels
+    ToggleInscriptions
     ToggleMinimap
+    ToggleStyles
     FitView
     ResetView
     RotateBy { rad: f32 }
     ZoomBy { factor: f32, w: f32, h: f32 }
+    /// Set the zoom from a horizontal slider ratio in `[0, 1]`.
+    SetZoomRatio { ratio: f32, w: f32, h: f32 }
     ClearNet
-    LoadExample
+    ToggleExampleMenu
+    LoadExample { which: u8 }
     /// Run the force-directed automatic layout on nodes and waypoints.
     AutoLayout
+    /// Run auto layout and realign the affected elements' inscriptions in the same undo step.
+    AutoLayoutInscriptions
     /// The inspector label field emitted new text for the selected node.
     LabelEdit { text: str }
     /// Inline canvas text field emitted an edit/selection change.
     LabelField { change: ui.FieldChange }
     /// Properties-panel field emitted new text for a node label or an inscription.
     PanelEdit { target: PanelTarget, text: str }
-    /// Finish the label edit session (field blurred / Enter).
+    /// Finish the label edit session without advancing (blur / generic commit).
     LabelCommit
+    /// Confirm the inline editor from the Enter key; inscriptions advance to a new empty one.
+    LabelEnter
     /// Cancel the label edit session (Escape), restoring the original label.
     LabelCancel
     /// Add an inscription to the selected node or arc and start editing it.
@@ -241,9 +370,36 @@ pub enum Msg {
     AddNewInscription { owner: bloodnet.model.NodeId }
     /// Delete one inscription from a node or arc.
     DeleteInscription { owner: bloodnet.model.NodeId, index: u64 }
+    /// Open or close one inscription style dropdown.
+    ToggleInscriptionPicker { picker: InscriptionPickerRef }
+    /// Set one inscription's font size preset.
+    SetInscriptionFontSize { target: InscriptionRef, size: f32 }
+    /// Set one inscription's color override or inherit sentinel.
+    SetInscriptionColor { target: InscriptionRef, color: u8 }
+    /// Toggle bold, italic or underline on one inscription.
+    ToggleInscriptionFlag { target: InscriptionRef, flag: InscriptionFlag }
     /// Reverse the direction of the selected arc.
     ReverseArc
     SetArcStyle { style: bloodnet.model.EdgeStyle }
+    /// Set the palette color of every selected element.
+    SetSelectionColor { color: u8 }
+    /// Set the palette color of every selected arc.
+    SetArcSelectionColor { color: u8 }
+    /// Set the palette color of every selected node.
+    SetNodeSelectionColor { color: u8 }
+    /// Set the world-space stroke width of selected arcs.
+    SetArcStrokeWidth { width: f32 }
+    /// Set the world-space arrowhead tip length of selected arcs.
+    SetArcTipSize { size: f32 }
+    /// Set the arrowhead kind at one end of every selected arc.
+    SetArcTipKind { end: bloodnet.model.ArcEnd, tip: bloodnet.model.ArcTip }
+    /// Set the world-space stroke width of selected nodes.
+    SetNodeStrokeWidth { width: f32 }
+    /// Set the fill choice of selected nodes.
+    SetNodeFill { fill: u8 }
+    /// Drag update from a fixed-center scale slider; `value` is the current value at Start
+    /// and `dx` is the total pointer travel from the drag start.
+    AdjustDrag { target: AdjustTarget, phase: AdjustPhase, value: f32, dx: f32 }
     ResetCameraProperty { tool: Tool }
     ToolClick { tool: Tool, time_ns: u64 }
 
@@ -251,6 +407,30 @@ pub enum Msg {
 
 pub fn State.new() -> State {
     State { net: bloodnet.model.Net.new(), cam: bloodnet.model.Transform.identity(), selection: .None }
+}
+
+/// Consumes the pending platform file request, if any.
+pub fn State.take_file_request(mut s: State) -> Option<FileRequest> {
+    let req = s.file_request
+    s.file_request = .None
+    req
+}
+
+/// Serializes the current drawing as versioned JSON.
+pub fn State.export_json(s: State) -> str {
+    bloodnet.persist.encode(s.net)
+}
+
+/// Replaces the current drawing with a decoded JSON document; falsy input keeps it.
+pub fn State.import_json(mut s: State, text: str) -> bool {
+    let .Some(net) = bloodnet.persist.decode(text) else { return false }
+    s.load_document(move net)
+    true
+}
+
+/// Serializes the current drawing as a standalone SVG document.
+pub fn State.export_svg(s: State) -> str {
+    bloodnet.svg.render(s.net)
 }
 
 /// Initial state with a small example net, so the canvas is not empty on first open.
@@ -276,20 +456,73 @@ pub fn State.load_document(mut s: State, move net: bloodnet.model.Net) {
     s.label_created = false
     s.panel_edit = .None
     s.panel_checkpointed = false
+    s.file_request = .None
     s.fit_pending = true
 }
 
-/// Seeds the example net: two places and a transition connected by arcs.
-pub fn State.load_example_local(mut s: State) {
+priv fn add_example_inscription(mut n: bloodnet.model.Net, owner: bloodnet.model.NodeId, text: str, dx: f32, dy: f32) {
+    let index = n.inscription_count(owner)
+    if n.add_inscription(owner, dx, dy) {
+        let _ = n.set_inscription_text(owner, index, text)
+    }
+}
+
+/// Loads one of the built-in example nets.
+pub fn State.load_example(mut s: State, which: u8) {
     s.net = bloodnet.model.Net.new()
-    let p = s.net.add_place(bloodnet.model.Vec2.new(-160.0, 0.0))
-    s.net.set_label(p, "p1")
-    let t = s.net.add_transition(bloodnet.model.Vec2.new(0.0, 0.0))
-    s.net.set_label(t, "t1")
-    let p2 = s.net.add_place(bloodnet.model.Vec2.new(160.0, 0.0))
-    s.net.set_label(p2, "p2")
-    let _ = s.net.add_arc(p, t)
-    let _ = s.net.add_arc(t, p2)
+    if which == 1u8 {
+        // Producer / consumer with a literal, a pattern and a transition expression.
+        let p_in = s.net.add_place(bloodnet.model.Vec2.new(-220.0, -40.0))
+        s.net.set_label(p_in, "input")
+        let _ = s.net.set_element_color(p_in, 4u8)
+        let t = s.net.add_transition(bloodnet.model.Vec2.new(0.0, -40.0))
+        s.net.set_label(t, "consume")
+        let _ = s.net.set_element_color(t, 2u8)
+        let p_out = s.net.add_place(bloodnet.model.Vec2.new(220.0, -40.0))
+        s.net.set_label(p_out, "output")
+        let _ = s.net.set_element_color(p_out, 6u8)
+        if s.net.add_arc(p_in, t) is .Some(a) { add_example_inscription(mut s.net, a, "x", 0.0, 20.0) }
+        if s.net.add_arc(t, p_out) is .Some(a) { add_example_inscription(mut s.net, a, "x", 0.0, 20.0) }
+        add_example_inscription(mut s.net, p_in, "1", 0.0, 42.0)
+        add_example_inscription(mut s.net, t, "do: x", 0.0, 42.0)
+        add_example_inscription(mut s.net, p_out, "[]", 0.0, 42.0)
+    } else if which == 2u8 {
+        // Five-step pipeline with patterns on every place-to-transition arc.
+        let p1 = s.net.add_place(bloodnet.model.Vec2.new(-280.0, 0.0))
+        s.net.set_label(p1, "draft")
+        let _ = s.net.set_element_color(p1, 6u8)
+        let t1 = s.net.add_transition(bloodnet.model.Vec2.new(-140.0, 0.0))
+        s.net.set_label(t1, "review")
+        let _ = s.net.set_element_color(t1, 2u8)
+        let p2 = s.net.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+        s.net.set_label(p2, "approved")
+        let _ = s.net.set_element_color(p2, 4u8)
+        let t2 = s.net.add_transition(bloodnet.model.Vec2.new(140.0, 0.0))
+        s.net.set_label(t2, "publish")
+        let _ = s.net.set_element_color(t2, 3u8)
+        let p3 = s.net.add_place(bloodnet.model.Vec2.new(280.0, 0.0))
+        s.net.set_label(p3, "archive")
+        let _ = s.net.set_element_color(p3, 7u8)
+        if s.net.add_arc(p1, t1) is .Some(a) { add_example_inscription(mut s.net, a, "doc", 0.0, 20.0) }
+        if s.net.add_arc(t1, p2) is .Some(a) { add_example_inscription(mut s.net, a, "doc", 0.0, 20.0) }
+        if s.net.add_arc(p2, t2) is .Some(a) { add_example_inscription(mut s.net, a, "ok", 0.0, 20.0) }
+        if s.net.add_arc(t2, p3) is .Some(a) { add_example_inscription(mut s.net, a, "ok", 0.0, 20.0) }
+        add_example_inscription(mut s.net, p1, "1", 0.0, 42.0)
+        add_example_inscription(mut s.net, t1, "do: doc", 0.0, 42.0)
+        add_example_inscription(mut s.net, p2, "1", 0.0, 42.0)
+        add_example_inscription(mut s.net, t2, "do: ok", 0.0, 42.0)
+        add_example_inscription(mut s.net, p3, "1", 0.0, 42.0)
+    } else {
+        // Basic chain: two places and a transition connected by arcs.
+        let p = s.net.add_place(bloodnet.model.Vec2.new(-160.0, 0.0))
+        s.net.set_label(p, "p1")
+        let t = s.net.add_transition(bloodnet.model.Vec2.new(0.0, 0.0))
+        s.net.set_label(t, "t1")
+        let p2 = s.net.add_place(bloodnet.model.Vec2.new(160.0, 0.0))
+        s.net.set_label(p2, "p2")
+        let _ = s.net.add_arc(p, t)
+        let _ = s.net.add_arc(t, p2)
+    }
     s.drag = Drag.None
     s.select(.None)
     s.label_draft = ""
@@ -300,6 +533,12 @@ pub fn State.load_example_local(mut s: State) {
     s.label_created = false
     s.panel_edit = .None
     s.panel_checkpointed = false
+    s.example_menu_open = false
+}
+
+/// Seeds the default example net.
+pub fn State.load_example_local(mut s: State) {
+    s.load_example(0u8)
 }
 
 /// True when `id` identifies an arc in the net.
@@ -396,6 +635,7 @@ pub fn State.selected_inscriptions(s: State) -> Vec<InscriptionRef> {
 priv fn State.clear_inscriptions(mut s: State) {
     s.inscription = .None
     s.inscription_others.clear()
+    s.open_inscription_picker = .None
 }
 
 priv fn State.set_single_inscription(mut s: State, ref_: InscriptionRef) {
@@ -519,18 +759,35 @@ fn neighbor_ids(n: bloodnet.model.Net, selected: Vec<bloodnet.model.NodeId>, kin
     out
 }
 
-/// Selects the undirected connected hull of the current selection.
-pub fn State.select_hull(mut s: State) {
+/// Replaces the selection with its transitive hull: undirected for `.All`, or reachable
+/// forward/backward along arc direction for `.Forward`/`.Backward`.
+pub fn State.select_hull(mut s: State, kind: SelectionGrow) {
     let ids = s.selected_ids()
     if ids.is_empty() { return }
     let changed = true
     while changed {
         changed = false
         for a in s.net.arcs {
-            if ids.contains(a.from) || ids.contains(a.to) || ids.contains(a.id) {
-                if !ids.contains(a.id) { ids.push(a.id); changed = true }
-                if !ids.contains(a.from) { ids.push(a.from); changed = true }
-                if !ids.contains(a.to) { ids.push(a.to); changed = true }
+            match kind {
+                .All => {
+                    if ids.contains(a.from) || ids.contains(a.to) || ids.contains(a.id) {
+                        if !ids.contains(a.id) { ids.push(a.id); changed = true }
+                        if !ids.contains(a.from) { ids.push(a.from); changed = true }
+                        if !ids.contains(a.to) { ids.push(a.to); changed = true }
+                    }
+                }
+                .Forward => {
+                    if ids.contains(a.from) || ids.contains(a.id) {
+                        if !ids.contains(a.id) { ids.push(a.id); changed = true }
+                        if !ids.contains(a.to) { ids.push(a.to); changed = true }
+                    }
+                }
+                .Backward => {
+                    if ids.contains(a.to) || ids.contains(a.id) {
+                        if !ids.contains(a.id) { ids.push(a.id); changed = true }
+                        if !ids.contains(a.from) { ids.push(a.from); changed = true }
+                    }
+                }
             }
         }
     }
@@ -552,6 +809,141 @@ pub fn State.grow_selection(mut s: State, kind: SelectionGrow, replace: bool) {
 
 /// Reorders the selected elements in the net's z-order, recording one undo step when the
 /// order actually changes.
+/// Aligns or equally spreads the selected nodes as one undoable step. Alignment uses the
+/// selection's bounding box; equal spreading keeps the outer bounds and uses equal gaps
+/// between node bounding boxes.
+pub fn State.align_selected(mut s: State, op: AlignOp) -> bool {
+    let ids = s.selected_ids()
+    let items: Vec<AlignNode> = []
+    for id in ids {
+        if s.net.node_kind(id) is .None { continue }
+        let .Some(pos) = s.net.node_pos(id) else { continue }
+        let .Some(size) = s.net.node_half_size(id) else { continue }
+        let (hw, hh) = size
+        items.push(AlignNode { id, x: pos.x, y: pos.y, hw, hh })
+    }
+    if items.len() < 2u64 { return false }
+    let targets: Vec<bloodnet.model.Vec2> = []
+    for item in items { targets.push(bloodnet.model.Vec2.new(item.x, item.y)) }
+    let min_l = items[0u64].x - items[0u64].hw
+    let max_r = items[0u64].x + items[0u64].hw
+    let min_t = items[0u64].y - items[0u64].hh
+    let max_b = items[0u64].y + items[0u64].hh
+    for i in 1..items.len() {
+        let item = items[i]
+        let left = item.x - item.hw
+        let right = item.x + item.hw
+        let top = item.y - item.hh
+        let bottom = item.y + item.hh
+        if left < min_l { min_l = left }
+        if right > max_r { max_r = right }
+        if top < min_t { min_t = top }
+        if bottom > max_b { max_b = bottom }
+    }
+    match op {
+        .Left => {
+            for i in 0..items.len() {
+                let item = items[i]
+                targets[i] = bloodnet.model.Vec2.new(min_l + item.hw, item.y)
+            }
+        }
+        .Right => {
+            for i in 0..items.len() {
+                let item = items[i]
+                targets[i] = bloodnet.model.Vec2.new(max_r - item.hw, item.y)
+            }
+        }
+        .CenterX => {
+            let cx = (min_l + max_r) * 0.5
+            for i in 0..items.len() {
+                targets[i] = bloodnet.model.Vec2.new(cx, items[i].y)
+            }
+        }
+        .Top => {
+            for i in 0..items.len() {
+                let item = items[i]
+                targets[i] = bloodnet.model.Vec2.new(item.x, min_t + item.hh)
+            }
+        }
+        .Bottom => {
+            for i in 0..items.len() {
+                let item = items[i]
+                targets[i] = bloodnet.model.Vec2.new(item.x, max_b - item.hh)
+            }
+        }
+        .CenterY => {
+            let cy = (min_t + max_b) * 0.5
+            for i in 0..items.len() {
+                targets[i] = bloodnet.model.Vec2.new(items[i].x, cy)
+            }
+        }
+        .DistributeX => {
+            let order: Vec<u64> = []
+            for i in 0..items.len() { order.push(i) }
+            let k = 1u64
+            while k < order.len() {
+                let cur = order[k]
+                let cur_x = items[cur].x
+                let j = k
+                while j > 0u64 && items[order[j - 1u64]].x > cur_x {
+                    order[j] = order[j - 1u64]
+                    j -= 1u64
+                }
+                order[j] = cur
+                k += 1u64
+            }
+            let sum_w: f32 = 0.0
+            for item in items { sum_w += item.hw * 2.0 }
+            let gap = (max_r - min_l - sum_w) / (items.len() - 1u64).to_f32()
+            let cursor = min_l
+            for k in 0..order.len() {
+                let idx = order[k]
+                let item = items[idx]
+                targets[idx] = bloodnet.model.Vec2.new(cursor + item.hw, item.y)
+                cursor += item.hw * 2.0 + gap
+            }
+        }
+        .DistributeY => {
+            let order: Vec<u64> = []
+            for i in 0..items.len() { order.push(i) }
+            let k = 1u64
+            while k < order.len() {
+                let cur = order[k]
+                let cur_y = items[cur].y
+                let j = k
+                while j > 0u64 && items[order[j - 1u64]].y > cur_y {
+                    order[j] = order[j - 1u64]
+                    j -= 1u64
+                }
+                order[j] = cur
+                k += 1u64
+            }
+            let sum_h: f32 = 0.0
+            for item in items { sum_h += item.hh * 2.0 }
+            let gap = (max_b - min_t - sum_h) / (items.len() - 1u64).to_f32()
+            let cursor = min_t
+            for k in 0..order.len() {
+                let idx = order[k]
+                let item = items[idx]
+                targets[idx] = bloodnet.model.Vec2.new(item.x, cursor + item.hh)
+                cursor += item.hh * 2.0 + gap
+            }
+        }
+    }
+    let changed = false
+    for i in 0..items.len() {
+        let item = items[i]
+        let target = targets[i]
+        if (item.x - target.x).abs() > 0.001 || (item.y - target.y).abs() > 0.001 { changed = true }
+    }
+    if !changed { return false }
+    s.checkpoint()
+    for i in 0..items.len() {
+        s.net.move_node(items[i].id, targets[i])
+    }
+    true
+}
+
 pub fn State.move_selection(mut s: State, action: bloodnet.model.ZMove) -> bool {
     let ids = s.selected_ids()
     if ids.is_empty() { return false }
@@ -559,6 +951,424 @@ pub fn State.move_selection(mut s: State, action: bloodnet.model.ZMove) -> bool 
     if !bloodnet.model.Net.reorder(mut probe, ids, action) { return false }
     s.checkpoint()
     let _ = bloodnet.model.Net.reorder(mut s.net, ids, action)
+    true
+}
+
+pub fn State.set_selection_color(mut s: State, color: u8) -> bool {
+    if color >= bloodnet.theme.COLOR_COUNT { return false }
+    let ids = s.selected_ids()
+    if ids.is_empty() { return false }
+    let changed = false
+    for i in 0..ids.len() {
+        if s.net.element_color(ids[i]) is .Some(current) && current != color { changed = true }
+    }
+    if !changed { return false }
+    s.checkpoint()
+    for i in 0..ids.len() { let _ = s.net.set_element_color(ids[i], color) }
+    true
+}
+
+pub fn State.set_selected_arc_color(mut s: State, color: u8) -> bool {
+    if color >= bloodnet.theme.COLOR_COUNT { return false }
+    let ids = s.selected_ids()
+    let any = false
+    let changed = false
+    for i in 0..ids.len() {
+        if s.net.find_arc(ids[i]) is .Some(a) {
+            any = true
+            if a.color != color { changed = true }
+        }
+    }
+    if !any || !changed { return false }
+    s.checkpoint()
+    for i in 0..ids.len() {
+        if s.net.find_arc(ids[i]) is .Some(_) { let _ = s.net.set_element_color(ids[i], color) }
+    }
+    true
+}
+
+pub fn State.set_selected_node_color(mut s: State, color: u8) -> bool {
+    if color >= bloodnet.theme.COLOR_COUNT { return false }
+    let ids = s.selected_ids()
+    let any = false
+    let changed = false
+    for i in 0..ids.len() {
+        if s.net.node_kind(ids[i]) is .Some(_) && s.net.element_color(ids[i]) is .Some(current) {
+            any = true
+            if current != color { changed = true }
+        }
+    }
+    if !any || !changed { return false }
+    s.checkpoint()
+    for i in 0..ids.len() {
+        if s.net.node_kind(ids[i]) is .Some(_) { let _ = s.net.set_element_color(ids[i], color) }
+    }
+    true
+}
+
+/// Line height that prevents inscription glyphs of the given font size from overlapping.
+fn realign_line_height(font_size: f32) -> f32 {
+    std.num.max<f32>(font_size, 1.0) * 1.3
+}
+
+/// Target owner-relative offsets for every inscription of `owner`: a block centered below a
+/// node (below its label when present) or centered on an arc's midpoint, with left-aligned lines
+/// stacked using each inscription's font size.
+fn realign_offsets(n: bloodnet.model.Net, owner: bloodnet.model.NodeId) -> Vec<bloodnet.model.Vec2> {
+    let out: Vec<bloodnet.model.Vec2> = []
+    let count = n.inscription_count(owner)
+    if count == 0u64 { return out }
+    let block_w: f32 = 0.0
+    let total_h: f32 = 0.0
+    for i in 0..count {
+        let .Some(ins) = n.inscription_at(owner, i) else { continue }
+        let w = bloodnet.view.inscription_glyph_width(ins, true)
+        if w > block_w { block_w = w }
+        total_h += realign_line_height(ins.font_size)
+    }
+    let cursor: f32 = 0.0
+    if n.find_arc(owner) is .Some(arc) {
+        if bloodnet.view.arc_midpoint(n, arc) is .None { return out }
+        cursor = -total_h * 0.5
+    } else if n.find_place(owner) is .Some(p) {
+        cursor = p.half_h + 10.0
+        if n.label_of(owner).len() > 0u64 { cursor += 20.0 }
+    } else if n.find_transition(owner) is .Some(t) {
+        cursor = t.half_h + 10.0
+        if n.label_of(owner).len() > 0u64 { cursor += 20.0 }
+    } else {
+        return out
+    }
+    let left = -block_w * 0.5
+    for i in 0..count {
+        let .Some(ins) = n.inscription_at(owner, i) else { continue }
+        let h = realign_line_height(ins.font_size)
+        out.push(bloodnet.model.Vec2.new(left, cursor + h * 0.5))
+        cursor += h
+    }
+    out
+}
+
+priv fn realign_changed(n: bloodnet.model.Net, ids: Vec<bloodnet.model.NodeId>) -> bool {
+    for id in ids {
+        let offsets = realign_offsets(n, id)
+        for i in 0..offsets.len() {
+            let .Some(ins) = n.inscription_at(id, i) else { continue }
+            let target = offsets[i]
+            if (ins.dx - target.x).abs() > 0.001 || (ins.dy - target.y).abs() > 0.001 { return true }
+        }
+    }
+    false
+}
+
+priv fn apply_realign_offsets(mut n: bloodnet.model.Net, ids: Vec<bloodnet.model.NodeId>) {
+    for id in ids {
+        let offsets = realign_offsets(n, id)
+        for i in 0..offsets.len() {
+            let target = offsets[i]
+            let _ = n.set_inscription_offset(id, i, target.x, target.y)
+        }
+    }
+}
+
+fn State.run_auto_layout(mut s: State, realign: bool) {
+    if s.net.places.is_empty() && s.net.transitions.is_empty() { return }
+    let selected = s.selected_ids()
+    s.checkpoint()
+    if selected.is_empty() {
+        bloodnet.layout.Net.auto_layout(mut s.net)
+        if realign { apply_realign_offsets(mut s.net, all_ids(s.net)) }
+        s.fit_pending = true
+    } else {
+        bloodnet.layout.Net.auto_layout_subset(mut s.net, selected)
+        if realign { apply_realign_offsets(mut s.net, selected) }
+    }
+}
+
+/// Realigns every selected element's inscriptions into centered, left-aligned blocks as one
+/// undoable step. Returns false when no inscription moves.
+pub fn State.realign_selected_inscriptions(mut s: State) -> bool {
+    let ids = s.selected_ids()
+    if !realign_changed(s.net, ids) { return false }
+    s.checkpoint()
+    apply_realign_offsets(mut s.net, ids)
+    true
+}
+
+/// Removes every waypoint from each selected arc as one undoable step.
+pub fn State.clear_selected_waypoints(mut s: State) -> bool {
+    let ids = s.selected_ids()
+    let changed = false
+    for id in ids {
+        if s.net.find_arc(id) is .Some(a) && !a.waypoints.is_empty() { changed = true }
+    }
+    if !changed { return false }
+    s.checkpoint()
+    let empty: Vec<bloodnet.model.Vec2> = []
+    for id in ids {
+        if s.net.find_arc(id) is .Some(_) { let _ = s.net.set_waypoints(id, empty) }
+    }
+    true
+}
+
+pub fn State.set_selected_arc_style(mut s: State, style: bloodnet.model.EdgeStyle) -> bool {
+    let ids = s.selected_ids()
+    let any = false
+    let changed = false
+    for i in 0..ids.len() {
+        if s.net.find_arc(ids[i]) is .Some(a) {
+            any = true
+            if a.style != style { changed = true }
+        }
+    }
+    if !any || !changed { return false }
+    s.checkpoint()
+    for i in 0..ids.len() {
+        if s.net.find_arc(ids[i]) is .Some(_) { let _ = s.net.set_arc_style(ids[i], style) }
+    }
+    true
+}
+
+/// Pixels of horizontal drag per unit for each fixed-center scale slider.
+/// Position of `zoom` on the logarithmic zoom slider, in `[0, 1]`.
+pub fn zoom_slider_ratio(zoom: f32) -> f32 {
+    let lo = std.f32.log2(bloodnet.model.ZOOM_MIN)
+    let hi = std.f32.log2(bloodnet.model.ZOOM_MAX)
+    let z = bloodnet.model.Transform.clamp_zoom(zoom)
+    ui.clamp01((std.f32.log2(z) - lo) / (hi - lo))
+}
+
+/// Zoom value for a logarithmic slider ratio in `[0, 1]`.
+pub fn zoom_for_slider_ratio(ratio: f32) -> f32 {
+    let lo = std.f32.log2(bloodnet.model.ZOOM_MIN)
+    let hi = std.f32.log2(bloodnet.model.ZOOM_MAX)
+    let t = ui.clamp01(ratio)
+    bloodnet.model.Transform.clamp_zoom(std.f32.pow(2.0, lo + (hi - lo) * t))
+}
+
+pub fn adjust_px_per_unit(target: AdjustTarget) -> f32 {
+    match target {
+        .ArcStroke | .NodeStroke => 4.0
+        .ArcTip => 14.0
+    }
+}
+
+/// Minor tick interval in value units for each fixed-center scale slider.
+pub fn adjust_tick_step(target: AdjustTarget) -> f32 {
+    match target {
+        .ArcStroke | .NodeStroke => 1.0
+        .ArcTip => 0.5
+    }
+}
+
+/// Number of minor ticks between major ticks on each fixed-center scale slider.
+pub fn adjust_major_every(target: AdjustTarget) -> u64 {
+    match target {
+        .ArcStroke | .NodeStroke => 5u64
+        .ArcTip => 4u64
+    }
+}
+
+pub fn adjust_bounds(target: AdjustTarget) -> (f32, f32) {
+    match target {
+        .ArcStroke | .NodeStroke => (bloodnet.model.EDGE_STROKE_MIN, bloodnet.model.EDGE_STROKE_MAX)
+        .ArcTip => (bloodnet.model.EDGE_TIP_MIN, bloodnet.model.EDGE_TIP_MAX)
+    }
+}
+
+priv fn adjust_value(target: AdjustTarget, raw: f32) -> f32 {
+    let (lo, hi) = adjust_bounds(target)
+    let clamped = std.num.clamp<f32>(raw, lo, hi)
+    std.f32.round(clamped * 10.0) / 10.0
+}
+
+priv fn State.apply_adjust_value(mut s: State, target: AdjustTarget, value: f32) {
+    let ids = s.selected_ids()
+    for i in 0..ids.len() {
+        match target {
+            .ArcStroke => { let _ = s.net.set_arc_stroke_width(ids[i], value) }
+            .ArcTip => { let _ = s.net.set_arc_tip_size(ids[i], value) }
+            .NodeStroke => { let _ = s.net.set_node_stroke_width(ids[i], value) }
+        }
+    }
+}
+
+fn State.on_adjust_drag(mut s: State, target: AdjustTarget, phase: AdjustPhase, value: f32, dx: f32) {
+    match phase {
+        .Start => {
+            s.slider_drag = .Some(SliderDrag { target, start_value: value, last_value: value, checkpointed: false })
+        }
+        .Move => {
+            let .Some(d) = s.slider_drag else { return }
+            if d.target != target { return }
+            // Dragging the scale right moves the scale with the pointer, so the value at the
+            // fixed center decreases; dragging left increases it.
+            let next = adjust_value(target, d.start_value - dx / adjust_px_per_unit(target))
+            if next == d.last_value { return }
+            if !d.checkpointed {
+                if (next - d.start_value).abs() < 0.0001 { return }
+                s.checkpoint()
+                d.checkpointed = true
+            }
+            d.last_value = next
+            s.slider_drag = .Some(d)
+            s.apply_adjust_value(target, next)
+        }
+        .End => {
+            if s.slider_drag is .Some(d) && d.target == target {
+                if d.checkpointed && d.last_value == d.start_value {
+                    let _ = s.undo.try_pop()
+                }
+                s.slider_drag = .None
+            }
+        }
+        .Cancel => {
+            if s.slider_drag is .Some(d) && d.target == target {
+                if d.checkpointed {
+                    if s.undo.try_pop() is .Some(snap) {
+                        s.net = snap.net
+                        s.selection = snap.selection
+                        s.others = snap.others
+                    }
+                }
+                s.slider_drag = .None
+                s.sync_label_draft()
+            }
+        }
+    }
+}
+
+pub fn State.set_inscription_color(mut s: State, target: InscriptionRef, color: u8) -> bool {
+    if color != bloodnet.model.INSCRIPTION_COLOR_INHERIT && color >= bloodnet.theme.COLOR_COUNT { return false }
+    let .Some(ins) = s.net.inscription_at(target.owner, target.index) else { return false }
+    if ins.color == color { return false }
+    s.checkpoint()
+    let style = bloodnet.model.InscriptionStyle { color, font_size: ins.font_size, bold: ins.bold, italic: ins.italic, underline: ins.underline }
+    let _ = s.net.set_inscription_style(target.owner, target.index, style)
+    true
+}
+
+pub fn State.set_inscription_font_size(mut s: State, target: InscriptionRef, size: f32) -> bool {
+    let clamped = std.num.clamp<f32>(size, bloodnet.model.INSCRIPTION_FONT_MIN, bloodnet.model.INSCRIPTION_FONT_MAX)
+    let .Some(ins) = s.net.inscription_at(target.owner, target.index) else { return false }
+    if ins.font_size == clamped { return false }
+    s.checkpoint()
+    let style = bloodnet.model.InscriptionStyle { color: ins.color, font_size: clamped, bold: ins.bold, italic: ins.italic, underline: ins.underline }
+    let _ = s.net.set_inscription_style(target.owner, target.index, style)
+    true
+}
+
+pub fn State.toggle_inscription_flag(mut s: State, target: InscriptionRef, flag: InscriptionFlag) -> bool {
+    let .Some(ins) = s.net.inscription_at(target.owner, target.index) else { return false }
+    let bold = ins.bold
+    let italic = ins.italic
+    let underline = ins.underline
+    match flag {
+        .Bold => { bold = !bold }
+        .Italic => { italic = !italic }
+        .Underline => { underline = !underline }
+    }
+    s.checkpoint()
+    let style = bloodnet.model.InscriptionStyle { color: ins.color, font_size: ins.font_size, bold, italic, underline }
+    let _ = s.net.set_inscription_style(target.owner, target.index, style)
+    true
+}
+
+pub fn State.set_selected_node_stroke(mut s: State, width: f32) -> bool {
+    let clamped = std.num.clamp<f32>(width, bloodnet.model.EDGE_STROKE_MIN, bloodnet.model.EDGE_STROKE_MAX)
+    let ids = s.selected_ids()
+    let any = false
+    let changed = false
+    for i in 0..ids.len() {
+        if s.net.node_stroke_width(ids[i]) is .Some(current) {
+            any = true
+            if current != clamped { changed = true }
+        }
+    }
+    if !any || !changed { return false }
+    s.checkpoint()
+    for i in 0..ids.len() { let _ = s.net.set_node_stroke_width(ids[i], clamped) }
+    true
+}
+
+pub fn State.set_selected_node_fill(mut s: State, fill: u8) -> bool {
+    let valid = fill == bloodnet.model.FILL_DEFAULT
+        || fill == bloodnet.model.FILL_NONE
+        || fill == bloodnet.model.FILL_STROKE
+        || (fill >= bloodnet.model.FILL_COLOR_BASE && fill <= bloodnet.model.FILL_COLOR_LAST)
+    if !valid { return false }
+    let ids = s.selected_ids()
+    let any = false
+    let changed = false
+    for i in 0..ids.len() {
+        if s.net.node_fill(ids[i]) is .Some(current) {
+            any = true
+            if current != fill { changed = true }
+        }
+    }
+    if !any || !changed { return false }
+    s.checkpoint()
+    for i in 0..ids.len() { let _ = s.net.set_node_fill(ids[i], fill) }
+    true
+}
+
+pub fn State.set_selected_arc_stroke(mut s: State, width: f32) -> bool {
+    let clamped = std.num.clamp<f32>(width, bloodnet.model.EDGE_STROKE_MIN, bloodnet.model.EDGE_STROKE_MAX)
+    let ids = s.selected_ids()
+    let any = false
+    let changed = false
+    for i in 0..ids.len() {
+        if s.net.find_arc(ids[i]) is .Some(a) {
+            any = true
+            if a.stroke_w != clamped { changed = true }
+        }
+    }
+    if !any || !changed { return false }
+    s.checkpoint()
+    for i in 0..ids.len() {
+        if s.net.find_arc(ids[i]) is .Some(_) { let _ = s.net.set_arc_stroke_width(ids[i], clamped) }
+    }
+    true
+}
+
+pub fn State.set_selected_arc_tip(mut s: State, size: f32) -> bool {
+    let clamped = std.num.clamp<f32>(size, bloodnet.model.EDGE_TIP_MIN, bloodnet.model.EDGE_TIP_MAX)
+    let ids = s.selected_ids()
+    let any = false
+    let changed = false
+    for i in 0..ids.len() {
+        if s.net.find_arc(ids[i]) is .Some(a) {
+            any = true
+            if a.tip_size != clamped { changed = true }
+        }
+    }
+    if !any || !changed { return false }
+    s.checkpoint()
+    for i in 0..ids.len() {
+        if s.net.find_arc(ids[i]) is .Some(_) { let _ = s.net.set_arc_tip_size(ids[i], clamped) }
+    }
+    true
+}
+
+pub fn State.set_selected_arc_tip_kind(mut s: State, end: bloodnet.model.ArcEnd, tip: bloodnet.model.ArcTip) -> bool {
+    let ids = s.selected_ids()
+    let any = false
+    let changed = false
+    for i in 0..ids.len() {
+        if s.net.find_arc(ids[i]) is .Some(a) {
+            any = true
+            let current = match end {
+                .From => a.tip_from
+                .To => a.tip_to
+            }
+            if current != tip { changed = true }
+        }
+    }
+    if !any || !changed { return false }
+    s.checkpoint()
+    for i in 0..ids.len() {
+        if s.net.find_arc(ids[i]) is .Some(_) { let _ = s.net.set_arc_tip_kind(ids[i], end, tip) }
+    }
     true
 }
 
@@ -591,6 +1401,99 @@ pub fn State.polar_zoom(s: State) -> Option<(f32, f32, f32, f32)> {
 pub fn State.zoom_box(s: State) -> Option<(f32, f32, f32, f32)> {
     let Drag.ZoomBox { start_x, start_y, x, y } = s.drag else { return .None }
     .Some((std.num.min(start_x, x), std.num.min(start_y, y), (x - start_x).abs(), (y - start_y).abs()))
+}
+
+/// Resolves the active spacer drag into a nonzero world-space vector.
+pub fn State.spacer_plan(s: State) -> Option<SpacerPlan> {
+    let Drag.Spacer { start, pointer, behind } = s.drag else { return .None }
+    let tail = grid(start, s.snap)
+    let tip = grid(pointer, s.snap)
+    let delta = tip.sub(tail)
+    if delta.x == 0.0 && delta.y == 0.0 { return .None }
+    .Some(SpacerPlan { tail, tip, delta, behind })
+}
+
+/// True when the element representative point lies on the moved side of the vector.
+fn spacer_moves(p: bloodnet.model.Vec2, plan: SpacerPlan) -> bool {
+    let anchor = if plan.behind { plan.tip } else { plan.tail }
+    let dx = p.x - anchor.x
+    let dy = p.y - anchor.y
+    let dot = dx * plan.delta.x + dy * plan.delta.y
+    if plan.behind { dot < 0.0 } else { dot > 0.0 }
+}
+
+/// Translation applied to affected elements: forward by the vector, or backward in Shift mode.
+pub fn spacer_translation(plan: SpacerPlan) -> bloodnet.model.Vec2 {
+    if plan.behind { plan.delta.scale(-1.0) } else { plan.delta }
+}
+
+/// Ids of the nodes and waypointed arcs moved by a spacer vector.
+pub fn spacer_affected(n: bloodnet.model.Net, plan: SpacerPlan) -> Vec<bloodnet.model.NodeId> {
+    let moved_nodes: Vec<bloodnet.model.NodeId> = []
+    for p in n.places {
+        if spacer_moves(p.pos, plan) { moved_nodes.push(p.id) }
+    }
+    for t in n.transitions {
+        if spacer_moves(t.pos, plan) { moved_nodes.push(t.id) }
+    }
+    let ids: Vec<bloodnet.model.NodeId> = []
+    for i in 0..moved_nodes.len() { ids.push(moved_nodes[i]) }
+    for a in n.arcs {
+        if a.waypoints.is_empty() { continue }
+        let both = moved_nodes.contains(a.from) && moved_nodes.contains(a.to)
+        let singly = if bloodnet.view.arc_midpoint(n, a) is .Some(mid) { spacer_moves(mid, plan) } else { false }
+        if both || singly { ids.push(a.id) }
+    }
+    ids
+}
+
+/// Applies a spacer vector to a net: moves affected nodes and the waypoints of affected arcs.
+pub fn apply_spacer_to_net(mut n: bloodnet.model.Net, plan: SpacerPlan) {
+    let delta = spacer_translation(plan)
+    let ids = spacer_affected(n, plan)
+    for i in 0..ids.len() {
+        let id = ids[i]
+        if n.node_pos(id) is .Some(p) { n.move_node(id, p.add(delta)) }
+    }
+    for i in 0..ids.len() {
+        let id = ids[i]
+        let .Some(arc) = n.find_arc(id) else { continue }
+        if arc.waypoints.is_empty() { continue }
+        let points: Vec<bloodnet.model.Vec2> = []
+        for wp in arc.waypoints { points.push(wp.add(delta)) }
+        let _ = n.set_waypoints(id, points)
+    }
+}
+
+/// Elements to ghost in the spacer preview: moved nodes, moved waypointed arcs and every
+/// arc whose route changes because one of its endpoints moves.
+fn spacer_ghost_ids(n: bloodnet.model.Net, moved: Vec<bloodnet.model.NodeId>) -> Vec<bloodnet.model.NodeId> {
+    let out: Vec<bloodnet.model.NodeId> = []
+    for i in 0..moved.len() { out.push(moved[i]) }
+    for a in n.arcs {
+        let touches = moved.contains(a.from) || moved.contains(a.to) || moved.contains(a.id)
+        if touches && !out.contains(a.id) { out.push(a.id) }
+    }
+    out
+}
+
+/// Preview net with affected elements shifted for the faded ghost overlay.
+pub fn State.spacer_preview(s: State) -> Option<SpacerPreview> {
+    let .Some(plan) = s.spacer_plan() else { return .None }
+    let moved = spacer_affected(s.net, plan)
+    if moved.is_empty() { return .None }
+    let net = bloodnet.model.Net.clone_net(s.net)
+    apply_spacer_to_net(mut net, plan)
+    let ids = spacer_ghost_ids(s.net, moved)
+    .Some(SpacerPreview { net, ids })
+}
+
+/// Original element ids the active spacer drag is moving or reshaping (for fading originals).
+pub fn State.spacer_affected_ids(s: State) -> Vec<bloodnet.model.NodeId> {
+    let empty: Vec<bloodnet.model.NodeId> = []
+    let .Some(plan) = s.spacer_plan() else { return empty }
+    let moved = spacer_affected(s.net, plan)
+    spacer_ghost_ids(s.net, moved)
 }
 
 pub fn State.marquee(s: State) -> Option<(f32, f32, f32, f32)> {
@@ -660,6 +1563,40 @@ pub fn State.finish_inline_edit(mut s: State) {
         s.edit_inscription = .None
         s.label_created = false
     }
+}
+
+/// Handles Enter from an inline editor. A non-empty inscription is committed and a fresh
+/// empty inscription is opened at the next default slot on the same owner. An empty
+/// inscription is removed and a neighbouring remaining inscription is selected instead.
+/// Returns the fresh inscription to focus, if one was opened.
+pub fn State.enter_label_edit(mut s: State) -> Option<InscriptionRef> {
+    let target = s.edit_inscription
+    let .Some(ref_) = target else {
+        s.commit_label_edit()
+        return .None
+    }
+    let non_empty = if s.net.inscription_at(ref_.owner, ref_.index) is .Some(ins) {
+        ins.text.len() > 0u64
+    } else {
+        false
+    }
+    let owner = ref_.owner
+    let removed_index = ref_.index
+    s.commit_label_edit()
+    if non_empty {
+        let .Some((dx, dy)) = default_inscription_offset(s.net, owner) else { return .None }
+        return s.start_new_inscription(owner, dx, dy)
+    }
+    let count = s.net.inscription_count(owner)
+    if count > 0u64 {
+        let index = if removed_index > 0u64 {
+            std.num.min<u64>(removed_index - 1u64, count - 1u64)
+        } else {
+            0u64
+        }
+        s.set_single_inscription(InscriptionRef { owner, index })
+    }
+    .None
 }
 
 /// Confirms the active label-edit session, keeping the live-edited label and its one undo step.
@@ -960,6 +1897,9 @@ pub fn State.paste(mut s: State, mode: PasteMode) -> bool {
         let orig = places[i].clone()
         let pos = bloodnet.model.Vec2.new(orig.pos.x + offset, orig.pos.y + offset)
         let nid = s.net.add_sized_place(pos, orig.half_w, orig.half_h)
+        if orig.color != 0u8 { let _ = s.net.set_element_color(nid, orig.color) }
+        let _ = s.net.set_node_stroke_width(nid, orig.stroke_w)
+        let _ = s.net.set_node_fill(nid, orig.fill)
         let label = if mode == .Relabel && orig.label.len() > 0u64 { next_free_label(s.net, "p") } else { orig.label.clone() }
         if label.len() > 0u64 { s.net.set_label(nid, label) }
         for j in 0..orig.inscriptions.len() {
@@ -967,6 +1907,8 @@ pub fn State.paste(mut s: State, mode: PasteMode) -> bool {
             let _ = s.net.add_inscription(nid, ins.dx, ins.dy)
             let idx = s.net.inscription_count(nid) - 1u64
             let _ = s.net.set_inscription_text(nid, idx, ins.text)
+            let style = bloodnet.model.InscriptionStyle { color: ins.color, font_size: ins.font_size, bold: ins.bold, italic: ins.italic, underline: ins.underline }
+            let _ = s.net.set_inscription_style(nid, idx, style)
         }
         old_ids.push(orig.id)
         new_ids.push(nid)
@@ -976,6 +1918,9 @@ pub fn State.paste(mut s: State, mode: PasteMode) -> bool {
         let orig = transitions[i].clone()
         let pos = bloodnet.model.Vec2.new(orig.pos.x + offset, orig.pos.y + offset)
         let nid = s.net.add_sized_transition(pos, orig.half_w, orig.half_h)
+        if orig.color != 0u8 { let _ = s.net.set_element_color(nid, orig.color) }
+        let _ = s.net.set_node_stroke_width(nid, orig.stroke_w)
+        let _ = s.net.set_node_fill(nid, orig.fill)
         let label = if mode == .Relabel && orig.label.len() > 0u64 { next_free_label(s.net, "t") } else { orig.label.clone() }
         if label.len() > 0u64 { s.net.set_label(nid, label) }
         for j in 0..orig.inscriptions.len() {
@@ -983,6 +1928,8 @@ pub fn State.paste(mut s: State, mode: PasteMode) -> bool {
             let _ = s.net.add_inscription(nid, ins.dx, ins.dy)
             let idx = s.net.inscription_count(nid) - 1u64
             let _ = s.net.set_inscription_text(nid, idx, ins.text)
+            let style = bloodnet.model.InscriptionStyle { color: ins.color, font_size: ins.font_size, bold: ins.bold, italic: ins.italic, underline: ins.underline }
+            let _ = s.net.set_inscription_style(nid, idx, style)
         }
         old_ids.push(orig.id)
         new_ids.push(nid)
@@ -994,6 +1941,11 @@ pub fn State.paste(mut s: State, mode: PasteMode) -> bool {
         let .Some(to_id) = mapped_id(old_ids, new_ids, orig.to) else { continue }
         let .Some(aid) = s.net.add_arc(from_id, to_id) else { continue }
         let _ = s.net.set_arc_style(aid, orig.style)
+        if orig.color != 0u8 { let _ = s.net.set_element_color(aid, orig.color) }
+        let _ = s.net.set_arc_stroke_width(aid, orig.stroke_w)
+        let _ = s.net.set_arc_tip_size(aid, orig.tip_size)
+        let _ = s.net.set_arc_tip_kind(aid, .From, orig.tip_from)
+        let _ = s.net.set_arc_tip_kind(aid, .To, orig.tip_to)
         let points: Vec<bloodnet.model.Vec2> = []
         for wp in orig.waypoints {
             points.push(bloodnet.model.Vec2.new(wp.x + offset, wp.y + offset))
@@ -1004,6 +1956,8 @@ pub fn State.paste(mut s: State, mode: PasteMode) -> bool {
             let _ = s.net.add_inscription(aid, ins.dx, ins.dy)
             let idx = s.net.inscription_count(aid) - 1u64
             let _ = s.net.set_inscription_text(aid, idx, ins.text)
+            let style = bloodnet.model.InscriptionStyle { color: ins.color, font_size: ins.font_size, bold: ins.bold, italic: ins.italic, underline: ins.underline }
+            let _ = s.net.set_inscription_style(aid, idx, style)
         }
         pasted.push(aid)
     }
@@ -1022,17 +1976,22 @@ fn all_ids(n: bloodnet.model.Net) -> Vec<bloodnet.model.NodeId> {
 
 /// Finds an inscription under the pointer among the given owners.
 priv fn inscription_hit_in(s: State, owners: Vec<bloodnet.model.NodeId>, x: f32, y: f32) -> Option<InscriptionRef> {
+    if !s.show_inscriptions { return .None }
     let best: Option<InscriptionRef> = .None
     let best_d: f32 = 0.0
     for owner in owners {
         for i in 0..s.net.inscription_count(owner) {
             let .Some(ins) = s.net.inscription_at(owner, i) else { continue }
-            let .Some(pos) = bloodnet.view.inscription_screen(s.net, s.cam, owner, ins) else { continue }
-            let tw = bloodnet.view.canvas_text_width(ins.text)
-            let dx = std.num.max<f32>(pos.x - x, x - (pos.x + tw))
+            let view = bloodnet.view.InscriptionView { styled: s.show_styles, label_visible: s.show_labels }
+            let .Some(pos) = bloodnet.view.inscription_screen_at(s.net, s.cam, owner, i, view) else { continue }
+            let tw = bloodnet.view.inscription_text_width_zoom(ins, s.show_styles, s.cam.zoom)
+            let half_h = bloodnet.view.inscription_half_height_zoom(ins, s.show_styles, s.cam.zoom)
+            let rot = bloodnet.view.inscription_rotation(s.cam, s.show_styles)
+            let local = bloodnet.view.unrotate_offset(pos, x, y, rot)
+            let dx = std.num.max<f32>(-local.x, local.x - tw)
             let dx = std.num.max<f32>(dx, 0.0)
-            let dy = (pos.y - y).abs()
-            if dx <= 4.0 && dy <= 10.0 {
+            let dy = local.y.abs()
+            if dx <= 4.0 && dy <= half_h {
                 let d = dx + dy
                 if best is .None || d < best_d {
                     best = .Some(InscriptionRef { owner, index: i })
@@ -1127,8 +2086,9 @@ pub fn on_left_down(mut s: State, x: f32, y: f32, clicks: u32, mods: ui.Mods) {
             s.prepare_inscription_drag(ref_)
             let .Some(ins) = s.net.inscription_at(ref_.owner, ref_.index) else { return }
             let .Some(base) = bloodnet.view.inscription_base(s.net, ref_.owner) else { return }
-            let cur = bloodnet.model.Vec2.new(base.x + ins.dx, base.y + ins.dy)
-            s.drag = Drag.Inscription { owner: ref_.owner, index: ref_.index, grab_x: world.x - cur.x, grab_y: world.y - cur.y, press_x: x, press_y: y, moved: false }
+            let center = s.cam.to_screen(base)
+            let cur = bloodnet.model.Vec2.new(center.x + ins.dx * s.cam.zoom, center.y + ins.dy * s.cam.zoom)
+            s.drag = Drag.Inscription { owner: ref_.owner, index: ref_.index, grab_x: x - cur.x, grab_y: y - cur.y, press_x: x, press_y: y, moved: false }
             return
         }
     }
@@ -1138,7 +2098,7 @@ pub fn on_left_down(mut s: State, x: f32, y: f32, clicks: u32, mods: ui.Mods) {
             s.start_node_label_edit(id)
             return
         }
-        if s.net.hit_node(world) is .Some(id) {
+        if s.show_labels && s.net.hit_node(world) is .Some(id) {
             s.start_node_label_edit(id)
             return
         }
@@ -1183,15 +2143,24 @@ pub fn on_left_down(mut s: State, x: f32, y: f32, clicks: u32, mods: ui.Mods) {
         if s.tool == Tool.Select {
             if resize_hit_selected(s, x, y) is .Some((selected, handle)) {
                 if s.net.node_box(selected) is .Some(box) {
-                    let anchor = box.position(handle)
-                    s.drag = Drag.Resize { id: selected, handle, original: box, grab_x: world.x - anchor.x, grab_y: world.y - anchor.y, proportional: mods.shift, pivot_center: mods.ctrl || mods.cmd, moved: false }
-                    return
+                    // Modified clicks stay selection toggles instead of starting an edge.
+                    if handle == .Center && !toggle {
+                        s.connect_waypoints.clear()
+                        s.drag = Drag.ArcPress { source: selected, x, y, toggle: false, reverse: mods.opt, force_new, threshold: .CenterHandle }
+                        return
+                    }
+                    if handle != .Center {
+                        let anchor = box.position(handle)
+                        s.drag = Drag.Resize { id: selected, handle, original: box, grab_x: world.x - anchor.x, grab_y: world.y - anchor.y, proportional: mods.shift, pivot_center: mods.ctrl || mods.cmd, moved: false }
+                        return
+                    }
                 }
             }
         }
     }
-    // Shift-drag starts a box selection in the non-selection tools too.
-    if mods.shift && s.tool != Tool.Select && s.tool != Tool.Arc {
+    // Shift-drag starts a box selection in the non-selection tools too (except the spacer,
+    // where Shift selects the behind-the-tip mode).
+    if mods.shift && s.tool != Tool.Select && s.tool != Tool.Arc && s.tool != Tool.Spacer {
         s.drag = Drag.BoxSelect { start_x: x, start_y: y, x, y, moved: false }
         return
     }
@@ -1211,7 +2180,7 @@ pub fn on_left_down(mut s: State, x: f32, y: f32, clicks: u32, mods: ui.Mods) {
                     }
                     if s.tool == Tool.Arc {
                         s.connect_waypoints.clear()
-                        s.drag = Drag.ArcPress { source: id, x, y, toggle, reverse: mods.opt, force_new }
+                        s.drag = Drag.ArcPress { source: id, x, y, toggle, reverse: mods.opt, force_new, threshold: .NodeShape }
                         return
                     }
                     let was_selected = s.selection == .Some(id) || s.others.contains(id)
@@ -1236,6 +2205,9 @@ pub fn on_left_down(mut s: State, x: f32, y: f32, clicks: u32, mods: ui.Mods) {
         Tool.Place | Tool.Transition => {
             s.drag = Drag.Create { start: world, pointer: world }
         }
+        Tool.Spacer => {
+            s.drag = Drag.Spacer { start: world, pointer: world, behind: mods.shift }
+        }
         Tool.Magnifier => {
             if mods.opt {
                 s.cam = s.cam.zoom_at(bloodnet.model.Vec2.new(x, y), 0.8)
@@ -1254,14 +2226,17 @@ pub fn on_left_down(mut s: State, x: f32, y: f32, clicks: u32, mods: ui.Mods) {
 
 /// Finds the text label of any node under the pointer.
 priv fn label_hit_any(s: State, x: f32, y: f32) -> Option<bloodnet.model.NodeId> {
+    if !s.show_labels { return .None }
     for id in all_ids(s.net) {
         if bloodnet.app.Net.is_arc_id(s.net, id) { continue }
         let label = s.net.label_of(id).clone()
         if label.len() == 0u64 { continue }
         let .Some((cx, ly)) = bloodnet.view.label_screen(s.net, s.cam, id) else { continue }
-        let hw = bloodnet.view.canvas_text_width(label) * 0.5 + 4.0
-        let cy = ly + 8.0
-        if (cx - x).abs() <= hw && (cy - y).abs() <= 10.0 { return .Some(id) }
+        let hw = bloodnet.view.label_text_width(label, s.show_styles, s.cam.zoom) * 0.5 + 4.0
+        let size = bloodnet.view.label_display_size(s.show_styles, s.cam.zoom)
+        let cy = ly + size * (8.0 / 14.0)
+        let half_h = bloodnet.view.label_half_height(s.show_styles, s.cam.zoom)
+        if (cx - x).abs() <= hw && (cy - y).abs() <= half_h { return .Some(id) }
     }
     .None
 }
@@ -1292,6 +2267,7 @@ pub fn on_right_down(mut s: State, x: f32, y: f32) {
     let owner = s.net.hit_element(world, arc_tol)
     if owner is .Some(id) {
         s.select(.Some(id))
+        if !s.show_inscriptions { return }
         let .Some((dx, dy)) = default_inscription_offset(s.net, id) else { return }
         let _ = s.start_new_inscription(id, dx, dy)
     }
@@ -1354,6 +2330,14 @@ fn State.finish_creation(mut s: State) {
     s.select(.Some(id))
 }
 
+fn State.finish_spacer(mut s: State) {
+    let .Some(plan) = s.spacer_plan() else { return }
+    let moved = spacer_affected(s.net, plan)
+    if moved.is_empty() { return }
+    s.checkpoint()
+    apply_spacer_to_net(mut s.net, plan)
+}
+
 priv fn resize_hit_selected(s: State, x: f32, y: f32) -> Option<(bloodnet.model.NodeId, bloodnet.resize.ResizeHandle)> {
     let best_id: Option<bloodnet.model.NodeId> = .None
     let best_handle: Option<bloodnet.resize.ResizeHandle> = .None
@@ -1362,12 +2346,12 @@ priv fn resize_hit_selected(s: State, x: f32, y: f32) -> Option<(bloodnet.model.
         if Net.is_arc_id(s.net, id) { continue }
         let .Some(box) = s.net.node_box(id) else { continue }
         for (handle, _) in box.handles() {
-            if handle == .Center { continue }
             let sc = box.handle_screen(s.cam, handle, bloodnet.resize.HANDLE_OFFSET)
             let dx = sc.x - x
             let dy = sc.y - y
             let d = dx * dx + dy * dy
-            if d <= 100.0 && (best_id is .None || d < best_d) {
+            let limit = if handle == .Center { 144.0 } else { 100.0 }
+            if d <= limit && (best_id is .None || d < best_d) {
                 best_id = .Some(id)
                 best_handle = .Some(handle)
                 best_d = d
@@ -1449,12 +2433,15 @@ pub struct Connection {
 /// Resolve both preview and drop in world space with a screen-sized magnetic margin.
 pub fn State.connection(s: State) -> Option<Connection> {
     let Drag.Connect { source, x, y, reverse, force_new, all_sources, all_targets } = s.drag else { return .None }
-    if s.tool != Tool.Arc || x < 0.0 || y < 0.0 || x >= s.vp_w || y >= s.vp_h { return .None }
+    if x < 0.0 || y < 0.0 || x >= s.vp_w || y >= s.vp_h { return .None }
     if s.show_minimap && bloodnet.minimap.contains(s.vp_w, s.vp_h, x, y) { return .None }
-    let .Some(origin) = s.net.node_pos(source) else { return .None }
+    if s.net.node_pos(source) is .None { return .None }
     let .Some(start_kind) = s.net.node_kind(source) else { return .None }
     let kind = if start_kind == .Place { bloodnet.model.NodeKind.Transition } else { bloodnet.model.NodeKind.Place }
     let world = s.cam.to_world(bloodnet.model.Vec2.new(x, y))
+    // The Arc tool starts once the cursor leaves the source shape and cancels if it returns.
+    // The Select tool's center handle starts much earlier and stays valid inside the source.
+    if s.tool == Tool.Arc && s.net.node_contains(source, world) { return .None }
     if force_new {
         return .Some(Connection { source, target: .None, pos: world, kind, reverse, all_sources, all_targets })
     }
@@ -1466,16 +2453,6 @@ pub fn State.connection(s: State) -> Option<Connection> {
         if !s.net.can_arc(source, id) { return .None }
         let .Some(center) = s.net.node_pos(id) else { return .None }
         pos = center
-    } else {
-        let .Some(edge) = bloodnet.view.node_boundary(s.net, source, pos) else { return .None }
-        let extent = match s.net.node_half_size(source) {
-            .Some(size) => {
-                let (hw, hh) = size
-                std.num.max<f32>(hw, hh)
-            }
-            .None => kind.extent()
-        }
-        if origin.dist(pos) < origin.dist(edge) + extent + bloodnet.model.ARROW_LEN { return .None }
     }
     .Some(Connection { source, target, pos, kind, reverse, all_sources, all_targets })
 }
@@ -1619,6 +2596,9 @@ priv fn update_resize_mods(mut s: State, shift: bool, ctrl: bool) {
     if s.drag is .Resize { id, handle, original, grab_x, grab_y, moved, .. } {
         s.drag = .Resize { id, handle, original, grab_x, grab_y, proportional: shift, pivot_center: ctrl, moved }
     }
+    if s.drag is .Spacer { start, pointer, behind } && behind != shift {
+        s.drag = .Spacer { start, pointer, behind: shift }
+    }
 }
 
 priv fn on_toolbar_move(mut s: State, x: f32, y: f32) {
@@ -1641,9 +2621,25 @@ pub fn on_move(mut s: State, x: f32, y: f32) {
                 s.drag = Drag.Resize { id, handle, original, grab_x, grab_y, proportional, pivot_center, moved: true }
             }
             let .Some(kind) = s.net.node_kind(id) else { s.drag = Drag.None; return }
+            let prev_half_w = match s.net.node_box(id) {
+                .Some(box) => box.half_w
+                .None => original.half_w
+            }
+            let prev_half_h = match s.net.node_box(id) {
+                .Some(box) => box.half_h
+                .None => original.half_h
+            }
             let options = bloodnet.resize.ResizeOptions { proportional, pivot_center }
             let resized = bloodnet.resize.resize(kind, original, handle, target, options)
             let _ = s.net.set_node_box(id, resized.center, resized.half_w, resized.half_h)
+            let sx = resized.half_w / std.num.max<f32>(prev_half_w, 0.0001)
+            let sy = resized.half_h / std.num.max<f32>(prev_half_h, 0.0001)
+            if sx != 1.0 || sy != 1.0 {
+                for i in 0..s.net.inscription_count(id) {
+                    let .Some(ins) = s.net.inscription_at(id, i) else { continue }
+                    let _ = s.net.set_inscription_offset(id, i, ins.dx * sx, ins.dy * sy)
+                }
+            }
         }
         Drag.Segment { arc, segment, first, second, horizontal, press_x, press_y, press_world, moved } => {
             if !moved {
@@ -1697,12 +2693,13 @@ pub fn on_move(mut s: State, x: f32, y: f32) {
             }
         }
         Drag.Inscription { owner, index, grab_x, grab_y, press_x, press_y, moved } => {
-            let world = s.cam.to_world(bloodnet.model.Vec2.new(x, y))
             let .Some(ins) = s.net.inscription_at(owner, index) else { s.drag = Drag.None; return }
             let .Some(base) = bloodnet.view.inscription_base(s.net, owner) else { s.drag = Drag.None; return }
-            let target = grid(bloodnet.model.Vec2.new(world.x - grab_x, world.y - grab_y), s.snap)
-            let dx = target.x - base.x
-            let dy = target.y - base.y
+            let center = s.cam.to_screen(base)
+            let zoom = std.num.max<f32>(s.cam.zoom, 0.0001)
+            let target = grid(bloodnet.model.Vec2.new((x - grab_x - center.x) / zoom, (y - grab_y - center.y) / zoom), s.snap)
+            let dx = target.x
+            let dy = target.y
             if !moved {
                 let ddx = x - press_x
                 let ddy = y - press_y
@@ -1722,8 +2719,16 @@ pub fn on_move(mut s: State, x: f32, y: f32) {
             let pointer = s.cam.to_world(bloodnet.model.Vec2.new(x, y))
             s.drag = Drag.Create { start, pointer }
         }
-        Drag.ArcPress { source, x: px, y: py, reverse, force_new, .. } => {
-            if (x - px) * (x - px) + (y - py) * (y - py) >= 16.0 {
+        Drag.Spacer { start, behind, .. } => {
+            let pointer = s.cam.to_world(bloodnet.model.Vec2.new(x, y))
+            s.drag = Drag.Spacer { start, pointer, behind }
+        }
+        Drag.ArcPress { source, x: px, y: py, reverse, force_new, threshold, .. } => {
+            let starts = match threshold {
+                .CenterHandle => (x - px) * (x - px) + (y - py) * (y - py) >= CENTER_HANDLE_DRAG_THRESHOLD * CENTER_HANDLE_DRAG_THRESHOLD
+                .NodeShape => !s.net.node_contains(source, s.cam.to_world(bloodnet.model.Vec2.new(x, y)))
+            }
+            if starts {
                 s.drag = Drag.Connect { source, x, y, reverse, force_new, all_sources: false, all_targets: false }
             }
         }
@@ -1842,9 +2847,11 @@ pub fn on_wheel(mut s: State, x: f32, y: f32, dx: f32, dy: f32, mods: ui.Mods) {
     }
 }
 
-/// Keyboard handling for canvas shortcuts.
-pub fn on_key(mut s: State, key: ui.KeyIn, mods: ui.Mods) {
+/// Keyboard handling for canvas shortcuts. Returns a fresh inscription opened by Enter
+/// that should receive focus.
+pub fn on_key(mut s: State, key: ui.KeyIn, mods: ui.Mods) -> Option<InscriptionRef> {
     let cmd = mods.cmd || mods.ctrl
+    let focus: Option<InscriptionRef> = .None
     match key {
         ui.KeyIn.Char { ch } => {
             if cmd && ch == bloodnet.keys.K_X {
@@ -1863,6 +2870,7 @@ pub fn on_key(mut s: State, key: ui.KeyIn, mods: ui.Mods) {
             } else if ch == bloodnet.keys.K_P { s.tool = Tool.Place }
             else if ch == bloodnet.keys.K_T { s.tool = Tool.Transition }
             else if ch == bloodnet.keys.K_A { s.tool = Tool.Arc }
+            else if ch == bloodnet.keys.K_S && !cmd { s.tool = Tool.Spacer }
             else if ch == bloodnet.keys.K_M { s.tool = Tool.Magnifier }
             else if ch == bloodnet.keys.K_V { s.tool = Tool.Select }
             else if ch == bloodnet.keys.K_PLUS || ch == bloodnet.keys.K_EQUALS {
@@ -1877,8 +2885,11 @@ pub fn on_key(mut s: State, key: ui.KeyIn, mods: ui.Mods) {
         ui.KeyIn.Enter => {
             if s.panel_edit is .Some(_) {
                 s.finish_panel_edit()
-            } else if s.label_editing { s.commit_label_edit() }
-            else { s.label_editing = false }
+            } else if s.label_editing {
+                focus = s.enter_label_edit()
+            } else {
+                s.label_editing = false
+            }
         }
         ui.KeyIn.Tab => {
             if s.drag is .Connect { .. } { s.toggle_connection_mode() }
@@ -1904,6 +2915,7 @@ pub fn on_key(mut s: State, key: ui.KeyIn, mods: ui.Mods) {
         ui.KeyIn.Down => { s.cam = s.cam.pan(0.0, -40.0) }
         _ => {}
     }
+    focus
 }
 
 priv fn reset_camera_property(mut s: State, tool: Tool) {
@@ -1985,6 +2997,9 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             if button == ui.Button.Left && s.drag is .Create { .. } {
                 on_move(mut s, x, y)
                 s.finish_creation()
+            } else if button == ui.Button.Left && s.drag is .Spacer { .. } {
+                on_move(mut s, x, y)
+                s.finish_spacer()
             } else if button == ui.Button.Left && s.drag is .ArcPress { source, toggle, .. } {
                 if toggle { s.toggle_id(source) }
                 else if s.selection != .Some(source) && !s.others.contains(source) { s.select(.Some(source)) }
@@ -2041,7 +3056,10 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.vp_w = vp_w
             s.vp_h = vp_h
             s.apply_fit_if_pending()
-            on_key(mut s, key, mods)
+            let focus = on_key(mut s, key, mods)
+            if focus is .Some(ref_) && s.label_editing {
+                cmds.focus(inscription_field_id(ref_.owner, ref_.index))
+            }
         }
         Msg.Tool(t) => {
             s.last_tool_click = .None
@@ -2067,8 +3085,23 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.tool = tool
             if double { reset_camera_property(mut s, tool) }
         }
+        Msg.SaveJson => { s.file_request = .Some(.SaveJson) }
+        Msg.ImportJson => { s.file_request = .Some(.ImportJson) }
+        Msg.ExportSvg => { s.file_request = .Some(.ExportSvg) }
         Msg.ToggleSnap => { s.snap = !s.snap }
         Msg.ToggleGrid => { s.show_grid = !s.show_grid }
+        Msg.ToggleLabels => {
+            s.show_labels = !s.show_labels
+            if !s.show_labels && s.label_editing && s.edit_inscription.is_none() { s.commit_label_edit() }
+        }
+        Msg.ToggleInscriptions => {
+            s.show_inscriptions = !s.show_inscriptions
+            if !s.show_inscriptions && s.label_editing && s.edit_inscription.is_some() { s.commit_label_edit() }
+        }
+        Msg.ToggleStyles => {
+            s.show_styles = !s.show_styles
+            if !s.show_styles { s.open_inscription_picker = .None }
+        }
         Msg.ToggleMinimap => {
             s.show_minimap = !s.show_minimap
             if !s.show_minimap {
@@ -2079,12 +3112,30 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         Msg.Undo => s.undo_step()
         Msg.Redo => s.redo_step()
         Msg.DeleteSelection => { let _ = s.delete_selected() }
+        Msg.ClearWaypoints => { let _ = s.clear_selected_waypoints() }
+        Msg.RealignInscriptions => { let _ = s.realign_selected_inscriptions() }
         Msg.CutSelection => { let _ = s.cut_selection() }
         Msg.CopySelection => { let _ = s.copy_selection() }
         Msg.Paste { mode } => { let _ = s.paste(mode) }
-        Msg.SelectHull => s.select_hull()
+        Msg.SelectElement { id } => s.select(.Some(id))
+        Msg.SelectHull { kind } => s.select_hull(kind)
         Msg.GrowSelection { kind, replace } => s.grow_selection(kind, replace)
         Msg.MoveSelection { action } => { let _ = s.move_selection(action) }
+        Msg.AlignSelection { op } => { let _ = s.align_selected(op) }
+        Msg.ReduceSelection { filter } => {
+            let ids = s.selected_ids()
+            let kept: Vec<bloodnet.model.NodeId> = []
+            for id in ids {
+                let keep = match filter {
+                    .Nodes => s.net.node_kind(id) is .Some(_)
+                    .Edges => s.net.find_arc(id) is .Some(_)
+                    .Transitions => s.net.find_transition(id) is .Some(_)
+                    .Places => s.net.find_place(id) is .Some(_)
+                }
+                if keep { kept.push(id) }
+            }
+            s.set_selection_ids(kept)
+        }
 
         Msg.FitView => { s.fit_pending = true }
         Msg.ResetView => {
@@ -2102,6 +3153,17 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             let c = center_of(s)
             s.cam = s.cam.zoom_at(c, factor)
         }
+        Msg.SetZoomRatio { ratio, w, h } => {
+            s.vp_w = w
+            s.vp_h = h
+            s.apply_fit_if_pending()
+            let target = zoom_for_slider_ratio(ratio)
+            let factor = target / std.num.max<f32>(s.cam.zoom, 0.0001)
+            if factor != 1.0 {
+                let c = center_of(s)
+                s.cam = s.cam.zoom_at(c, factor)
+            }
+        }
         Msg.ClearNet => {
             s.checkpoint()
             s.net = bloodnet.model.Net.new()
@@ -2112,22 +3174,14 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.edit_inscription = .None
             s.clear_inscriptions()
         }
-        Msg.LoadExample => {
+        Msg.ToggleExampleMenu => { s.example_menu_open = !s.example_menu_open }
+        Msg.LoadExample { which } => {
             s.checkpoint()
-            s.load_example_local()
+            s.load_example(which)
             s.fit_pending = true
         }
-        Msg.AutoLayout => {
-            if s.net.places.is_empty() && s.net.transitions.is_empty() { return move cmds }
-            let selected = s.selected_ids()
-            s.checkpoint()
-            if selected.is_empty() {
-                bloodnet.layout.Net.auto_layout(mut s.net)
-                s.fit_pending = true
-            } else {
-                bloodnet.layout.Net.auto_layout_subset(mut s.net, selected)
-            }
-        }
+        Msg.AutoLayout => s.run_auto_layout(false)
+        Msg.AutoLayoutInscriptions => s.run_auto_layout(true)
         Msg.LabelEdit { text } => {
             s.apply_label_text(text)
             if s.label_editing && s.label_field.value != text {
@@ -2182,6 +3236,12 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         Msg.LabelCommit => {
             s.commit_label_edit()
+        }
+        Msg.LabelEnter => {
+            let focus = s.enter_label_edit()
+            if focus is .Some(ref_) && s.label_editing {
+                cmds.focus(inscription_field_id(ref_.owner, ref_.index))
+            }
         }
         Msg.LabelCancel => {
             s.cancel_label_edit()
@@ -2244,6 +3304,25 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.new_inscription_for = .None
             s.new_inscription_draft = ""
         }
+        Msg.ToggleInscriptionPicker { picker } => {
+            if !s.show_styles { return move cmds }
+            s.open_inscription_picker = if s.open_inscription_picker == .Some(picker) { .None } else { .Some(picker) }
+        }
+        Msg.SetInscriptionFontSize { target, size } => {
+            if !s.show_styles { return move cmds }
+            let _ = s.set_inscription_font_size(target, size)
+            s.open_inscription_picker = .None
+        }
+        Msg.SetInscriptionColor { target, color } => {
+            if !s.show_styles { return move cmds }
+            let _ = s.set_inscription_color(target, color)
+            s.open_inscription_picker = .None
+        }
+        Msg.ToggleInscriptionFlag { target, flag } => {
+            if !s.show_styles { return move cmds }
+            let _ = s.toggle_inscription_flag(target, flag)
+            s.open_inscription_picker = .None
+        }
         Msg.DeleteInscription { owner, index } => {
             if s.net.inscription_at(owner, index) is .None { return move cmds }
             s.checkpoint()
@@ -2256,13 +3335,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             }
             s.sync_label_draft()
         }
-        Msg.SetArcStyle { style } => {
-            let .Some(id) = s.selection else { return move cmds }
-            let .Some(arc) = s.net.find_arc(id) else { return move cmds }
-            if arc.style == style { return move cmds }
-            s.checkpoint()
-            let _ = s.net.set_arc_style(id, style)
-        }
+        Msg.SetArcStyle { style } => { let _ = s.set_selected_arc_style(style) }
         Msg.ReverseArc => {
             let .Some(id) = s.selection else { return move cmds }
             // Check validity first so a refused reversal leaves no undo step.
@@ -2280,6 +3353,15 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 let _ = s.net.reverse_arc(id)
             }
         }
+        Msg.SetSelectionColor { color } => { if s.show_styles { let _ = s.set_selection_color(color) } }
+        Msg.SetArcSelectionColor { color } => { if s.show_styles { let _ = s.set_selected_arc_color(color) } }
+        Msg.SetNodeSelectionColor { color } => { if s.show_styles { let _ = s.set_selected_node_color(color) } }
+        Msg.SetArcStrokeWidth { width } => { if s.show_styles { let _ = s.set_selected_arc_stroke(width) } }
+        Msg.SetArcTipSize { size } => { if s.show_styles { let _ = s.set_selected_arc_tip(size) } }
+        Msg.SetArcTipKind { end, tip } => { let _ = s.set_selected_arc_tip_kind(end, tip) }
+        Msg.SetNodeStrokeWidth { width } => { if s.show_styles { let _ = s.set_selected_node_stroke(width) } }
+        Msg.SetNodeFill { fill } => { if s.show_styles { let _ = s.set_selected_node_fill(fill) } }
+        Msg.AdjustDrag { target, phase, value, dx } => { if s.show_styles { s.on_adjust_drag(target, phase, value, dx) } }
 
     }
     move cmds

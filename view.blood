@@ -2,6 +2,13 @@
 /// screen-space viewport clips, and the pure painter that turns a net + camera into strokes.
 namespace bloodnet.view
 
+/// Per-element canvas rendering flags.
+@derive(Copy, Eq, Show)
+pub struct ElementPaint {
+    pub selected: bool = false
+    pub styled: bool = true
+}
+
 /// Palette for the dark canvas, drawn from the blood-lang site's warm neutral + red accent.
 pub struct Palette {
     /// Canvas ground.
@@ -78,19 +85,51 @@ pub struct Arrow {
 
 /// Builds an arrowhead at `tip` pointing along the unit direction `dir` in world space.
 pub fn Arrow.at(tip: bloodnet.model.Vec2, dir: bloodnet.model.Vec2) -> Arrow {
+    bloodnet.view.Arrow.sized(tip, dir, bloodnet.model.ARROW_LEN)
+}
+
+/// Builds an arrowhead with an explicit world-space tip length.
+pub fn Arrow.sized(tip: bloodnet.model.Vec2, dir: bloodnet.model.Vec2, length: f32) -> Arrow {
     let len = bloodnet.model.Vec2.length(dir)
     let ux = if len > 0.0001 { dir.x / len } else { 1.0 }
     let uy = if len > 0.0001 { dir.y / len } else { 0.0 }
+    let half_w = length * (bloodnet.model.ARROW_HALF_W / bloodnet.model.ARROW_LEN)
     // Perpendicular.
     let px = -uy
     let py = ux
     Arrow {
         tip
-        left: bloodnet.model.Vec2 { x: tip.x - ux * bloodnet.model.ARROW_LEN + px * bloodnet.model.ARROW_HALF_W
-                    y: tip.y - uy * bloodnet.model.ARROW_LEN + py * bloodnet.model.ARROW_HALF_W }
-        right: bloodnet.model.Vec2 { x: tip.x - ux * bloodnet.model.ARROW_LEN - px * bloodnet.model.ARROW_HALF_W
-                    y: tip.y - uy * bloodnet.model.ARROW_LEN - py * bloodnet.model.ARROW_HALF_W }
+        left: bloodnet.model.Vec2 { x: tip.x - ux * length + px * half_w
+                    y: tip.y - uy * length + py * half_w }
+        right: bloodnet.model.Vec2 { x: tip.x - ux * length - px * half_w
+                    y: tip.y - uy * length - py * half_w }
     }
+}
+
+/// World-space arrowhead tip positions at `endpoint`, pointing from `neighbor` into it.
+/// A double tip produces two arrowheads stacked along the incoming direction.
+pub fn endpoint_arrow_tips(
+    endpoint: bloodnet.model.Vec2,
+    neighbor: bloodnet.model.Vec2,
+    kind: bloodnet.model.ArcTip,
+    tip_len: f32,
+) -> Vec<bloodnet.model.Vec2> {
+    let tips: Vec<bloodnet.model.Vec2> = []
+    match kind {
+        .NoTip => {}
+        .Single => tips.push(endpoint)
+        .Double => {
+            tips.push(endpoint)
+            let dx = endpoint.x - neighbor.x
+            let dy = endpoint.y - neighbor.y
+            let dist = std.f32.sqrt(dx * dx + dy * dy)
+            if dist > 0.0001 {
+                let spacing = std.num.min<f32>(tip_len * 0.75, dist * 0.45)
+                tips.push(bloodnet.model.Vec2.new(endpoint.x - dx / dist * spacing, endpoint.y - dy / dist * spacing))
+            }
+        }
+    }
+    tips
 }
 
 @derive(Copy, Eq, Show)
@@ -275,10 +314,104 @@ pub fn inscription_world(n: bloodnet.model.Net, owner: bloodnet.model.NodeId, in
     .Some(bloodnet.model.Vec2.new(base.x + ins.dx, base.y + ins.dy))
 }
 
+
 /// Approximate on-screen advance width of a 14pt monospace label or inscription.
 /// Shared by click hit-testing and the selected text click-area hint.
 pub fn canvas_text_width(text: str) -> f32 {
     std.num.max<f32>(24.0, text.len().to_f32() * 8.4)
+}
+
+/// Screen-space scale factor for canvas text: zoom in the styled view, 1 in the plain view.
+pub fn text_scale_factor(styled: bool, zoom: f32) -> f32 {
+    if styled { std.num.max<f32>(zoom, 0.01) } else { 1.0 }
+}
+
+/// On-screen font size of a node label.
+pub fn label_display_size(styled: bool, zoom: f32) -> f32 {
+    14.0 * bloodnet.view.text_scale_factor(styled, zoom)
+}
+
+/// Approximate on-screen width of a node label.
+pub fn label_text_width(text: str, styled: bool, zoom: f32) -> f32 {
+    bloodnet.view.canvas_text_width(text) * bloodnet.view.text_scale_factor(styled, zoom)
+}
+
+/// Half the vertical hit height of a node label.
+pub fn label_half_height(styled: bool, zoom: f32) -> f32 {
+    10.0 * bloodnet.view.text_scale_factor(styled, zoom)
+}
+
+/// Effective on-screen font size of an inscription, using the default when styles are hidden.
+pub fn inscription_display_size(ins: bloodnet.model.Inscription, styled: bool) -> f32 {
+    if styled { std.num.max<f32>(ins.font_size, 1.0) } else { bloodnet.model.INSCRIPTION_FONT_DEFAULT }
+}
+
+/// Effective on-screen font size of an inscription, scaled by camera zoom in the styled view.
+pub fn inscription_display_size_zoom(ins: bloodnet.model.Inscription, styled: bool, zoom: f32) -> f32 {
+    if styled {
+        std.num.max<f32>(1.0, std.num.max<f32>(ins.font_size, 1.0) * std.num.max<f32>(zoom, 0.01))
+    } else {
+        bloodnet.model.INSCRIPTION_FONT_DEFAULT
+    }
+}
+
+/// Approximate glyph advance width of an inscription at its effective display size.
+pub fn inscription_glyph_width(ins: bloodnet.model.Inscription, styled: bool) -> f32 {
+    let count = 0u64
+    for _ in ins.text.chars() { count += 1u64 }
+    let size = bloodnet.view.inscription_display_size(ins, styled)
+    count.to_f32() * size * 0.6
+}
+
+/// Approximate glyph advance width of an inscription at its zoomed display size.
+pub fn inscription_glyph_width_zoom(ins: bloodnet.model.Inscription, styled: bool, zoom: f32) -> f32 {
+    let count = 0u64
+    for _ in ins.text.chars() { count += 1u64 }
+    let size = bloodnet.view.inscription_display_size_zoom(ins, styled, zoom)
+    count.to_f32() * size * 0.6
+}
+
+/// Click/selection width of an inscription, with the same minimum as a 14pt label.
+pub fn inscription_text_width(ins: bloodnet.model.Inscription, styled: bool) -> f32 {
+    std.num.max<f32>(24.0, bloodnet.view.inscription_glyph_width(ins, styled))
+}
+
+/// Click/selection width of an inscription at the active zoom.
+pub fn inscription_text_width_zoom(ins: bloodnet.model.Inscription, styled: bool, zoom: f32) -> f32 {
+    let factor = bloodnet.view.text_scale_factor(styled, zoom)
+    std.num.max<f32>(24.0 * factor, bloodnet.view.inscription_glyph_width_zoom(ins, styled, zoom))
+}
+
+/// Half the vertical hit height of an inscription at the active zoom.
+pub fn inscription_half_height_zoom(ins: bloodnet.model.Inscription, styled: bool, zoom: f32) -> f32 {
+    let factor = bloodnet.view.text_scale_factor(styled, zoom)
+    let base = if styled { std.num.max<f32>(ins.font_size, 1.0) } else { bloodnet.model.INSCRIPTION_FONT_DEFAULT }
+    std.num.max<f32>(10.0, base * (10.0 / 14.0)) * factor
+}
+
+/// Text rotation in radians for the active view mode. Canvas text stays screen-horizontal
+/// even when the camera rotates, so inscription boxes and hit areas stay aligned with it.
+pub fn inscription_rotation(cam: bloodnet.model.Transform, styled: bool) -> f32 {
+    let _ = cam
+    let _ = styled
+    0.0
+}
+
+
+/// Rotates a local `(dx, dy)` offset around `origin` by `rad` into screen space.
+pub fn rotate_offset(origin: bloodnet.model.Vec2, lx: f32, ly: f32, rad: f32) -> bloodnet.model.Vec2 {
+    let c = std.f32.cos(rad)
+    let s = std.f32.sin(rad)
+    bloodnet.model.Vec2.new(origin.x + lx * c - ly * s, origin.y + lx * s + ly * c)
+}
+
+/// Inverse of `rotate_offset`: screen point `(x, y)` expressed in the rotated frame around `origin`.
+pub fn unrotate_offset(origin: bloodnet.model.Vec2, x: f32, y: f32, rad: f32) -> bloodnet.model.Vec2 {
+    let dx = x - origin.x
+    let dy = y - origin.y
+    let c = std.f32.cos(rad)
+    let s = std.f32.sin(rad)
+    bloodnet.model.Vec2.new(dx * c + dy * s, -dx * s + dy * c)
 }
 
 /// Screen-space top-center anchor for a node's label.
@@ -301,15 +434,84 @@ pub fn label_screen(
     .Some((center.x, center.y + extent * t.zoom + 12.0))
 }
 
-/// Screen-space left-edge anchor of an inscription's text.
+/// Screen-space left-edge anchor of an inscription's text. Stored offsets stay screen-oriented
+/// relative to the owner anchor, so an inscription below a node remains below it on screen
+/// while the camera rotates.
 pub fn inscription_screen(
     n: bloodnet.model.Net,
     cam: bloodnet.model.Transform,
     owner: bloodnet.model.NodeId,
     ins: bloodnet.model.Inscription,
 ) -> Option<bloodnet.model.Vec2> {
-    let .Some(world) = inscription_world(n, owner, ins) else { return .None }
-    .Some(cam.to_screen(world))
+    let .Some(base) = bloodnet.view.inscription_base(n, owner) else { return .None }
+    let center = cam.to_screen(base)
+    .Some(bloodnet.model.Vec2.new(center.x + ins.dx * cam.zoom, center.y + ins.dy * cam.zoom))
+}
+
+/// Visibility/style flags for inscription layout.
+@derive(Copy, Eq, Show)
+pub struct InscriptionView {
+    pub styled: bool = true
+    pub label_visible: bool = true
+}
+
+/// Line spacing of the stacked inscription block used when styles are hidden.
+const PLAIN_INSCRIPTION_LINE: f32 = 18.0
+
+/// Screen-space anchors (left edge, vertical middle) for every inscription of `owner`, indexed
+/// like the owner's inscription list. Styled mode uses each inscription's stored offset; plain
+/// (style-less) mode ignores offsets and stacks inscriptions as left-aligned lines in a block
+/// centered below the node (or centered on the arc midpoint).
+pub fn inscription_layout(
+    n: bloodnet.model.Net,
+    cam: bloodnet.model.Transform,
+    owner: bloodnet.model.NodeId,
+    view: InscriptionView,
+) -> Vec<bloodnet.model.Vec2> {
+    let count = n.inscription_count(owner)
+    let out: Vec<bloodnet.model.Vec2> = []
+    if view.styled {
+        for i in 0..count {
+            let .Some(ins) = n.inscription_at(owner, i) else { continue }
+            if bloodnet.view.inscription_screen(n, cam, owner, ins) is .Some(pos) { out.push(pos) }
+        }
+        return out
+    }
+    let block_w: f32 = 0.0
+    for i in 0..count {
+        let .Some(ins) = n.inscription_at(owner, i) else { continue }
+        let w = bloodnet.view.inscription_glyph_width(ins, false)
+        if w > block_w { block_w = w }
+    }
+    let left: f32 = 0.0
+    let top: f32 = 0.0
+    if n.find_arc(owner) is .Some(arc) {
+        let .Some(mid) = bloodnet.view.arc_midpoint(n, arc) else { return out }
+        let screen = cam.to_screen(mid)
+        left = screen.x - block_w * 0.5
+        top = screen.y - count.to_f32() * PLAIN_INSCRIPTION_LINE * 0.5
+    } else {
+        let .Some((cx, ly)) = bloodnet.view.label_screen(n, cam, owner) else { return out }
+        let has_label = view.label_visible && n.label_of(owner).len() > 0u64
+        left = cx - block_w * 0.5
+        top = ly + if has_label { 22.0 } else { 0.0 }
+    }
+    for i in 0..count {
+        out.push(bloodnet.model.Vec2.new(left, top + (i.to_f32() + 0.5) * PLAIN_INSCRIPTION_LINE))
+    }
+    out
+}
+
+/// Screen-space anchor of one inscription, respecting the active view mode.
+pub fn inscription_screen_at(
+    n: bloodnet.model.Net,
+    cam: bloodnet.model.Transform,
+    owner: bloodnet.model.NodeId,
+    index: u64,
+    view: InscriptionView,
+) -> Option<bloodnet.model.Vec2> {
+    let layout = bloodnet.view.inscription_layout(n, cam, owner, view)
+    if index < layout.len() { .Some(layout[index]) } else { .None }
 }
 
 @derive(Copy, Eq, Show)

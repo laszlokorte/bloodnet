@@ -257,6 +257,45 @@ test "arc waypoints drive routing, styles and reversal" {
     assert back.waypoints[0] == bloodnet.model.Vec2.new(100.0, 80.0)
 }
 
+test "new arcs derive stroke width and relative tip size from endpoint sizes" {
+    let n = bloodnet.model.Net.new()
+    let p = n.add_sized_place(bloodnet.model.Vec2.new(0.0, 0.0), 80.0, 40.0)
+    let t = n.add_sized_transition(bloodnet.model.Vec2.new(300.0, 0.0), 20.0, 10.0)
+    let .Some(id) = n.add_arc(p, t) else { assert false; return }
+    let arc = (n.find_arc(id) ?? arc_default())
+    // Average endpoint span is (80 + 20) / 2 = 50.
+    assert (arc.stroke_w - 4.5).abs() < 0.001
+    assert (arc.tip_length() - 25.0).abs() < 0.001
+
+    let m = bloodnet.model.Net.new()
+    let mp = m.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let mt = m.add_transition(bloodnet.model.Vec2.new(200.0, 0.0))
+    let .Some(mid) = m.add_arc(mp, mt) else { assert false; return }
+    let marc = (m.find_arc(mid) ?? arc_default())
+    // Default place span 28 and transition span 22 average to 25.
+    assert (marc.stroke_w - 2.25).abs() < 0.001
+    assert (marc.tip_length() - 12.5).abs() < 0.001
+    // Tip size is a stroke-width multiplier, so thicker strokes scale the arrowhead.
+    let _ = m.set_arc_stroke_width(mid, 4.0)
+    let thick = (m.find_arc(mid) ?? arc_default())
+    assert (thick.tip_length() - 4.0 * thick.tip_size).abs() < 0.001
+}
+
+test "parallel arc bow offset matches the average endpoint size" {
+    let n = bloodnet.model.Net.new()
+    let p = n.add_sized_place(bloodnet.model.Vec2.new(0.0, 0.0), 80.0, 40.0)
+    let t = n.add_sized_transition(bloodnet.model.Vec2.new(300.0, 0.0), 20.0, 10.0)
+    let .Some(a1) = n.add_arc(p, t) else { assert false; return }
+    let first = (n.find_arc(a1) ?? arc_default())
+    assert first.waypoints.is_empty()
+    let .Some(a2) = n.add_arc(p, t) else { assert false; return }
+    let second = (n.find_arc(a2) ?? arc_default())
+    let expected = bloodnet.model.edge_parallel_offset(80.0, 40.0, 20.0, 10.0)
+    assert expected > bloodnet.model.PARALLEL_ARC_OFFSET
+    assert (second.waypoints[0u64].x - 150.0).abs() < 0.001
+    assert (second.waypoints[0u64].y - expected).abs() < 0.001
+}
+
 test "waypoint insertion, update and removal preserve order" {
     let n = bloodnet.model.Net.new()
     let p = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
@@ -269,6 +308,24 @@ test "waypoint insertion, update and removal preserve order" {
     let arc = (n.find_arc(id) ?? arc_default())
     assert arc.waypoints.len() == 1u64
     assert arc.waypoints[0] == bloodnet.model.Vec2.new(50.0, 30.0)
+}
+
+test "arc tips default to a single target tip and are editable per end" {
+    let n = bloodnet.model.Net.new()
+    let p = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let t = n.add_transition(bloodnet.model.Vec2.new(200.0, 0.0))
+    let .Some(id) = n.add_arc(p, t) else { assert false; return }
+    let .Some(arc) = n.find_arc(id) else { assert false; return }
+    assert arc.tip_from == .NoTip && arc.tip_to == .Single
+    assert n.set_arc_tip_kind(id, .From, .Double)
+    assert n.set_arc_tip_kind(id, .To, .NoTip)
+    let .Some(edited) = n.find_arc(id) else { assert false; return }
+    assert edited.tip_from == .Double && edited.tip_to == .NoTip
+    assert !n.set_arc_tip_kind(bloodnet.model.NodeId.new(999u64), .From, .Single)
+    assert n.reverse_arc(id)
+    let .Some(reversed) = n.find_arc(id) else { assert false; return }
+    assert reversed.from == t && reversed.to == p
+    assert reversed.tip_from == .Double && reversed.tip_to == .NoTip
 }
 
 priv fn arc_default() -> bloodnet.model.Arc {

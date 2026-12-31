@@ -1,0 +1,247 @@
+/// Standalone SVG export of a Petri net drawing, matching the canvas palette and typography.
+namespace bloodnet.svg
+
+@derive(Copy)
+struct Bounds {
+    min_x: f32 = 0.0
+    min_y: f32 = 0.0
+    max_x: f32 = 0.0
+    max_y: f32 = 0.0
+    has: bool = false
+}
+
+fn Bounds.add_point(mut b: Bounds, x: f32, y: f32) {
+    if !b.has {
+        b.min_x = x
+        b.min_y = y
+        b.max_x = x
+        b.max_y = y
+        b.has = true
+        return
+    }
+    if x < b.min_x { b.min_x = x }
+    if y < b.min_y { b.min_y = y }
+    if x > b.max_x { b.max_x = x }
+    if y > b.max_y { b.max_y = y }
+}
+
+fn Bounds.add_rect(mut b: Bounds, x0: f32, y0: f32, x1: f32, y1: f32) {
+    b.add_point(x0, y0)
+    b.add_point(x1, y1)
+}
+
+fn num(v: f32) -> str {
+    let r = std.f32.round(v * 100.0) / 100.0
+    if r == 0.0 { return "0" }
+    let whole = std.f32.round(r)
+    if (r - whole).abs() < 0.00001 {
+        if whole < 0.0 { return "-${(-whole).to_u64()}" }
+        return "${whole.to_u64()}"
+    }
+    std.text.show(r)
+}
+
+fn esc(text: str) -> str {
+    let out: str = ""
+    let at = 0u64
+    while at < text.len() {
+        let d = std.text.decode_char(text, at)
+        let ch = text[at..at + d.len]
+        if ch == "&" { out.push("&amp;") }
+        else if ch == "<" { out.push("&lt;") }
+        else if ch == ">" { out.push("&gt;") }
+        else if ch == "\"" { out.push("&quot;") }
+        else if ch == "'" { out.push("&apos;") }
+        else { out.push(ch) }
+        at += d.len
+    }
+    out
+}
+
+fn element_hex(color: u8, fallback: str) -> str {
+    if color == 0u8 { fallback.clone() } else { bloodnet.theme.palette_hex(color) }
+}
+
+fn node_fill(fill: u8, stroke_hex: str, default_hex: str) -> str {
+    if fill == bloodnet.model.FILL_NONE { return "none" }
+    if fill == bloodnet.model.FILL_STROKE { return stroke_hex.clone() }
+    if fill >= bloodnet.model.FILL_COLOR_BASE && fill <= bloodnet.model.FILL_COLOR_LAST {
+        return bloodnet.theme.palette_hex(fill - bloodnet.model.FILL_COLOR_BASE)
+    }
+    default_hex.clone()
+}
+
+fn inscription_hex(ins: bloodnet.model.Inscription, element_color: u8) -> str {
+    if ins.color != bloodnet.model.INSCRIPTION_COLOR_INHERIT {
+        return bloodnet.theme.palette_hex(ins.color)
+    }
+    if element_color != 0u8 { return bloodnet.theme.palette_hex(element_color) }
+    bloodnet.theme.ink_body_hex()
+}
+
+fn route_points(points: Vec<bloodnet.model.Vec2>) -> str {
+    let out: str = ""
+    for i in 0..points.len() {
+        if i > 0u64 { out.push(" ") }
+        out.push("${num(points[i].x)},${num(points[i].y)}")
+    }
+    out
+}
+
+fn push_label(
+    n: bloodnet.model.Net,
+    id: bloodnet.model.NodeId,
+    text: str,
+    color: u8,
+    mut out: str,
+) {
+    if text.len() == 0u64 { return }
+    let .Some((lx, ly)) = bloodnet.view.label_screen(n, bloodnet.model.Transform.identity(), id) else { return }
+    let hex = element_hex(color, bloodnet.theme.ink_body_hex())
+    out.push("<text x=\"${num(lx)}\" y=\"${num(ly + 11.0)}\" text-anchor=\"middle\" fill=\"${hex}\" font-size=\"14\" font-weight=\"700\">")
+    out.push(esc(text))
+    out.push("</text>")
+}
+
+fn push_inscription(
+    n: bloodnet.model.Net,
+    owner: bloodnet.model.NodeId,
+    element_color: u8,
+    ins: bloodnet.model.Inscription,
+    mut out: str,
+) {
+    if ins.text.len() == 0u64 { return }
+    let .Some(pos) = bloodnet.view.inscription_world(n, owner, ins) else { return }
+    let size = std.num.max<f32>(ins.font_size, 1.0)
+    let hex = inscription_hex(ins, element_color)
+    out.push("<text x=\"${num(pos.x)}\" y=\"${num(pos.y + size * 0.26)}\" fill=\"${hex}\" font-size=\"${num(size)}\"")
+    if ins.bold { out.push(" font-weight=\"700\"") }
+    if ins.italic { out.push(" font-style=\"italic\"") }
+    if ins.underline { out.push(" text-decoration=\"underline\"") }
+    out.push(">")
+    out.push(esc(ins.text))
+    out.push("</text>")
+}
+
+fn push_arrowhead(
+    mut out: str,
+    hex: str,
+    width: f32,
+    endpoint: bloodnet.model.Vec2,
+    neighbor: bloodnet.model.Vec2,
+    kind: bloodnet.model.ArcTip,
+    tip_len: f32,
+) {
+    for tip_pos in bloodnet.view.endpoint_arrow_tips(endpoint, neighbor, kind, tip_len) {
+        let dir = bloodnet.model.Vec2.new(tip_pos.x - neighbor.x, tip_pos.y - neighbor.y)
+        let ar = bloodnet.view.Arrow.sized(tip_pos, dir, tip_len)
+        out.push("<polyline points=\"${num(ar.left.x)},${num(ar.left.y)} ${num(ar.tip.x)},${num(ar.tip.y)} ${num(ar.right.x)},${num(ar.right.y)}\" fill=\"none\" stroke=\"${hex}\" stroke-width=\"${num(width)}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>")
+    }
+}
+
+fn push_arc(
+    n: bloodnet.model.Net,
+    a: bloodnet.model.Arc,
+    mut out: str,
+) {
+    let .Some(route) = bloodnet.view.arc_route(n, a) else { return }
+    if route.points.len() < 2u64 { return }
+    let hex = element_hex(a.color, bloodnet.theme.ink2_hex())
+    let width = std.num.max<f32>(a.stroke_w, 0.1)
+    out.push("<polyline points=\"${route_points(route.points)}\" fill=\"none\" stroke=\"${hex}\" stroke-width=\"${num(width)}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>")
+    let start_w = route.points[0]
+    let next_w = route.points[1u64]
+    let end_w = route.points[route.points.len() - 1u64]
+    let prev_w = route.points[route.points.len() - 2u64]
+    let tip_len = std.num.max<f32>(bloodnet.model.Arc.tip_length(a), 0.1)
+    push_arrowhead(mut out, hex, width, end_w, prev_w, a.tip_to, tip_len)
+    push_arrowhead(mut out, hex, width, start_w, next_w, a.tip_from, tip_len)
+}
+
+/// Renders the whole drawing as a standalone SVG document.
+pub fn render(n: bloodnet.model.Net) -> str {
+    let bounds = Bounds {}
+    let identity = bloodnet.model.Transform.identity()
+    for p in n.places {
+        bounds.add_rect(p.pos.x - p.half_w - p.stroke_w, p.pos.y - p.half_h - p.stroke_w, p.pos.x + p.half_w + p.stroke_w, p.pos.y + p.half_h + p.stroke_w)
+        if p.label.len() > 0u64 {
+            if bloodnet.view.label_screen(n, identity, p.id) is .Some((lx, ly)) {
+                let hw = bloodnet.view.canvas_text_width(p.label) * 0.5 + 4.0
+                bounds.add_rect(lx - hw, ly, lx + hw, ly + 22.0)
+            }
+        }
+        for ins in p.inscriptions {
+            if bloodnet.view.inscription_world(n, p.id, ins) is .Some(pos) {
+                let tw = bloodnet.view.inscription_text_width(ins, true) + 4.0
+                let hh = std.num.max<f32>(10.0, ins.font_size * 0.8)
+                bounds.add_rect(pos.x - 4.0, pos.y - hh, pos.x + tw, pos.y + hh)
+            }
+        }
+    }
+    for t in n.transitions {
+        bounds.add_rect(t.pos.x - t.half_w - t.stroke_w, t.pos.y - t.half_h - t.stroke_w, t.pos.x + t.half_w + t.stroke_w, t.pos.y + t.half_h + t.stroke_w)
+        if t.label.len() > 0u64 {
+            if bloodnet.view.label_screen(n, identity, t.id) is .Some((lx, ly)) {
+                let hw = bloodnet.view.canvas_text_width(t.label) * 0.5 + 4.0
+                bounds.add_rect(lx - hw, ly, lx + hw, ly + 22.0)
+            }
+        }
+        for ins in t.inscriptions {
+            if bloodnet.view.inscription_world(n, t.id, ins) is .Some(pos) {
+                let tw = bloodnet.view.inscription_text_width(ins, true) + 4.0
+                let hh = std.num.max<f32>(10.0, ins.font_size * 0.8)
+                bounds.add_rect(pos.x - 4.0, pos.y - hh, pos.x + tw, pos.y + hh)
+            }
+        }
+    }
+    for a in n.arcs {
+        if bloodnet.view.arc_route(n, a) is .Some(route) {
+            let pad = std.num.max<f32>(a.stroke_w, 1.0) * 0.5 + 2.0
+            for point in route.points {
+                bounds.add_rect(point.x - pad, point.y - pad, point.x + pad, point.y + pad)
+            }
+        }
+        for ins in a.inscriptions {
+            if bloodnet.view.inscription_world(n, a.id, ins) is .Some(pos) {
+                let tw = bloodnet.view.inscription_text_width(ins, true) + 4.0
+                let hh = std.num.max<f32>(10.0, ins.font_size * 0.8)
+                bounds.add_rect(pos.x - 4.0, pos.y - hh, pos.x + tw, pos.y + hh)
+            }
+        }
+    }
+    let min_x = if bounds.has { bounds.min_x - 24.0 } else { -100.0 }
+    let min_y = if bounds.has { bounds.min_y - 24.0 } else { -60.0 }
+    let max_x = if bounds.has { bounds.max_x + 24.0 } else { 100.0 }
+    let max_y = if bounds.has { bounds.max_y + 24.0 } else { 60.0 }
+    let w = std.num.max<f32>(max_x - min_x, 1.0)
+    let h = std.num.max<f32>(max_y - min_y, 1.0)
+    let out: str = ""
+    out.push("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"${num(min_x)} ${num(min_y)} ${num(w)} ${num(h)}\" width=\"${num(w)}\" height=\"${num(h)}\" font-family=\"ui-monospace, SFMono-Regular, Menlo, Consolas, monospace\">")
+    out.push("<rect x=\"${num(min_x)}\" y=\"${num(min_y)}\" width=\"${num(w)}\" height=\"${num(h)}\" fill=\"${bloodnet.theme.ground_hex()}\"/>")
+    for id in bloodnet.model.Net.z_ids(n) {
+        if n.find_arc(id) is .Some(a) {
+            push_arc(n, a, mut out)
+        } else if n.find_place(id) is .Some(p) {
+            let stroke = element_hex(p.color, bloodnet.theme.ink_hex())
+            let fill = node_fill(p.fill, stroke, bloodnet.theme.surface2_hex())
+            out.push("<ellipse cx=\"${num(p.pos.x)}\" cy=\"${num(p.pos.y)}\" rx=\"${num(p.half_w)}\" ry=\"${num(p.half_h)}\" fill=\"${fill}\" stroke=\"${stroke}\" stroke-width=\"${num(p.stroke_w)}\"/>")
+        } else if n.find_transition(id) is .Some(t) {
+            let stroke = element_hex(t.color, bloodnet.theme.ink_hex())
+            let fill = node_fill(t.fill, stroke, bloodnet.theme.surface2_hex())
+            out.push("<rect x=\"${num(t.pos.x - t.half_w)}\" y=\"${num(t.pos.y - t.half_h)}\" width=\"${num(t.half_w * 2.0)}\" height=\"${num(t.half_h * 2.0)}\" fill=\"${fill}\" stroke=\"${stroke}\" stroke-width=\"${num(t.stroke_w)}\"/>")
+        }
+    }
+    for p in n.places {
+        push_label(n, p.id, p.label, p.color, mut out)
+        for ins in p.inscriptions { push_inscription(n, p.id, p.color, ins, mut out) }
+    }
+    for t in n.transitions {
+        push_label(n, t.id, t.label, t.color, mut out)
+        for ins in t.inscriptions { push_inscription(n, t.id, t.color, ins, mut out) }
+    }
+    for a in n.arcs {
+        for ins in a.inscriptions { push_inscription(n, a.id, a.color, ins, mut out) }
+    }
+    out.push("</svg>")
+    out
+}

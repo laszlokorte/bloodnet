@@ -5,6 +5,49 @@ namespace bloodnet.theme
 
 /// Ground/background behind everything (`--bs-ground`).
 pub fn ground() -> ui.Color { ui.Color.srgb(10u8, 10u8, 10u8, 1.0) }
+/// Validation warning ink (yellow triangle and sidebar explanations).
+pub fn warning() -> ui.Color { ui.Color.srgb(238u8, 190u8, 64u8, 1.0) }
+
+/// Number of predefined element colors (0 is the default theme color).
+pub const COLOR_COUNT: u8 = 10u8
+
+pub fn palette_color(index: u8) -> ui.Color {
+    match index {
+        0u8 => ink_body()
+        1u8 => ui.Color.srgb(255u8, 90u8, 110u8, 1.0)
+        2u8 => ui.Color.srgb(255u8, 154u8, 77u8, 1.0)
+        3u8 => ui.Color.srgb(243u8, 201u8, 105u8, 1.0)
+        4u8 => ui.Color.srgb(103u8, 214u8, 139u8, 1.0)
+        5u8 => ui.Color.srgb(76u8, 201u8, 192u8, 1.0)
+        6u8 => ui.Color.srgb(95u8, 168u8, 255u8, 1.0)
+        7u8 => ui.Color.srgb(167u8, 139u8, 250u8, 1.0)
+        8u8 => ui.Color.srgb(255u8, 122u8, 184u8, 1.0)
+        9u8 => ui.Color.srgb(154u8, 164u8, 178u8, 1.0)
+        _ => ink_body()
+    }
+}
+
+/// Encoded sRGB hex for palette index `index` (0 = default body ink), used by SVG export.
+pub fn palette_hex(index: u8) -> str {
+    match index {
+        1u8 => "#ff5a6e"
+        2u8 => "#ff9a4d"
+        3u8 => "#f3c969"
+        4u8 => "#67d68b"
+        5u8 => "#4cc9c0"
+        6u8 => "#5fa8ff"
+        7u8 => "#a78bfa"
+        8u8 => "#ff7ab8"
+        9u8 => "#9aa4b2"
+        _ => "#c9c6c0"
+    }
+}
+
+pub fn ground_hex() -> str { "#0a0a0a" }
+pub fn surface2_hex() -> str { "#161618" }
+pub fn ink_hex() -> str { "#f4f2ee" }
+pub fn ink_body_hex() -> str { "#c9c6c0" }
+pub fn ink2_hex() -> str { "#94918b" }
 /// Toolbar / panel surface (`--bs-surface`).
 pub fn surface() -> ui.Color { ui.Color.srgb(19u8, 18u8, 17u8, 1.0) }
 /// Raised surface: buttons, cards (`--bs-surface-2`).
@@ -25,6 +68,14 @@ pub fn ink_body() -> ui.Color { ui.Color.srgb(201u8, 198u8, 192u8, 1.0) }
 pub fn ink2() -> ui.Color { ui.Color.srgb(148u8, 145u8, 139u8, 1.0) }
 /// Faint ink (`--bs-ink-3`).
 pub fn ink3() -> ui.Color { ui.Color.srgb(108u8, 106u8, 102u8, 1.0) }
+
+/// Effective ink for an inscription: an explicit inscription color wins, otherwise it follows
+/// the element color, then the selection highlight and default body ink.
+pub fn inscription_ink(ins_color: u8, element_color: u8, selected: bool) -> ui.Color {
+    if ins_color != bloodnet.model.INSCRIPTION_COLOR_INHERIT { return palette_color(ins_color) }
+    if element_color != 0u8 { return palette_color(element_color) }
+    if selected { red_bright() } else { ink_body() }
+}
 
 /// Monospace body font (the site's Open Mono stack resolves to the system mono face here).
 pub fn font_mono(pt: f32) -> ui.Font { ui.Font.sized(pt, ui.FACE_MONO) }
@@ -56,14 +107,21 @@ pub fn button_style(pressed: bool) -> ui.Style {
     }
 }
 
-/// The button owns the accessible name; a decorative canvas supplies the glyph.
+/// The button owns the accessible name; a decorative canvas supplies the glyph. Toolbar buttons
+/// rely on a filled surface instead of a border.
 pub fn icon_button_style(active: bool, action: ui.Id) -> ui.Style {
-    ui.Style {
-        font: ui.Font.sized(0.0, 0u8)
-        pad: ui.Insets.zero()
-        focus_for: action
-        ..button_style(active)
-    }
+    let st = button_style(active)
+    st.font = ui.Font.sized(0.0, 0u8)
+    st.pad = ui.Insets.zero()
+    st.focus_for = action
+    st.bg = .Some(if active { red() } else { rule() })
+    st.hover_bg = .Some(if active { red_bright() } else { rule_strong() })
+    st.pressed_bg = .Some(red())
+    st.border_w = 0.0
+    st.border = .None
+    st.hover_border = .None
+    st.pressed_border = .None
+    st
 }
 
 pub fn toolbar_tip_style() -> ui.Style {
@@ -137,29 +195,41 @@ pub fn label_field_style() -> ui.Style {
     st
 }
 
-/// Inscription ink: regular monospace, smaller in weight than node labels.
-pub fn canvas_text() -> ui.Style {
-    ui.Style { color: .Some(ink_body()), font: ui.Font.sized(14.0, ui.FACE_MONO) }
+/// Inscription ink for an element with palette color `color`; color 0 falls back to the
+/// default ink, or the selection accent while selected.
+pub fn canvas_text_for(color: u8, selected: bool) -> ui.Style {
+    let st = ui.Style { color: .Some(ink_body()), font: ui.Font.sized(14.0, ui.FACE_MONO) }
+    if color != 0u8 {
+        st.color = .Some(palette_color(color))
+    } else if selected {
+        st.color = .Some(red_bright())
+    }
+    st
 }
 
+/// Inscription ink: regular monospace, smaller in weight than node labels.
+pub fn canvas_text() -> ui.Style { canvas_text_for(0u8, false) }
+
 /// Inscription ink for inscriptions belonging to selected elements.
-pub fn canvas_text_selected() -> ui.Style {
-    let st = canvas_text()
-    st.color = .Some(red_bright())
+pub fn canvas_text_selected() -> ui.Style { canvas_text_for(0u8, true) }
+
+/// Node label ink for an element with palette color `color`; color 0 falls back to the
+/// default ink, or the selection accent while selected.
+pub fn canvas_label_for(color: u8, selected: bool) -> ui.Style {
+    let st = ui.Style { color: .Some(ink_body()), font: font_canvas_label(14.0) }
+    if color != 0u8 {
+        st.color = .Some(palette_color(color))
+    } else if selected {
+        st.color = .Some(red_bright())
+    }
     st
 }
 
 /// Node label ink: bold, distinct from regular monospace inscriptions.
-pub fn canvas_label() -> ui.Style {
-    ui.Style { color: .Some(ink_body()), font: font_canvas_label(14.0) }
-}
+pub fn canvas_label() -> ui.Style { canvas_label_for(0u8, false) }
 
 /// Node label ink for labels belonging to selected nodes.
-pub fn canvas_label_selected() -> ui.Style {
-    let st = canvas_label()
-    st.color = .Some(red_bright())
-    st
-}
+pub fn canvas_label_selected() -> ui.Style { canvas_label_for(0u8, true) }
 
 /// Canvas inscription editor: same monospace size as rendered inscriptions.
 pub fn inline_field_style() -> ui.Style {
