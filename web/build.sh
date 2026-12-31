@@ -139,6 +139,25 @@ s = patch(s, anchor, """      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.is
 s = patch(s,
     "background: transparent; border: 0; padding: 0 10px; font: 13px system-ui; color: #efeff1; caret-color: #b9d5ff; border-radius: 6px;",
     "background: transparent; border: 0; padding: 0 4px; font: 14px ui-monospace, SFMono-Regular, Menlo, monospace; color: #f4f2ee; caret-color: #ff4258; border-radius: 4px;")
+# Inline canvas editors encode their display font size in the field height (font * 1.7);
+# sync the DOM input font so styled-mode edits match the rendered canvas text size.
+s = patch(s,
+    """        const [x, y, w, h] = c.rect
+        b.style.transform = `translate3d(${x}px,${y}px,0)`
+        b.style.width = `${w}px`
+        b.style.height = `${h}px`
+""",
+    """        const [x, y, w, h] = c.rect
+        b.style.transform = `translate3d(${x}px,${y}px,0)`
+        b.style.width = `${w}px`
+        b.style.height = `${h}px`
+        if (input) {
+          const fieldName = c.name ?? ''
+          const inlineCanvas = fieldName === 'Edit label' || fieldName === 'Edit inscription'
+          b.style.fontSize = inlineCanvas ? `${Math.max(1, h / 1.7)}px` : '14px'
+          b.style.fontWeight = fieldName === 'Edit label' ? '700' : '400'
+        }
+""")
 # Forward right/middle mouse buttons and suppress the canvas context menu.
 s = patch(s,
     "if (pointer !== null || e.button !== 0 || !e.isPrimary) return",
@@ -368,6 +387,148 @@ new_top = """      const qMax = qTotal ? (wantOverlay ? part.ovMaxBand : part.ba
 if r.count(old_top) != 1:
     raise SystemExit('Unexpected render.js draw band loop')
 r = r.replace(old_top, new_top, 1)
+
+# The stock Canvas 2D renderer draws every text run with one fillText call, so UI text
+# that the layout engine wrapped into a taller run box (warnings, hints, labels) is drawn
+# as a single overflowing line on the web. Preserve the trim-cap flag and draw wrapped
+# runs line by line using the browser's own glyph metrics.
+old_run_flag = "      align: rawAlign & 3,\n      overlay: (rawAlign & RUN_OVERLAY) !== 0,"
+new_run_flag = "      align: rawAlign & 3,\n      trimCap: (rawAlign & 4) !== 0,\n      overlay: (rawAlign & RUN_OVERLAY) !== 0,"
+if r.count(old_run_flag) != 1:
+    raise SystemExit('Unexpected render.js run decode fields')
+r = r.replace(old_run_flag, new_run_flag, 1)
+
+old_paint_run = """function paintRun(ink, r, scale) {
+  if (!hasRunBox(r)) return
+  const { text, face, size, scaleY = 1, align, ink: fill, x, y, w, h, bounds, radii } = r
+  ink.save()
+  try {
+    reset2dPaintState(ink)
+    const clipState = clip(ink, bounds, radii)
+    if (clipState === 'empty') return
+    ink.font = (FACES[face] ?? FACES[0]).replace('{s}', String(size))
+    ink.textAlign = ['left', 'center', 'right'][align] ?? 'left'
+    ink.fillStyle = fill
+    const tx = x + (align & 3) * w / 2
+    const cy = Math.round((y + h / 2) * scale) / scale
+    if (scaleY !== 1) {
+      ink.translate(0, cy)
+      ink.scale(1, scaleY)
+      ink.fillText(text, tx, 0)
+    } else {
+      ink.fillText(text, tx, cy)
+    }
+  } finally {
+    ink.restore()
+  }
+}"""
+new_paint_run = """const RUN_WRAP_HEIGHT_RATIO = 2.2
+
+function wrappedRunLines(ink, text, maxWidth) {
+  const lines = []
+  const paragraphs = String(text).split(/\\r\\n|\\r|\\n/)
+  const limit = maxWidth > 0 ? maxWidth : Infinity
+  const spaceW = ink.measureText(' ').width
+  for (const para of paragraphs) {
+    if (para.length === 0) {
+      lines.push('')
+      continue
+    }
+    let line = ''
+    let lineW = 0
+    const flush = () => {
+      lines.push(line)
+      line = ''
+      lineW = 0
+    }
+    const appendWord = word => {
+      const wordW = ink.measureText(word).width
+      if (line.length === 0) {
+        if (wordW <= limit) {
+          line = word
+          lineW = wordW
+          return
+        }
+        let cur = ''
+        let curW = 0
+        for (const ch of Array.from(word)) {
+          const cw = ink.measureText(ch).width
+          if (cur.length > 0 && curW + cw > limit) {
+            lines.push(cur)
+            cur = ''
+            curW = 0
+          }
+          cur += ch
+          curW += cw
+        }
+        line = cur
+        lineW = curW
+        return
+      }
+      if (lineW + spaceW + wordW <= limit) {
+        line += ' ' + word
+        lineW += spaceW + wordW
+        return
+      }
+      flush()
+      appendWord(word)
+    }
+    for (const word of para.split(' ')) {
+      if (word.length === 0) continue
+      appendWord(word)
+    }
+    flush()
+  }
+  return lines
+}
+
+function paintRun(ink, r, scale) {
+  if (!hasRunBox(r)) return
+  const { text, face, size, scaleY = 1, align, ink: fill, x, y, w, h, bounds, radii } = r
+  ink.save()
+  try {
+    reset2dPaintState(ink)
+    const clipState = clip(ink, bounds, radii)
+    if (clipState === 'empty') return
+    ink.font = (FACES[face] ?? FACES[0]).replace('{s}', String(size))
+    ink.textAlign = ['left', 'center', 'right'][align] ?? 'left'
+    ink.textBaseline = 'middle'
+    ink.fillStyle = fill
+    const tx = x + (align & 3) * w / 2
+    const wrapped = !r.trimCap && (h > size * RUN_WRAP_HEIGHT_RATIO || String(text).includes('\\n') || String(text).includes('\\r'))
+    if (wrapped) {
+      const lines = wrappedRunLines(ink, text, w)
+      const count = Math.max(1, lines.length)
+      const pitch = h / count
+      for (let i = 0; i < lines.length; i++) {
+        const cy = Math.round((y + (i + 0.5) * pitch) * scale) / scale
+        if (scaleY !== 1) {
+          ink.save()
+          ink.translate(0, cy)
+          ink.scale(1, scaleY)
+          ink.fillText(lines[i], tx, 0)
+          ink.restore()
+        } else {
+          ink.fillText(lines[i], tx, cy)
+        }
+      }
+    } else {
+      const cy = Math.round((y + h / 2) * scale) / scale
+      if (scaleY !== 1) {
+        ink.translate(0, cy)
+        ink.scale(1, scaleY)
+        ink.fillText(text, tx, 0)
+      } else {
+        ink.fillText(text, tx, cy)
+      }
+    }
+  } finally {
+    ink.restore()
+  }
+}"""
+if r.count(old_paint_run) != 1:
+    raise SystemExit('Unexpected render.js paintRun body')
+r = r.replace(old_paint_run, new_paint_run, 1)
 renderer.write_text(r)
 
 # Persist the current drawing in browser localStorage; the Wasm side validates the

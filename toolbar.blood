@@ -10,11 +10,14 @@ priv enum ToolbarIcon {
     Snap
     Labels
     Inscriptions
+    Warnings
     Minimap
     Styles
     Fit
     LayoutInscriptions
+    LayoutInscriptionsPause
     Layout
+    LayoutPause
     Undo
     Redo
     Cut
@@ -34,13 +37,19 @@ priv enum ToolbarIcon {
 
 const EXAMPLE_LABELS: [str; 3] = ["Chain", "Producer / consumer", "Pipeline"]
 
+priv const BRAND_ICON_PT: f32 = 24.0
+
 /// Floating top bar: brand on the left, view toggles and undo/redo on the right.
 pub fn topbar(s: bloodnet.app.State, mut v: ui.View<bloodnet.app.Msg>) {
     let w = v.width()
     let side: f32 = 36.0
     v.row("topbar", ui.Box { w: .Fill, h: .Fixed { pt: bloodnet.app.TOOLBAR_H }, gap: 5.0, align: .Center, style: v.style(bloodnet.theme.toolbar_style()) }) { mut v =>
+        v.canvas_static("brand_icon", ui.Size { w: BRAND_ICON_PT, h: BRAND_ICON_PT }) { mut c =>
+            paint_brand_icon(mut c)
+        }
+        v.describe_image("Bloodnet")
         if w >= 1300.0 {
-            v.text("brand", "  bloodnet   /   ", v.style(ui.Style { color: .Some(bloodnet.theme.ink()), font: bloodnet.theme.font_mono(16.0) }))
+            v.text("brand", " bloodnet   /   ", v.style(ui.Style { color: .Some(bloodnet.theme.ink()), font: bloodnet.theme.font_mono(16.0) }))
         }
         v.col("example_box", ui.Box { w: .Fixed { pt: 150.0 } }) { mut v =>
             ui.kit.select(
@@ -64,11 +73,14 @@ pub fn topbar(s: bloodnet.app.State, mut v: ui.View<bloodnet.app.Msg>) {
         toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_snap", "Snap to grid", .Snap)
         toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_labels", "Hide labels", .Labels)
         toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_inscriptions", "Hide inscriptions", .Inscriptions)
+        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_warnings", "Hide warnings", .Warnings)
         toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_minimap", "Show minimap", .Minimap)
         toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_styles", "Ignore styles", .Styles)
         topbar_divider("sep_doc", mut v)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_layout", "Auto layout", .Layout)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_layout_inscriptions", "Auto layout + realign inscriptions", .LayoutInscriptions)
+        let layout_icon = if s.layout_playing && !s.layout_realign { ToolbarIcon.LayoutPause } else { ToolbarIcon.Layout }
+        let layout_ins_icon = if s.layout_playing && s.layout_realign { ToolbarIcon.LayoutInscriptionsPause } else { ToolbarIcon.LayoutInscriptions }
+        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_layout", "Auto layout", layout_icon)
+        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_layout_inscriptions", "Auto layout + realign inscriptions", layout_ins_icon)
         topbar_divider("sep_sel", mut v)
         toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_hull", "Select undirected transitive hull", .Hull)
         toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_hull_forward", "Select forward transitive hull", .HullForward)
@@ -87,6 +99,127 @@ pub fn topbar(s: bloodnet.app.State, mut v: ui.View<bloodnet.app.Msg>) {
         topbar_divider("sep_hist", mut v)
         toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_undo", "Undo", .Undo)
         toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_redo", "Redo", .Redo)
+    }
+}
+
+/// Paints the Bloodnet app icon at `BRAND_ICON_PT`: a red blood-drop place node with a token,
+/// connected to an ivory transition node on a dark rounded tile.
+priv fn paint_brand_icon(mut c: ui.canvas.Ctx) {
+    let ink = bloodnet.theme.ink()
+    let drop_ink = bloodnet.theme.red_bright()
+    let tile_ink = ui.Color.srgb(17u8, 16u8, 18u8, 1.0)
+    let tile_border = ui.Color.srgb(44u8, 41u8, 40u8, 1.0)
+    let rect_hole = ui.Color.srgb(22u8, 22u8, 24u8, 1.0)
+
+    let tile = icon_round_rect_points(1.0, 1.0, 62.0, 62.0, 15.0)
+    fill_icon_fan(brand_pt(32.0, 32.0), tile, tile_ink, mut c)
+    stroke_icon_poly(tile, ui.canvas.StrokeStyle { width: 1.0, ink: tile_border, caps: ui.CAP_ROUND }, mut c)
+
+    let drop = icon_drop_points()
+    fill_icon_fan(brand_pt(20.0, 33.5), drop, drop_ink, mut c)
+    fill_icon_disc(20.0, 34.5, 3.4, ink, mut c)
+
+    let link = ui.canvas.StrokeStyle { width: 1.5, ink, caps: ui.CAP_ROUND }
+    let head = ui.canvas.StrokeStyle { width: 1.4, ink, caps: ui.CAP_ROUND }
+    c.line(brand_pt(32.5, 34.5), brand_pt(38.5, 34.5), link)
+    c.line(brand_pt(42.0, 34.5), brand_pt(37.5, 30.7), head)
+    c.line(brand_pt(42.0, 34.5), brand_pt(37.5, 38.3), head)
+
+    let tr = icon_round_rect_points(43.5, 24.5, 11.5, 20.0, 2.0)
+    fill_icon_fan(brand_pt(49.25, 34.5), tr, rect_hole, mut c)
+    stroke_icon_poly(tr, ui.canvas.StrokeStyle { width: 1.5, ink, caps: ui.CAP_ROUND }, mut c)
+}
+
+priv fn brand_pt(x: f32, y: f32) -> ui.canvas.Pt {
+    let k = BRAND_ICON_PT / 64.0
+    ui.canvas.Pt.new(x * k, y * k)
+}
+
+priv fn fill_icon_fan(center: ui.canvas.Pt, pts: Vec<ui.canvas.Pt>, ink: ui.Color, mut c: ui.canvas.Ctx) {
+    if pts.len() < 3u64 { return }
+    for i in 1..pts.len() {
+        c.tri_solid(center, pts[i - 1u64], pts[i], ink, 0u32)
+    }
+    c.tri_solid(center, pts[pts.len() - 1u64], pts[0], ink, 0u32)
+}
+
+priv fn stroke_icon_poly(pts: Vec<ui.canvas.Pt>, st: ui.canvas.StrokeStyle, mut c: ui.canvas.Ctx) {
+    if pts.len() < 2u64 { return }
+    for i in 1..pts.len() {
+        c.line(pts[i - 1u64], pts[i], st)
+    }
+    c.line(pts[pts.len() - 1u64], pts[0], st)
+}
+
+priv fn push_icon_arc(
+    mut pts: Vec<ui.canvas.Pt>,
+    cx: f32,
+    cy: f32,
+    r: f32,
+    a0: f32,
+    a1: f32,
+    segs: u64,
+) {
+    for i in 0..=segs {
+        let t = i.to_f32() / segs.to_f32()
+        let a = a0 + (a1 - a0) * t
+        pts.push(brand_pt(cx + std.f32.cos(a) * r, cy + std.f32.sin(a) * r))
+    }
+}
+
+priv fn icon_round_rect_points(x: f32, y: f32, w: f32, h: f32, r: f32) -> Vec<ui.canvas.Pt> {
+    let pts: Vec<ui.canvas.Pt> = []
+    let segs: u64 = 5u64
+    push_icon_arc(mut pts, x + r, y + r, r, 3.1415927, 4.7123890, segs)
+    push_icon_arc(mut pts, x + w - r, y + r, r, 4.7123890, 6.2831853, segs)
+    push_icon_arc(mut pts, x + w - r, y + h - r, r, 0.0, 1.5707963, segs)
+    push_icon_arc(mut pts, x + r, y + h - r, r, 1.5707963, 3.1415927, segs)
+    pts
+}
+
+priv fn icon_cubic_pt(
+    x0: f32, y0: f32,
+    x1: f32, y1: f32,
+    x2: f32, y2: f32,
+    x3: f32, y3: f32,
+    t: f32,
+) -> ui.canvas.Pt {
+    let u = 1.0 - t
+    let uu = u * u
+    let tt = t * t
+    let x = uu * u * x0 + 3.0 * uu * t * x1 + 3.0 * u * tt * x2 + tt * t * x3
+    let y = uu * u * y0 + 3.0 * uu * t * y1 + 3.0 * u * tt * y2 + tt * t * y3
+    brand_pt(x, y)
+}
+
+priv fn icon_drop_points() -> Vec<ui.canvas.Pt> {
+    let pts: Vec<ui.canvas.Pt> = []
+    let segs: u64 = 9u64
+    // Tip down the right side to the bulb's widest point.
+    for i in 0..=segs {
+        pts.push(icon_cubic_pt(20.0, 12.0, 20.0, 12.0, 30.5, 24.5, 30.5, 34.5, i.to_f32() / segs.to_f32()))
+    }
+    // Rounded bottom of the bulb, right to left.
+    for i in 1..=segs {
+        let a = 3.1415927 * i.to_f32() / segs.to_f32()
+        pts.push(brand_pt(20.0 + std.f32.cos(a) * 10.5, 34.5 + std.f32.sin(a) * 10.5))
+    }
+    // Left side back up toward the tip.
+    for i in 1..segs {
+        pts.push(icon_cubic_pt(9.5, 34.5, 9.5, 24.5, 20.0, 12.0, 20.0, 12.0, i.to_f32() / segs.to_f32()))
+    }
+    pts
+}
+
+priv fn fill_icon_disc(cx: f32, cy: f32, r: f32, ink: ui.Color, mut c: ui.canvas.Ctx) {
+    let segs: u64 = 12u64
+    let center = brand_pt(cx, cy)
+    let prev = brand_pt(cx + r, cy)
+    for i in 1..=segs {
+        let a = 6.2831853 * i.to_f32() / segs.to_f32()
+        let cur = brand_pt(cx + std.f32.cos(a) * r, cy + std.f32.sin(a) * r)
+        c.tri_solid(center, prev, cur, ink, 0u32)
+        prev = cur
     }
 }
 
@@ -138,6 +271,12 @@ priv fn toolbar_button(
         if s.show_labels { "Hide labels" } else { "Show labels" }
     } else if icon is .Inscriptions {
         if s.show_inscriptions { "Hide inscriptions" } else { "Show inscriptions" }
+    } else if icon is .Warnings {
+        if s.show_warnings { "Hide warnings" } else { "Show warnings" }
+    } else if icon is .Layout || icon is .LayoutPause {
+        if s.layout_playing && !s.layout_realign { "Pause auto layout" } else { "Play auto layout" }
+    } else if icon is .LayoutInscriptions || icon is .LayoutInscriptionsPause {
+        if s.layout_playing && s.layout_realign { "Pause auto layout + realign inscriptions" } else { "Play auto layout + realign inscriptions" }
     } else { label }
     let (active, enabled) = match icon {
         .Draw(tool) => (s.tool == tool, true)
@@ -148,10 +287,12 @@ priv fn toolbar_button(
         .Snap => (s.snap, true)
         .Labels => (s.show_labels, true)
         .Inscriptions => (s.show_inscriptions, true)
+        .Warnings => (s.show_warnings, true)
         .Minimap => (s.show_minimap, true)
         .Styles => (s.show_styles, true)
         .Fit => (false, true)
-        .Layout | .LayoutInscriptions => (false, !s.net.places.is_empty() || !s.net.transitions.is_empty())
+        .Layout | .LayoutPause => (s.layout_playing && !s.layout_realign, !s.net.places.is_empty() || !s.net.transitions.is_empty())
+        .LayoutInscriptions | .LayoutInscriptionsPause => (s.layout_playing && s.layout_realign, !s.net.places.is_empty() || !s.net.transitions.is_empty())
         .Undo => (false, !s.undo.is_empty())
         .Redo => (false, !s.redo.is_empty())
         .Cut => (false, s.selection.is_some())
@@ -181,11 +322,12 @@ priv fn toolbar_button(
                 .Snap => .ToggleSnap
                 .Labels => .ToggleLabels
                 .Inscriptions => .ToggleInscriptions
+                .Warnings => .ToggleWarnings
                 .Minimap => .ToggleMinimap
                 .Styles => .ToggleStyles
                 .Fit => .FitView
-                .Layout => .AutoLayout
-                .LayoutInscriptions => .AutoLayoutInscriptions
+                .Layout | .LayoutPause => .ToggleAutoLayout
+                .LayoutInscriptions | .LayoutInscriptionsPause => .ToggleAutoLayoutInscriptions
                 .Undo => .Undo
                 .Redo => .Redo
                 .Cut => .CutSelection
@@ -231,7 +373,8 @@ priv fn toolbar_button(
                 }
             }
             if icon is .Draw(_) { v.describe_radio(active) }
-            if icon is .Snap || icon is .Grid || icon is .Labels || icon is .Inscriptions || icon is .Minimap || icon is .Styles { v.describe_switch(active) }
+            if icon is .Snap || icon is .Grid || icon is .Labels || icon is .Inscriptions || icon is .Warnings || icon is .Minimap || icon is .Styles { v.describe_switch(active) }
+            if icon is .Layout || icon is .LayoutPause || icon is .LayoutInscriptions || icon is .LayoutInscriptionsPause { v.describe_switch(active) }
         }
         v.col("glyph", ui.Box { pad: ui.Insets.all((side - 20.0) * 0.5) }) { mut v =>
             v.decorative()
@@ -255,6 +398,43 @@ priv fn toolbar_button(
                 }
             }
         }
+    }
+}
+
+/// Draws the auto-layout graph glyph plus a small play/pause indicator badge in the corner.
+priv fn paint_layout_badge_icon(playing: bool, with_inscriptions: bool, ink: ui.Color, mut c: ui.canvas.Ctx) {
+    let link = ui.canvas.StrokeStyle { width: 1.2, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
+    let ring = ui.canvas.StrokeStyle { width: 1.5, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
+    if with_inscriptions {
+        let n0 = ui.canvas.Pt.new(7.2, 3.0)
+        let n1 = ui.canvas.Pt.new(3.0, 8.0)
+        let n2 = ui.canvas.Pt.new(11.2, 8.0)
+        c.line(n0, n1, link)
+        c.line(n1, n2, link)
+        c.line(n2, n0, link)
+        c.arc(n0, 1.5, 0.0, 6.2831853, ring)
+        c.arc(n1, 1.5, 0.0, 6.2831853, ring)
+        c.arc(n2, 1.5, 0.0, 6.2831853, ring)
+        let text_st = ui.canvas.StrokeStyle { width: 1.4, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
+        c.line(ui.canvas.Pt.new(3.6, 12.2), ui.canvas.Pt.new(11.0, 12.2), text_st)
+        c.line(ui.canvas.Pt.new(3.6, 15.4), ui.canvas.Pt.new(8.8, 15.4), text_st)
+    } else {
+        let n0 = ui.canvas.Pt.new(7.2, 3.2)
+        let n1 = ui.canvas.Pt.new(3.0, 11.0)
+        let n2 = ui.canvas.Pt.new(11.2, 11.0)
+        c.line(n0, n1, link)
+        c.line(n1, n2, link)
+        c.line(n2, n0, link)
+        c.arc(n0, 1.7, 0.0, 6.2831853, ring)
+        c.arc(n1, 1.7, 0.0, 6.2831853, ring)
+        c.arc(n2, 1.7, 0.0, 6.2831853, ring)
+    }
+    if playing {
+        let bar = ui.canvas.StrokeStyle { width: 2.0, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
+        c.line(ui.canvas.Pt.new(14.5, 12.7), ui.canvas.Pt.new(14.5, 17.3), bar)
+        c.line(ui.canvas.Pt.new(16.8, 12.7), ui.canvas.Pt.new(16.8, 17.3), bar)
+    } else {
+        c.tri_solid(ui.canvas.Pt.new(13.8, 12.5), ui.canvas.Pt.new(17.2, 15.0), ui.canvas.Pt.new(13.8, 17.5), ink, 0u32)
     }
 }
 
@@ -333,6 +513,17 @@ priv fn paint_toolbar_icon(icon: ToolbarIcon, ink: ui.Color, mut c: ui.canvas.Ct
             c.line(ui.canvas.Pt.new(4.0, 10.0), ui.canvas.Pt.new(13.0, 10.0), st)
             c.line(ui.canvas.Pt.new(4.0, 15.0), ui.canvas.Pt.new(15.0, 15.0), st)
         }
+        .Warnings => {
+            let top = ui.canvas.Pt.new(10.0, 3.2)
+            let left = ui.canvas.Pt.new(3.0, 16.2)
+            let right = ui.canvas.Pt.new(17.0, 16.2)
+            c.line(top, left, st)
+            c.line(left, right, st)
+            c.line(right, top, st)
+            c.line(ui.canvas.Pt.new(10.0, 7.4), ui.canvas.Pt.new(10.0, 11.6), st)
+            let dot = ui.canvas.StrokeStyle { width: 2.0, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
+            c.arc(ui.canvas.Pt.new(10.0, 14.0), 0.65, 0.0, 6.2831853, dot)
+        }
         .Draw(.Magnifier) => {
             c.arc(ui.canvas.Pt.new(8.0, 8.0), 5.0, 0.0, 6.2831853, st)
             c.line(ui.canvas.Pt.new(8.0, 5.5), ui.canvas.Pt.new(8.0, 10.5), st)
@@ -409,35 +600,10 @@ priv fn paint_toolbar_icon(icon: ToolbarIcon, ink: ui.Color, mut c: ui.canvas.Ct
             c.line(ui.canvas.Pt.new(x0, y1), ui.canvas.Pt.new(x0, y0), inner)
             c.arc(ui.canvas.Pt.new(7.0, 10.0), 1.6, 0.0, 6.2831853, inner)
         }
-        .LayoutInscriptions => {
-            let n0 = ui.canvas.Pt.new(10.0, 3.0)
-            let n1 = ui.canvas.Pt.new(4.5, 8.2)
-            let n2 = ui.canvas.Pt.new(15.5, 8.2)
-            let link = ui.canvas.StrokeStyle { width: 1.1, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
-            c.line(n0, n1, link)
-            c.line(n1, n2, link)
-            c.line(n2, n0, link)
-            let ring = ui.canvas.StrokeStyle { width: 1.4, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
-            c.arc(n0, 1.6, 0.0, 6.2831853, ring)
-            c.arc(n1, 1.6, 0.0, 6.2831853, ring)
-            c.arc(n2, 1.6, 0.0, 6.2831853, ring)
-            let text_st = ui.canvas.StrokeStyle { width: 1.4, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
-            c.line(ui.canvas.Pt.new(6.5, 13.2), ui.canvas.Pt.new(15.5, 13.2), text_st)
-            c.line(ui.canvas.Pt.new(6.5, 17.0), ui.canvas.Pt.new(13.0, 17.0), text_st)
-        }
-        .Layout => {
-            let n0 = ui.canvas.Pt.new(10.0, 4.5)
-            let n1 = ui.canvas.Pt.new(4.5, 15.0)
-            let n2 = ui.canvas.Pt.new(15.5, 15.0)
-            let link = ui.canvas.StrokeStyle { width: 1.2, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
-            c.line(n0, n1, link)
-            c.line(n1, n2, link)
-            c.line(n2, n0, link)
-            let ring = ui.canvas.StrokeStyle { width: 1.6, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
-            c.arc(n0, 2.2, 0.0, 6.2831853, ring)
-            c.arc(n1, 2.2, 0.0, 6.2831853, ring)
-            c.arc(n2, 2.2, 0.0, 6.2831853, ring)
-        }
+        .LayoutInscriptions => paint_layout_badge_icon(false, true, ink, mut c)
+        .LayoutInscriptionsPause => paint_layout_badge_icon(true, true, ink, mut c)
+        .Layout => paint_layout_badge_icon(false, false, ink, mut c)
+        .LayoutPause => paint_layout_badge_icon(true, false, ink, mut c)
         .Hull => {
             let n0 = ui.canvas.Pt.new(3.5, 10.5)
             let n1 = ui.canvas.Pt.new(8.0, 5.5)

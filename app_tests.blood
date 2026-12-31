@@ -1206,12 +1206,13 @@ test "plain view mode stacks node inscriptions as a centered left-aligned block"
     let _ = n.set_inscription_text(p, 1u64, "token")
     let t = bloodnet.model.Transform.identity()
     let styled = bloodnet.view.inscription_layout(n, t, p, bloodnet.view.InscriptionView { styled: true, label_visible: true })
-    assert styled[0u64].x == 40.0 && styled[0u64].y == -20.0
-    assert styled[1u64].x == -70.0 && styled[1u64].y == 90.0
+    // Styled mode pushes offsets outward by half the default 2-unit stroke.
+    assert (styled[0u64].x - 40.8944).abs() < 0.01 && (styled[0u64].y + 20.4472).abs() < 0.01
+    assert (styled[1u64].x + 70.6139).abs() < 0.01 && (styled[1u64].y - 90.7894).abs() < 0.01
     let plain = bloodnet.view.inscription_layout(n, t, p, bloodnet.view.InscriptionView { styled: false, label_visible: true })
     // Widest line is "token" (5 chars * 8.4 = 42), so the block starts at -21.
     assert plain[0u64].x == -21.0 && plain[1u64].x == -21.0
-    let .Some((_, ly)) = bloodnet.view.label_screen(n, t, p) else { assert false; return }
+    let .Some((_, ly)) = bloodnet.view.label_screen(n, t, p, false) else { assert false; return }
     // Lines start below the label and stack on 18pt spacing, left-aligned.
     assert (plain[0u64].y - (ly + 22.0 + 9.0)).abs() < 0.01
     assert (plain[1u64].y - (ly + 22.0 + 27.0)).abs() < 0.01
@@ -1981,8 +1982,10 @@ test "multiple inscriptions can be selected and dragged together" {
     assert s.selected_inscriptions().len() == 2u64
     let .Some(i1) = s.net.inscription_at(p1, 0u64) else { assert false; return }
     let .Some(i2) = s.net.inscription_at(p2, 0u64) else { assert false; return }
-    assert i1.dx == 30.0 && i1.dy == 100.0
-    assert i2.dx == 30.0 && i2.dy == 100.0
+    let d1 = bloodnet.view.inscription_display_offset(s.net, p1, i1.dx, i1.dy, true)
+    let d2 = bloodnet.view.inscription_display_offset(s.net, p2, i2.dx, i2.dy, true)
+    assert (d1.x - 30.0).abs() < 0.01 && (d1.y - 101.0).abs() < 0.01
+    assert (d2.x - 30.0).abs() < 0.01 && (d2.y - 101.0).abs() < 0.01
     assert s.undo.len() == 1
 }
 
@@ -2065,10 +2068,15 @@ test "inscriptions edit inline, drag, delete and undo" {
     assert !s.label_editing
     assert s.net.inscription_at(p, 0u64) is .Some(ins) && ins.text == "rate"
     assert s.undo.len() == 1
+    let .Some(start_ins) = s.net.inscription_at(p, 0u64) else { assert false; return }
+    let start_off = bloodnet.view.inscription_display_offset(s.net, p, start_ins.dx, start_ins.dy, true)
     down(mut s, 88.0, 148.0, false)
     bloodnet.app.on_move(mut s, 108.0, 178.0)
     up(mut s, 108.0, 178.0)
-    assert s.net.inscription_at(p, 0u64) is .Some(ins) && ins.dx == -8.0 && ins.dy == 78.0
+    let .Some(moved_ins) = s.net.inscription_at(p, 0u64) else { assert false; return }
+    assert moved_ins.text == "rate"
+    let end_off = bloodnet.view.inscription_display_offset(s.net, p, moved_ins.dx, moved_ins.dy, true)
+    assert (end_off.x - start_off.x - 20.0).abs() < 0.01 && (end_off.y - start_off.y - 30.0).abs() < 0.01
     assert s.undo.len() == 2
     send(mut s, .DeleteSelection)
     assert s.net.inscription_count(p) == 0u64 && s.net.find_place(p).is_some()
@@ -2082,16 +2090,17 @@ test "select tool hits labels of unselected nodes and drags from the label" {
     s.vp_h = 600.0
     let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
     s.net.set_label(p, "p1")
-    // Label hit area is centered below the node: x 84..116, y 138..158.
-    down(mut s, 100.0, 148.0, false)
-    up(mut s, 100.0, 148.0)
+    // Label hit area is centered below the node: x 84..116, y 139..159. Pick the lower part
+    // away from the south resize handle, which takes priority within its own hit radius.
+    down(mut s, 100.0, 157.0, false)
+    up(mut s, 100.0, 157.0)
     assert s.selection == .Some(p)
-    down(mut s, 100.0, 148.0, false)
-    bloodnet.app.on_move(mut s, 130.0, 168.0)
-    up(mut s, 130.0, 168.0)
+    down(mut s, 100.0, 157.0, false)
+    bloodnet.app.on_move(mut s, 130.0, 177.0)
+    up(mut s, 130.0, 177.0)
     assert s.net.node_pos(p) == .Some(bloodnet.model.Vec2.new(130.0, 120.0))
     // Double-clicking the label opens its inline editor directly.
-    send(mut s, .PointerDown { x: 130.0, y: 168.0, button: ui.Button.Left, clicks: 2u32, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    send(mut s, .PointerDown { x: 130.0, y: 177.0, button: ui.Button.Left, clicks: 2u32, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
     assert s.label_editing && s.label_for == .Some(p) && s.net.label_of(p) == "p1"
 }
 
@@ -2201,7 +2210,7 @@ test "realign inscriptions stacks them centered by font size as one undo step" {
     assert restored.dx == 40.0 && restored.dy == -20.0
 }
 
-test "realign inscriptions centers arc inscriptions on the edge midpoint" {
+test "realign inscriptions places arc inscriptions beside the edge midpoint along the normal" {
     let s = bloodnet.app.State.new()
     s.vp_w = 800.0
     s.vp_h = 600.0
@@ -2213,9 +2222,43 @@ test "realign inscriptions centers arc inscriptions on the edge midpoint" {
     s.select(.Some(a))
     send(mut s, .RealignInscriptions)
     let .Some(ins) = s.net.inscription_at(a, 0u64) else { assert false; return }
-    // 4 chars at 14pt: width 33.6, centered block starts at -16.8; one line centers at 0.
+    // Horizontal edge, one 14pt line: block left = -16.8, below the midpoint with gap 10.
     assert (ins.dx + 16.8).abs() < 0.01
-    assert ins.dy.abs() < 0.01
+    assert (ins.dy - 19.1).abs() < 0.01
+    // A vertical edge places the block to the right of the midpoint instead.
+    let s2 = bloodnet.app.State.new()
+    s2.vp_w = 800.0
+    s2.vp_h = 600.0
+    let p2 = s2.net.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let t2 = s2.net.add_transition(bloodnet.model.Vec2.new(0.0, 200.0))
+    let a2 = (s2.net.add_arc(p2, t2) ?? bloodnet.model.NodeId.new(0u64))
+    let _ = s2.net.add_inscription(a2, 0.0, 0.0)
+    let _ = s2.net.set_inscription_text(a2, 0u64, "flow")
+    s2.select(.Some(a2))
+    send(mut s2, .RealignInscriptions)
+    let .Some(ins2) = s2.net.inscription_at(a2, 0u64) else { assert false; return }
+    // One line centered vertically: dy = 0, block starts 10 to the right.
+    assert (ins2.dx - 10.0).abs() < 0.01
+    assert ins2.dy.abs() < 0.01
+}
+
+test "realign places curved edge inscriptions on the outside of the bend" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(-100.0, 0.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(100.0, 0.0))
+    let a = (s.net.add_arc(p, t) ?? bloodnet.model.NodeId.new(0u64))
+    send(mut s, .SetArcStyle { style: .Smooth })
+    let _ = s.net.insert_waypoint(a, 0u64, bloodnet.model.Vec2.new(0.0, -100.0))
+    let _ = s.net.add_inscription(a, 0.0, 0.0)
+    let _ = s.net.set_inscription_text(a, 0u64, "flow")
+    s.select(.Some(a))
+    send(mut s, .RealignInscriptions)
+    let .Some(ins) = s.net.inscription_at(a, 0u64) else { assert false; return }
+    // The upward arch bends downward at its peak, so the block goes above it.
+    assert (ins.dx + 16.8).abs() < 0.01
+    assert (ins.dy + 19.1).abs() < 0.01
 }
 
 test "SelectElement selects the referenced warning owner" {
@@ -2537,7 +2580,7 @@ test "node stroke width and fill edit the selection and are undoable" {
     assert place_undo.fill == bloodnet.model.FILL_STROKE && place_undo.stroke_w == 4.5
     assert s.set_selected_node_stroke(-5.0)
     let .Some(place_clamped) = s.net.find_place(p) else { assert false; return }
-    assert place_clamped.stroke_w == bloodnet.model.EDGE_STROKE_MIN
+    assert place_clamped.stroke_w == bloodnet.model.NODE_STROKE_MIN
 }
 
 test "copy and paste preserve element colors and edge metrics" {
@@ -2616,7 +2659,7 @@ test "spacer tool pushes elements ahead of the tail forward with a live preview"
     assert s.net.node_pos(ahead) == .Some(bloodnet.model.Vec2.new(300.0, 300.0))
 }
 
-test "shift spacer moves elements behind the tip backward along the vector" {
+test "shift spacer moves elements behind the tip along the vector" {
     let s = bloodnet.app.State.new()
     s.vp_w = 800.0
     s.vp_h = 600.0
@@ -2627,7 +2670,7 @@ test "shift spacer moves elements behind the tip backward along the vector" {
     send(mut s, .PointerMove { x: 200.0, y: 300.0, shift: true, vp_w: 800.0, vp_h: 600.0 })
     assert s.spacer_plan() is .Some(plan) && plan.behind
     send(mut s, .PointerUp { x: 200.0, y: 300.0, button: ui.Button.Left, shift: true })
-    assert s.net.node_pos(before) == .Some(bloodnet.model.Vec2.new(50.0, 300.0))
+    assert s.net.node_pos(before) == .Some(bloodnet.model.Vec2.new(150.0, 300.0))
     assert s.net.node_pos(after) == .Some(bloodnet.model.Vec2.new(300.0, 300.0))
     assert s.undo.len() == 1u64
 }
@@ -2714,6 +2757,11 @@ test "label and inscription visibility toggles hide canvas text and hit areas" {
     send(mut s, .ToggleInscriptions)
     assert s.show_labels && s.show_inscriptions
     assert bloodnet.draw.text_areas(s, s.cam).len() == 2u64
+    assert s.show_warnings
+    send(mut s, .ToggleWarnings)
+    assert !s.show_warnings
+    send(mut s, .ToggleWarnings)
+    assert s.show_warnings
 }
 
 test "clear waypoints removes all selected edges' waypoints in one undo" {
@@ -2819,8 +2867,8 @@ test "styled inscription positions stay screen-oriented under camera rotation" {
     let .Some(pb) = b else { assert false; return }
     // Offsets are relative to the node anchor in screen axes, so both lines stay below the
     // node and left-aligned even while the camera is rotated.
-    assert (pa.x - 400.0).abs() < 0.01 && (pa.y - 340.0).abs() < 0.01
-    assert (pb.x - 400.0).abs() < 0.01 && (pb.y - 380.0).abs() < 0.01
+    assert (pa.x - 400.0).abs() < 0.01 && (pa.y - 342.0).abs() < 0.01
+    assert (pb.x - 400.0).abs() < 0.01 && (pb.y - 382.0).abs() < 0.01
 }
 
 test "zoom-scaled and rotated inscriptions stay hit-testable" {
@@ -2862,7 +2910,8 @@ test "dragging a rotated-view inscription moves it in screen axes" {
     bloodnet.app.on_move(mut s, 430.0, 410.0)
     up(mut s, 430.0, 410.0)
     let .Some(ins) = s.net.inscription_at(p, 0u64) else { assert false; return }
-    assert (ins.dx - 20.0).abs() < 0.01 && (ins.dy - 105.0).abs() < 0.01
+    let shown = bloodnet.view.inscription_display_offset(s.net, p, ins.dx, ins.dy, true)
+    assert (shown.x - 20.0).abs() < 0.01 && (shown.y - 106.0).abs() < 0.01
 }
 
 test "arc tool starts connecting once the pointer leaves the source shape" {
@@ -2936,33 +2985,34 @@ test "resizing a node scales its inscription offsets for any handle and pivot" {
     let _ = s.net.add_inscription(t, -20.0, 10.0)
     let _ = s.net.set_inscription_text(t, 1u64, "b")
     s.select(.Some(t))
-    // South-east resize: 40x20 -> 70x40, scaling inscription offsets by 1.75 and 2.
+    // South-east resize: 40x20 -> 70x40, so inscription offsets scale by half the
+    // factor change: 1 + 0.75/2 = 1.375 horizontally and 1 + 1/2 = 1.5 vertically.
     down(mut s, 152.0, 132.0, false)
     bloodnet.app.on_move(mut s, 212.0, 172.0)
     up(mut s, 212.0, 172.0)
     let .Some(a) = s.net.inscription_at(t, 0u64) else { assert false; return }
     let .Some(b) = s.net.inscription_at(t, 1u64) else { assert false; return }
-    assert (a.dx - 70.0).abs() < 0.01 && (a.dy - 40.0).abs() < 0.01
-    assert (b.dx + 35.0).abs() < 0.01 && (b.dy - 20.0).abs() < 0.01
+    assert (a.dx - 55.0).abs() < 0.01 && (a.dy - 30.0).abs() < 0.01
+    assert (b.dx + 27.5).abs() < 0.01 && (b.dy - 15.0).abs() < 0.01
     s.undo_step()
     let .Some(a0) = s.net.inscription_at(t, 0u64) else { assert false; return }
     assert a0.dx == 40.0 && a0.dy == 20.0
-    // Centre-pivot resize: 40x20 -> 100x60, scaling by 2.5 and 3.
+    // Centre-pivot resize: 40x20 -> 100x60, so half-factor scales are 1.75 and 2.
     down(mut s, 152.0, 132.0, false)
     send(mut s, .PointerMove { x: 212.0, y: 172.0, ctrl: true, vp_w: 800.0, vp_h: 600.0 })
     send(mut s, .PointerUp { x: 212.0, y: 172.0, ctrl: true, button: ui.Button.Left })
     let .Some(a1) = s.net.inscription_at(t, 0u64) else { assert false; return }
-    assert (a1.dx - 100.0).abs() < 0.01 && (a1.dy - 60.0).abs() < 0.01
+    assert (a1.dx - 70.0).abs() < 0.01 && (a1.dy - 40.0).abs() < 0.01
     s.undo_step()
-    // East-edge resize: 40x20 -> 30x20, so horizontal offsets scale by 0.75.
+    // East-edge resize: 40x20 -> 30x20, so horizontal offsets scale by 1 - 0.25/2 = 0.875.
     down(mut s, 152.0, 100.0, false)
     assert s.drag is .Resize { handle: .East, .. }
     bloodnet.app.on_move(mut s, 132.0, 100.0)
     up(mut s, 132.0, 100.0)
     let .Some(a2) = s.net.inscription_at(t, 0u64) else { assert false; return }
     let .Some(b2) = s.net.inscription_at(t, 1u64) else { assert false; return }
-    assert (a2.dx - 30.0).abs() < 0.01 && (a2.dy - 20.0).abs() < 0.01
-    assert (b2.dx + 15.0).abs() < 0.01 && (b2.dy - 10.0).abs() < 0.01
+    assert (a2.dx - 35.0).abs() < 0.01 && (a2.dy - 20.0).abs() < 0.01
+    assert (b2.dx + 17.5).abs() < 0.01 && (b2.dy - 10.0).abs() < 0.01
 }
 
 test "style mutation messages are ignored while styles are hidden" {
@@ -2979,7 +3029,7 @@ test "style mutation messages are ignored while styles are hidden" {
     send(mut s, .SetInscriptionFontSize { target: ref_, size: 24.0 })
     send(mut s, .SetInscriptionColor { target: ref_, color: 5u8 })
     send(mut s, .ToggleInscriptionFlag { target: ref_, flag: .Bold })
-    send(mut s, .ToggleInscriptionPicker { picker: bloodnet.app.InscriptionPickerRef { owner: p, index: 0u64, kind: .FontSize } })
+    send(mut s, .ToggleInscriptionPicker { picker: bloodnet.app.InscriptionPickerRef { owner: p, index: 0u64, kind: .FontSize }, anchor: ui.Rect.zero() })
     send(mut s, .AdjustDrag { target: .NodeStroke, phase: .End, value: 2.0, dx: -40.0 })
     assert s.net.node_fill(p) == .Some(bloodnet.model.FILL_DEFAULT)
     assert s.net.element_color(p) == .Some(0u8)
@@ -2990,4 +3040,136 @@ test "style mutation messages are ignored while styles are hidden" {
     s.show_styles = true
     send(mut s, .SetNodeFill { fill: bloodnet.model.FILL_NONE })
     assert s.net.node_fill(p) == .Some(bloodnet.model.FILL_NONE) && s.undo.len() == 1u64
+}
+
+test "resize handles hide above the selection limit" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_sized_place(bloodnet.model.Vec2.new(100.0, 100.0), 30.0, 30.0)
+    for i in 0..9u64 {
+        let _ = s.net.add_place(bloodnet.model.Vec2.new(300.0 + i.to_f32() * 20.0, 100.0))
+    }
+    s.select_all()
+    assert s.selected_ids().len() == 10u64 && s.handles_visible()
+    // East handle of p is offset outward to (142, 100).
+    down(mut s, 142.0, 100.0, false)
+    assert s.drag is .Resize { .. }
+    up(mut s, 142.0, 100.0)
+    s.drag = .None
+    let _ = s.net.add_place(bloodnet.model.Vec2.new(500.0, 100.0))
+    s.select_all()
+    assert s.selected_ids().len() == 11u64 && !s.handles_visible()
+    down(mut s, 142.0, 100.0, false)
+    assert s.drag is .BoxSelect { .. }
+    up(mut s, 142.0, 100.0)
+}
+
+test "waypoint handles hide above the selection limit" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(200.0, 0.0))
+    let edge = (s.net.add_arc(p, t) ?? bloodnet.model.NodeId.new(0u64))
+    let _ = s.net.insert_waypoint(edge, 0u64, bloodnet.model.Vec2.new(100.0, 100.0))
+    for i in 0..7u64 {
+        let _ = s.net.add_place(bloodnet.model.Vec2.new(400.0, i.to_f32() * 50.0))
+    }
+    s.select_all()
+    assert s.selected_ids().len() == 10u64 && s.handles_visible()
+    down(mut s, 100.0, 100.0, false)
+    assert s.drag is .Waypoint { arc, index, .. } && arc == edge && index == 0u64
+    up(mut s, 100.0, 100.0)
+    s.drag = .None
+    let _ = s.net.add_place(bloodnet.model.Vec2.new(400.0, 400.0))
+    s.select_all()
+    assert s.selected_ids().len() == 11u64 && !s.handles_visible()
+    down(mut s, 100.0, 100.0, false)
+    assert s.drag is .None
+    up(mut s, 100.0, 100.0)
+}
+
+test "resize handles take priority over label and inscription hitboxes" {
+    let s = bloodnet.app.State.new()
+    s.show_minimap = false
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    s.net.set_label(p, "p1")
+    s.select(.Some(p))
+    // The south handle overlaps the label hit box; it must still start a resize.
+    down(mut s, 100.0, 140.0, false)
+    assert s.drag is .Resize { id, handle, .. } && id == p && handle == .South
+    s.drag = .None
+    let s2 = bloodnet.app.State.new()
+    s2.show_minimap = false
+    s2.vp_w = 800.0
+    s2.vp_h = 600.0
+    let q = s2.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let _ = s2.net.add_inscription(q, -28.0, 48.0)
+    let _ = s2.net.set_inscription_text(q, 0u64, "rate")
+    s2.select(.Some(q))
+    // The same handle overlapping the inscription hit box also resizes.
+    down(mut s2, 100.0, 140.0, false)
+    assert s2.drag is .Resize { id, handle, .. } && id == q && handle == .South
+}
+
+test "inscription offsets scale by half the total resize factor across move events" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let t = s.net.add_sized_transition(bloodnet.model.Vec2.new(100.0, 100.0), 40.0, 20.0)
+    let _ = s.net.add_inscription(t, 40.0, 20.0)
+    let _ = s.net.set_inscription_text(t, 0u64, "a")
+    s.select(.Some(t))
+    down(mut s, 152.0, 132.0, false)
+    bloodnet.app.on_move(mut s, 182.0, 152.0)
+    bloodnet.app.on_move(mut s, 212.0, 172.0)
+    let .Some(mid) = s.net.inscription_at(t, 0u64) else { assert false; return }
+    // Total resize 40x20 -> 70x40 still scales offsets by half the total factor (55, 30),
+    // not half of each incremental event.
+    assert (mid.dx - 55.0).abs() < 0.01 && (mid.dy - 30.0).abs() < 0.01
+    // Dragging back to the original box restores the original offsets too.
+    bloodnet.app.on_move(mut s, 152.0, 132.0)
+    up(mut s, 152.0, 132.0)
+    let .Some(back) = s.net.inscription_at(t, 0u64) else { assert false; return }
+    assert (back.dx - 40.0).abs() < 0.01 && (back.dy - 20.0).abs() < 0.01
+}
+
+test "reversing an arc is allowed when a reverse arc already exists" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(300.0, 100.0))
+    let a1 = (s.net.add_arc(p, t) ?? bloodnet.model.NodeId.new(0u64))
+    let _ = s.net.add_arc(t, p)
+    s.select(.Some(a1))
+    let cmds = ui.Cmds.new<bloodnet.app.Msg>()
+    let cmds = bloodnet.app.on(mut s, bloodnet.app.Msg.ReverseArc, cmds)
+    let _ = cmds
+    let .Some(flipped) = s.net.find_arc(a1) else { assert false; return }
+    assert flipped.from == t && flipped.to == p
+    assert s.undo.len() == 1u64
+}
+
+test "nodes accept zero stroke width while edges keep their minimum" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let (lo, _) = bloodnet.app.adjust_bounds(.NodeStroke)
+    assert lo == 0.0
+    let (arc_lo, _) = bloodnet.app.adjust_bounds(.ArcStroke)
+    assert arc_lo == bloodnet.model.EDGE_STROKE_MIN
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(300.0, 100.0))
+    let .Some(a) = s.net.add_arc(p, t) else { assert false; return }
+    s.select(.Some(p))
+    assert s.set_selected_node_stroke(0.0)
+    assert s.net.node_stroke_width(p) == .Some(0.0)
+    s.select(.Some(a))
+    assert s.set_selected_arc_stroke(0.0)
+    let .Some(arc) = s.net.find_arc(a) else { assert false; return }
+    assert arc.stroke_w == bloodnet.model.EDGE_STROKE_MIN
 }

@@ -323,6 +323,7 @@ priv fn element_ink(color: u8, fallback: ui.Color) -> ui.Color {
 }
 
 priv fn node_line_width(stroke_w: f32, zoom: f32) -> f32 {
+    if !(stroke_w > 0.0) { return 0.0 }
     std.num.max<f32>(0.45, stroke_w * zoom)
 }
 
@@ -409,6 +410,7 @@ pub struct WarningPaint {
     pub styled: bool = true
     pub show_labels: bool = true
     pub show_inscriptions: bool = true
+    pub show_warnings: bool = true
 }
 
 /// Paints a yellow warning triangle beside every visible invalid label/inscription target.
@@ -419,6 +421,7 @@ pub fn paint_warnings(
     flags: WarningPaint,
     mut c: ui.canvas.Ctx,
 ) {
+    if !flags.show_warnings { return }
     let owners: Vec<bloodnet.model.NodeId> = []
     let targets: Vec<bloodnet.validate.WarningTarget> = []
     for i in 0..warnings.len() {
@@ -435,7 +438,7 @@ pub fn paint_warnings(
                 if !flags.show_labels { continue }
                 let label = n.label_of(w.owner)
                 if label.len() == 0u64 { .None } else {
-                    let .Some((cx, ly)) = bloodnet.view.label_screen(n, cam, w.owner) else { continue }
+                    let .Some((cx, ly)) = bloodnet.view.label_screen(n, cam, w.owner, flags.styled) else { continue }
                     let width = bloodnet.view.label_text_width(label, flags.styled, cam.zoom)
                     let size = bloodnet.view.label_display_size(flags.styled, cam.zoom)
                     .Some((cx + width * 0.5 + 9.0, ly + size * (8.0 / 14.0)))
@@ -607,7 +610,7 @@ pub fn paint_inscription_underlines(s: bloodnet.app.State, cam: bloodnet.model.T
             if s.is_editing_inscription(owner, i) { continue }
             let .Some(ins) = s.net.inscription_at(owner, i) else { continue }
             if !ins.underline || ins.text.len() == 0u64 { continue }
-            let .Some(pos) = bloodnet.view.inscription_screen(s.net, cam, owner, ins) else { continue }
+            let .Some(pos) = bloodnet.view.inscription_screen(s.net, cam, owner, ins, s.show_styles) else { continue }
             let size = bloodnet.view.inscription_display_size_zoom(ins, true, cam.zoom)
             let width = bloodnet.view.inscription_glyph_width_zoom(ins, true, cam.zoom)
             let rot = bloodnet.view.inscription_rotation(cam, true)
@@ -1001,6 +1004,7 @@ priv fn arrow(
 
 /// Draws editable waypoint handles and midpoint prototypes for the selected arc.
 pub fn paint_waypoints(s: bloodnet.app.State, cam: bloodnet.model.Transform, mut c: ui.canvas.Ctx) {
+    if !bloodnet.app.State.handles_visible(s) { return }
     let red = bloodnet.theme.red_bright()
     let ring = ui.canvas.StrokeStyle { width: 2.0, ink: red, caps: ui.CAP_ROUND }
     let ghost = ui.canvas.StrokeStyle { width: 1.3, ink: ui.Color.srgb(255u8, 66u8, 88u8, 0.65), caps: ui.CAP_ROUND }
@@ -1055,7 +1059,7 @@ pub fn text_areas(s: bloodnet.app.State, cam: bloodnet.model.Transform) -> Vec<T
             let label = s.net.label_of(owner).clone()
             let editing = s.label_editing && s.edit_inscription.is_none() && s.label_for == .Some(owner)
             if label.len() > 0u64 && !editing {
-                if bloodnet.view.label_screen(s.net, cam, owner) is .Some((cx, ly)) {
+                if bloodnet.view.label_screen(s.net, cam, owner, s.show_styles) is .Some((cx, ly)) {
                     let hw = bloodnet.view.label_text_width(label, s.show_styles, cam.zoom) * 0.5 + 4.0
                     let size = bloodnet.view.label_display_size(s.show_styles, cam.zoom)
                     let cy = ly + size * (8.0 / 14.0)
@@ -1151,6 +1155,7 @@ pub fn paint_inscriptions(s: bloodnet.app.State, cam: bloodnet.model.Transform, 
 /// Draws the nine resize handles around every selected node (including multi-selection).
 pub fn paint_resize_handles(s: bloodnet.app.State, cam: bloodnet.model.Transform, mut c: ui.canvas.Ctx) {
     if s.tool != .Select { return }
+    if !bloodnet.app.State.handles_visible(s) { return }
     let red = bloodnet.theme.red_bright()
     let ring = ui.canvas.StrokeStyle { width: 1.6, ink: ui.Color.srgb(255u8, 66u8, 88u8, 0.8), caps: ui.CAP_ROUND }
     for id in s.selected_ids() {
@@ -1189,8 +1194,10 @@ pub fn paint_place(
         if node_fill_ink(fill_choice, stroke_ink, pal.place_fill) is .Some(fill) {
             disc(center, rx, fill, mut c)
         }
-        let st = ui.canvas.StrokeStyle { width: line_w, ink: stroke_ink }
-        c.arc(center, rx, 0.0, 6.283185307179586, st)
+        if line_w > 0.0 {
+            let st = ui.canvas.StrokeStyle { width: line_w, ink: stroke_ink }
+            c.arc(center, rx, 0.0, 6.283185307179586, st)
+        }
     } else {
         if node_fill_ink(fill_choice, stroke_ink, pal.place_fill) is .Some(fill) {
             paint_ellipse_fill(p, t, fill, method, mut c)
@@ -1212,6 +1219,7 @@ priv fn paint_place_outline(
     let ink = if styled { element_ink(p.color, pal.ink) } else { pal.ink }
     let stroke_setting = if styled { p.stroke_w } else { bloodnet.model.NODE_STROKE_DEFAULT }
     let line_w = node_line_width(stroke_setting, t.zoom)
+    if !(line_w > 0.0) { return }
     let st = ui.canvas.StrokeStyle { width: line_w, ink }
     ellipse_ring(center, rx, ry, t.rotation, st, mut c)
 }
@@ -1365,6 +1373,7 @@ pub fn paint_transition(
     }
     let stroke_setting = if styled { tr.stroke_w } else { bloodnet.model.NODE_STROKE_DEFAULT }
     let line_w = node_line_width(stroke_setting, t.zoom)
+    if !(line_w > 0.0) { return }
     let st = ui.canvas.StrokeStyle { width: line_w, ink }
     let path: Vec<ui.canvas.Pt> = []
     path.push(a)
@@ -1380,6 +1389,7 @@ pub fn label_screen(
     n: bloodnet.model.Net,
     t: bloodnet.model.Transform,
     id: bloodnet.model.NodeId,
+    styled: bool,
 ) -> Option<(f32, f32)> {
-    bloodnet.view.label_screen(n, t, id)
+    bloodnet.view.label_screen(n, t, id, styled)
 }

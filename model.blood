@@ -198,6 +198,8 @@ pub const ARROW_HALF_W: f32 = 5.0
 
 /// Default stroke width for places and transitions, in world units.
 pub const NODE_STROKE_DEFAULT: f32 = 2.0
+/// Nodes may have no stroke at all.
+pub const NODE_STROKE_MIN: f32 = 0.0
 /// Node fill choices.
 pub const FILL_DEFAULT: u8 = 0u8
 pub const FILL_NONE: u8 = 1u8

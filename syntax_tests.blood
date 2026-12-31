@@ -7,8 +7,9 @@ fn has(names: Vec<str>, name: str) -> bool {
     false
 }
 
-test "labels must be bare atom names" {
-    assert bloodnet.syntax.label_error("") == ""
+test "labels must be non-empty bare atom names" {
+    assert bloodnet.syntax.label_error("").len() > 0u64
+    assert bloodnet.syntax.label_error(" ").len() > 0u64
     assert bloodnet.syntax.label_error("p1") == ""
     assert bloodnet.syntax.label_error("Place") == ""
     assert bloodnet.syntax.label_error("ready?") == ""

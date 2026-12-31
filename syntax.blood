@@ -503,10 +503,9 @@ priv fn Parser.parse_pattern(mut p: Parser) -> PatternInfo {
     pattern_error("Expected a pattern.")
 }
 
-/// Empty labels are allowed (a node may have no visible name); otherwise the whole label
-/// must be one unquoted atom name.
+/// A label must be a non-empty bare atom name without ':'.
 pub fn label_error(text: str) -> str {
-    if text.len() == 0u64 { return "" }
+    if text.len() == 0u64 { return "Label cannot be empty." }
     let p = Parser.new(text)
     Parser.skip_ws(mut p)
     if Parser.at_end(p) {

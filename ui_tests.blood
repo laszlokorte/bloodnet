@@ -82,6 +82,7 @@ test "fit lives in the toolbar and examples dropdown replaces sidebar document b
     assert w.rect_of(inspector.child("document").child("example")) is .None
     assert w.rect_of(inspector.child("document").child("clear")) is .None
     let top = ui.key("root").child("topbar_slot").child("topbar")
+    assert w.rect_of(top.child("brand_icon")) is .Some(_)
     let trigger = top.child("example_box").child("example_select").child("trigger").child("action")
     assert w.rect_of(trigger) is .Some(_)
     w.input_with(mut app, ui.Input.Activate { id: trigger }, view_draw, view_on)
@@ -251,10 +252,10 @@ test "selected labels and inscriptions expose click-area hints" {
     assert areas.len() == 2u64 && bloodnet.draw.text_area_layers(areas) == 1u64
     // Label: centered below the node, 24pt minimum hit width plus 4pt padding each side.
     assert areas[0u64].x0 == 84.0 && areas[0u64].x1 == 116.0
-    assert areas[0u64].y0 == 138.0 && areas[0u64].y1 == 158.0
+    assert areas[0u64].y0 == 139.0 && areas[0u64].y1 == 159.0
     // Inscription: left-aligned at its anchor with 4pt padding and 8.4pt per character.
     assert areas[1u64].x0 == 96.0 && (areas[1u64].x1 - 137.6).abs() < 0.01
-    assert areas[1u64].y0 == 170.0 && areas[1u64].y1 == 190.0
+    assert areas[1u64].y0 == 171.0 && areas[1u64].y1 == 191.0
     // The active inline label editor owns its own border, so its hint is suppressed.
     app.label_editing = true
     app.label_for = .Some(p)
@@ -272,8 +273,13 @@ test "invalid inscriptions show a warning triangle beside their input" {
     w.prefer(.Instant)
     let sh = ui.FakeShell {}
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
-    let icon = ui.key("root").child("inspector_slot").child("inspector").child("nodesel").child("inscriptions").child("row0").child("warn0").child("icon")
-    assert w.rect_of(icon) is .Some(_)
+    let field_key = ui.key("root").child("inspector_slot").child("inspector").child("nodesel").child("inscriptions").child("row0").child("field")
+    let icon = field_key.child("warn").child("icon")
+    let .Some(field_rect) = w.rect_of(field_key) else { assert false; return }
+    let .Some(icon_rect) = w.rect_of(icon) else { assert false; return }
+    assert icon_rect.x >= field_rect.x + field_rect.w * 0.5
+    assert icon_rect.x + icon_rect.w <= field_rect.x + field_rect.w
+    assert icon_rect.y >= field_rect.y && icon_rect.y + icon_rect.h <= field_rect.y + field_rect.h
     let valid = bloodnet.app.State.new()
     let q = valid.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
     let _ = valid.net.add_inscription(q, 0.0, 80.0)
@@ -282,7 +288,7 @@ test "invalid inscriptions show a warning triangle beside their input" {
     let w2 = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
     w2.prefer(.Instant)
     let _ = w2.step_with(valid, mut sh, ui.OutlineText {}, view_draw)
-    let icon2 = ui.key("root").child("inspector_slot").child("inspector").child("nodesel").child("inscriptions").child("row0").child("warn0").child("icon")
+    let icon2 = ui.key("root").child("inspector_slot").child("inspector").child("nodesel").child("inscriptions").child("row0").child("field").child("warn").child("icon")
     assert w2.rect_of(icon2) is .None
 }
 
@@ -297,8 +303,12 @@ test "selected elements with invalid labels show warnings in the sidebar" {
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
     let warning = ui.key("root").child("inspector_slot").child("inspector").child("nodesel").child("warnings").child("caption")
     assert w.rect_of(warning) is .Some(_)
-    let label_warn = ui.key("root").child("inspector_slot").child("inspector").child("nodesel").child("label_section").child("label").child("warn").child("icon")
-    assert w.rect_of(label_warn) is .Some(_)
+    let label_field = ui.key("root").child("inspector_slot").child("inspector").child("nodesel").child("label_section").child("label")
+    let label_warn = label_field.child("warn").child("icon")
+    let .Some(lf) = w.rect_of(label_field) else { assert false; return }
+    let .Some(lw) = w.rect_of(label_warn) else { assert false; return }
+    assert lw.x >= lf.x + lf.w * 0.5 && lw.x + lw.w <= lf.x + lf.w
+    assert lw.y >= lf.y && lw.y + lw.h <= lf.y + lf.h
     let valid = bloodnet.app.State.new()
     let q = valid.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
     valid.net.set_label(q, "p1")
@@ -406,11 +416,46 @@ test "inscription rows expose size and color dropdowns plus style toggles" {
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
     let base = ui.key("root").child("inspector_slot").child("inspector").child("nodesel").child("inscriptions")
     let style_row = base.child("style0")
-    assert w.rect_of(style_row.child("size_sel").child("select").child("trigger").child("action")) is .Some(_)
-    assert w.rect_of(style_row.child("color_sel").child("select").child("trigger").child("action")) is .Some(_)
+    let size_trigger = style_row.child("size_sel").child("select").child("trigger").child("action")
+    let color_trigger = style_row.child("color_sel").child("select").child("trigger").child("action")
+    assert w.rect_of(size_trigger) is .Some(_)
+    assert w.rect_of(color_trigger) is .Some(_)
     assert w.rect_of(style_row.child("bold")) is .Some(_)
     assert w.rect_of(style_row.child("italic")) is .Some(_)
     assert w.rect_of(style_row.child("underline")) is .Some(_)
+    let below = base.child("new_row").child("submit")
+    let .Some(below_before) = w.rect_of(below) else { assert false; return }
+
+    // Opening a dropdown must overlay the window instead of shifting controls below it.
+    let .Some(sr) = w.rect_of(size_trigger) else { assert false; return }
+    let sx = sr.x + sr.w * 0.5
+    let sy = sr.y + sr.h * 0.5
+    w.input_with(mut app, ui.Input.Down { x: sx, y: sy }, view_draw, view_on)
+    w.input_with(mut app, ui.Input.Up { x: sx, y: sy }, view_draw, view_on)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    assert app.open_inscription_picker is .Some(_)
+    let picker_menu = ui.key("root").child("inscription_picker_layer").child("picker_at").child("picker_menu").child("menu")
+    let .Some(opt_rect) = w.rect_of(picker_menu.index(5u64).child("item")) else { assert false; return }
+    let .Some(below_open) = w.rect_of(below) else { assert false; return }
+    assert (below_open.y - below_before.y).abs() < 0.01 && (below_open.h - below_before.h).abs() < 0.01
+    w.input_with(mut app, ui.Input.Activate { id: picker_menu.index(5u64).child("item") }, view_draw, view_on)
+    let .Some(ins) = app.net.inscription_at(p, 0u64) else { assert false; return }
+    assert ins.font_size == 20.0 && app.open_inscription_picker is .None
+
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let .Some(cr) = w.rect_of(color_trigger) else { assert false; return }
+    let cx = cr.x + cr.w * 0.5
+    let cy = cr.y + cr.h * 0.5
+    w.input_with(mut app, ui.Input.Down { x: cx, y: cy }, view_draw, view_on)
+    w.input_with(mut app, ui.Input.Up { x: cx, y: cy }, view_draw, view_on)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let color_menu = ui.key("root").child("inscription_picker_layer").child("picker_at").child("picker_menu").child("menu")
+    assert w.rect_of(color_menu.index(2u64).child("item")) is .Some(_)
+    let .Some(below_color_open) = w.rect_of(below) else { assert false; return }
+    assert (below_color_open.y - below_before.y).abs() < 0.01
+    w.input_with(mut app, ui.Input.Activate { id: color_menu.index(2u64).child("item") }, view_draw, view_on)
+    let .Some(ins2) = app.net.inscription_at(p, 0u64) else { assert false; return }
+    assert ins2.color == 1u8 && app.open_inscription_picker is .None
 }
 
 test "styled inscriptions render with bold italic underline and custom size and color" {
@@ -588,6 +633,7 @@ test "grid, snap and minimap toggles live in the top bar" {
 test "long properties-panel warning messages wrap inside the panel" {
     let app = bloodnet.app.State.new()
     let p = app.net.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    app.net.set_label(p, "p1")
     let _ = app.net.add_inscription(p, 40.0, 20.0)
     let _ = app.net.set_inscription_text(p, 0u64, "thisisaverylongvariablename_without_any_spaces_that_must_break_across_lines")
     app.select(.Some(p))
@@ -602,6 +648,22 @@ test "long properties-panel warning messages wrap inside the panel" {
     assert w.rect_of(key) is .Some(r) && r.w <= 268.0 && r.h > 30.0
     assert w.rect_of(key.child("field")) is .Some(_)
     assert w.rect_of(key.child("msg")) is .Some(_)
+}
+
+test "wordy warning messages wrap by word inside the panel" {
+    let app = bloodnet.app.State.new()
+    let p = app.net.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    app.net.set_label(p, "dup")
+    let t = app.net.add_transition(bloodnet.model.Vec2.new(200.0, 0.0))
+    app.net.set_label(t, "dup")
+    app.select(.Some(p))
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let key = ui.key("root").child("inspector_slot").child("inspector").child("nodesel").child("warnings").child("w0")
+    assert w.rect_of(key) is .Some(r) && r.w <= 268.0 && r.h > 30.0
+    assert w.rect_of(key.child("msg")) is .Some(m) && m.w <= 180.0 && m.h > 30.0
 }
 
 test "file action buttons appear in the topbar" {
@@ -654,6 +716,13 @@ test "label and inscription visibility toggles appear in the topbar" {
     let top = ui.key("root").child("topbar_slot").child("topbar")
     assert w.rect_of(top.child("b_labels").child("action")) is .Some(_)
     assert w.rect_of(top.child("b_inscriptions").child("action")) is .Some(_)
+    let warnings_toggle = top.child("b_warnings").child("action")
+    assert w.rect_of(warnings_toggle) is .Some(_)
+    w.input_with(mut app, ui.Input.Activate { id: warnings_toggle }, view_draw, view_on)
+    assert !app.show_warnings
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    w.input_with(mut app, ui.Input.Activate { id: warnings_toggle }, view_draw, view_on)
+    assert app.show_warnings
 }
 
 test "properties panel scrolls when content overflows" {
@@ -714,4 +783,141 @@ test "ignore style mode fades and disables sidebar appearance controls" {
     assert app.net.node_fill(p) == before_fill && app.net.element_color(p) == before_color
     let .Some(ins) = app.net.inscription_at(p, 0u64) else { assert false; return }
     assert !ins.bold && app.open_inscription_picker is .None && app.undo.is_empty()
+}
+
+test "selected-element warnings are capped at five rows with an overflow summary" {
+    let app = bloodnet.app.State.new()
+    let p = app.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    app.net.set_label(p, "p1")
+    for i in 0..12u64 {
+        let _ = app.net.add_inscription(p, 0.0, 80.0)
+        let _ = app.net.set_inscription_text(p, i, "x${i}")
+    }
+    assert bloodnet.validate.warnings(app.net).len() == 12u64
+    app.select(.Some(p))
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let base = ui.key("root").child("inspector_slot").child("inspector").child("nodesel").child("warnings")
+    assert w.rect_of(base.child("w0")) is .Some(_)
+    assert w.rect_of(base.child("w4")) is .Some(_)
+    assert w.rect_of(base.child("w5")) is .None
+    assert w.rect_of(base.child("more")) is .Some(_)
+}
+
+test "net overview warnings are capped at five rows with an overflow summary" {
+    let app = bloodnet.app.State.new()
+    for i in 0..12u64 {
+        let p = app.net.add_place(bloodnet.model.Vec2.new(100.0 + i.to_f32() * 40.0, 100.0))
+        app.net.set_label(p, "bad ${i}")
+    }
+    assert bloodnet.validate.warnings(app.net).len() == 12u64
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let base = ui.key("root").child("inspector_slot").child("inspector").child("overview_warnings")
+    assert w.rect_of(base.child("wgroup4").child("w4")) is .Some(_)
+    assert w.rect_of(base.child("wgroup5")) is .None
+    assert w.rect_of(base.child("more")) is .Some(_)
+}
+
+test "top bar auto layout button toggles play and pause" {
+    let app = bloodnet.app.State.with_example()
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let layout = ui.key("root").child("topbar_slot").child("topbar").child("b_layout").child("action")
+    let layout_ins = ui.key("root").child("topbar_slot").child("topbar").child("b_layout_inscriptions").child("action")
+    assert w.rect_of(layout) is .Some(_)
+    assert w.rect_of(layout_ins) is .Some(_)
+    w.input_with(mut app, ui.Input.Activate { id: layout }, view_draw, view_on)
+    assert app.layout_playing && !app.layout_realign
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    assert w.rect_of(layout) is .Some(_)
+    w.input_with(mut app, ui.Input.Activate { id: layout }, view_draw, view_on)
+    assert !app.layout_playing
+    w.input_with(mut app, ui.Input.Activate { id: layout_ins }, view_draw, view_on)
+    assert app.layout_playing && app.layout_realign
+    w.input_with(mut app, ui.Input.Activate { id: layout_ins }, view_draw, view_on)
+    assert !app.layout_playing
+}
+
+test "clicking the top bar auto layout button starts playback without cancellation" {
+    let app = bloodnet.app.State.with_example()
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let layout = ui.key("root").child("topbar_slot").child("topbar").child("b_layout").child("action")
+    let .Some(r) = w.rect_of(layout) else { assert false; return }
+    let cx = r.x + r.w * 0.5
+    let cy = r.y + r.h * 0.5
+    w.input_with(mut app, ui.Input.Move { x: cx, y: cy }, view_draw, view_on)
+    w.input_with(mut app, ui.Input.Down { x: cx, y: cy }, view_draw, view_on)
+    w.input_with(mut app, ui.Input.Up { x: cx, y: cy }, view_draw, view_on)
+    assert app.layout_playing
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    assert app.layout_playing
+}
+
+test "sidebar inscription input with a warning marker receives pointer focus" {
+    let app = bloodnet.app.State.new()
+    let p = app.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let _ = app.net.add_inscription(p, 0.0, 80.0)
+    let _ = app.net.set_inscription_text(p, 0u64, "x")
+    app.select(.Some(p))
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let input = ui.key("root").child("inspector_slot").child("inspector").child("nodesel").child("inscriptions").child("row0").child("field").child("input")
+    let .Some(r) = w.rect_of(input) else { assert false; return }
+    let cx = r.x + r.w * 0.5
+    let cy = r.y + r.h * 0.5
+    w.input_with(mut app, ui.Input.Move { x: cx, y: cy }, view_draw, view_on)
+    w.input_with(mut app, ui.Input.Down { x: cx, y: cy }, view_draw, view_on)
+    w.input_with(mut app, ui.Input.Up { x: cx, y: cy }, view_draw, view_on)
+    assert w.focused() == input
+}
+
+test "arc style and tips controls use icon segment buttons" {
+    let app = bloodnet.app.State.new()
+    let p = app.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let t = app.net.add_transition(bloodnet.model.Vec2.new(300.0, 100.0))
+    let .Some(a) = app.net.add_arc(p, t) else { assert false; return }
+    app.select(.Some(a))
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let base = ui.key("root").child("inspector_slot").child("inspector").child("arcsel")
+    let styles = base.child("styles")
+    let tips_body = base.child("tips_section").child("tips_body")
+    let rows = tips_body.child("tips_rows")
+    let from = rows.child("from_tips").child("from_segments")
+    let to = rows.child("to_tips").child("to_segments")
+    assert w.rect_of(styles.child("linear").child("action")) is .Some(_)
+    assert w.rect_of(styles.child("smooth").child("action")) is .Some(_)
+    assert w.rect_of(styles.child("step").child("action")) is .Some(_)
+    assert w.rect_of(from.child("f_none").child("action")) is .Some(_)
+    assert w.rect_of(from.child("f_single").child("action")) is .Some(_)
+    assert w.rect_of(from.child("f_double").child("action")) is .Some(_)
+    assert w.rect_of(to.child("t_none").child("action")) is .Some(_)
+    assert w.rect_of(to.child("t_single").child("action")) is .Some(_)
+    assert w.rect_of(to.child("t_double").child("action")) is .Some(_)
+    let rev = tips_body.child("rev").child("action")
+    assert w.rect_of(rev) is .Some(_)
+    w.input_with(mut app, ui.Input.Activate { id: styles.child("step").child("action") }, view_draw, view_on)
+    let .Some(stepped) = app.net.find_arc(a) else { assert false; return }
+    assert stepped.style == .Step
+    w.input_with(mut app, ui.Input.Activate { id: from.child("f_double").child("action") }, view_draw, view_on)
+    w.input_with(mut app, ui.Input.Activate { id: to.child("t_single").child("action") }, view_draw, view_on)
+    let .Some(tipped) = app.net.find_arc(a) else { assert false; return }
+    assert tipped.tip_from == .Double && tipped.tip_to == .Single
+    w.input_with(mut app, ui.Input.Activate { id: rev }, view_draw, view_on)
+    let .Some(flipped) = app.net.find_arc(a) else { assert false; return }
+    assert flipped.from == t && flipped.to == p
 }

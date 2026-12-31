@@ -23,6 +23,8 @@ const WAYPOINT_CHARGE: f32 = 0.2
 const WAYPOINT_STEP: f32 = 0.25
 const WAYPOINT_MAX_STEP: f32 = 10.0
 const WAYPOINT_ITERATIONS: u64 = 120u64
+/// Iterations advanced per animation tick while Auto layout is playing.
+pub const PLAY_STEP: u64 = 6u64
 
 @derive(Copy)
 priv struct Spring {
@@ -36,6 +38,33 @@ priv struct WpSlot {
     arc: bloodnet.model.NodeId
     index: u64
     body: u64
+}
+
+/// Incremental force-directed solver. `step` advances a bounded number of iterations so the
+/// editor can animate the layout over several frames; `auto_layout_subset` drives the same
+/// solver to completion for one-shot layout.
+pub struct Solver {
+    priv whole: bool
+    priv selected: Vec<bloodnet.model.NodeId>
+    priv node_ids: Vec<bloodnet.model.NodeId>
+    priv orig_x: Vec<f32>
+    priv orig_y: Vec<f32>
+    priv xs: Vec<f32>
+    priv ys: Vec<f32>
+    priv radii: Vec<f32>
+    priv springs: Vec<Spring>
+    priv node_done: u64 = 0u64
+    priv node_goal: u64 = 0u64
+    priv collide_done: u64 = 0u64
+    priv collide_goal: u64 = 0u64
+    priv wp_ready: bool = false
+    priv wx: Vec<f32> = []
+    priv wy: Vec<f32> = []
+    priv charge: Vec<f32> = []
+    priv slots: Vec<WpSlot> = []
+    priv w_springs: Vec<Spring> = []
+    priv wp_done: u64 = 0u64
+    priv wp_goal: u64 = 0u64
 }
 
 priv fn node_index(ids: Vec<bloodnet.model.NodeId>, id: bloodnet.model.NodeId) -> Option<u64> {
@@ -56,16 +85,7 @@ priv fn node_radius(half_w: f32, half_h: f32) -> f32 {
     std.f32.sqrt(half_w * half_w + half_h * half_h)
 }
 
-/// Runs the automatic layout in place on the net's nodes and existing arc waypoints.
-pub fn Net.auto_layout(mut n: bloodnet.model.Net) {
-    let none: Vec<bloodnet.model.NodeId> = []
-    bloodnet.layout.Net.auto_layout_subset(mut n, none)
-}
-
-/// Runs the automatic layout on the selected nodes and selected arcs' waypoints only.
-/// Unselected elements stay fixed, though they still participate in the force field.
-/// An empty selection lays out the whole net.
-pub fn Net.auto_layout_subset(mut n: bloodnet.model.Net, selected: Vec<bloodnet.model.NodeId>) {
+pub fn Solver.new(n: bloodnet.model.Net, selected: Vec<bloodnet.model.NodeId>) -> Solver {
     let whole = selected.is_empty()
     let node_ids: Vec<bloodnet.model.NodeId> = []
     let orig_x: Vec<f32> = []
@@ -90,7 +110,6 @@ pub fn Net.auto_layout_subset(mut n: bloodnet.model.Net, selected: Vec<bloodnet.
         radii.push(node_radius(t.half_w, t.half_h))
     }
     let node_count = xs.len()
-    if node_count == 0u64 { return }
 
     // Unique undirected node springs; multiple arcs between the same pair do not multiply force.
     let springs: Vec<Spring> = []
@@ -98,127 +117,211 @@ pub fn Net.auto_layout_subset(mut n: bloodnet.model.Net, selected: Vec<bloodnet.
         let .Some(fi) = node_index(node_ids, a.from) else { continue }
         let .Some(ti) = node_index(node_ids, a.to) else { continue }
         let exists = false
-        for s in springs {
+        for i in 0..springs.len() {
+            let s = springs[i]
             if (s.a == fi && s.b == ti) || (s.a == ti && s.b == fi) { exists = true }
         }
         if !exists { springs.push(Spring { a: fi, b: ti, rest: IDEAL_LENGTH + radii[fi] + radii[ti] }) }
     }
 
-    if node_count > 1u64 {
-        for _ in 0..ITERATIONS {
-            let cx: f32 = 0.0
-            let cy: f32 = 0.0
-            for i in 0..node_count {
-                cx += xs[i]
-                cy += ys[i]
-            }
-            cx /= node_count.to_f32()
-            cy /= node_count.to_f32()
-            let fx: Vec<f32> = []
-            let fy: Vec<f32> = []
-            for _ in 0..node_count {
-                fx.push(0.0)
-                fy.push(0.0)
-            }
-            for i in 0..node_count {
-                for j in i + 1u64..node_count {
-                    let dx = xs[j] - xs[i]
-                    let dy = ys[j] - ys[i]
-                    let d = std.f32.sqrt(dx * dx + dy * dy)
-                    let angle = (i.to_f32() + 1.0) * 2.4 + (j.to_f32() + 1.0) * 1.7
-                    let ux = if d > 0.001 { dx / d } else { std.f32.cos(angle) }
-                    let uy = if d > 0.001 { dy / d } else { std.f32.sin(angle) }
-                    let surface = std.num.max<f32>(d - radii[i] - radii[j], 1.0)
-                    let rep = REPULSION / (surface * surface)
-                    fx[i] -= ux * rep
-                    fy[i] -= uy * rep
-                    fx[j] += ux * rep
-                    fy[j] += uy * rep
-                }
-            }
-            for s in springs {
-                let dx = xs[s.b] - xs[s.a]
-                let dy = ys[s.b] - ys[s.a]
-                let d = std.f32.sqrt(dx * dx + dy * dy)
-                let ux = if d > 0.001 { dx / d } else { 1.0 }
-                let uy = if d > 0.001 { dy / d } else { 0.0 }
-                let force = d - s.rest
-                fx[s.a] += ux * force
-                fy[s.a] += uy * force
-                fx[s.b] -= ux * force
-                fy[s.b] -= uy * force
-            }
-            for i in 0..node_count {
-                if !whole && !selected.contains(node_ids[i]) { continue }
-                fx[i] += (cx - xs[i]) * GRAVITY
-                fy[i] += (cy - ys[i]) * GRAVITY
-                let dx = fx[i] * STEP
-                let dy = fy[i] * STEP
-                let len = std.f32.sqrt(dx * dx + dy * dy)
-                let scale = if len > MAX_STEP { MAX_STEP / len } else { 1.0 }
-                xs[i] += dx * scale
-                ys[i] += dy * scale
+    let node_goal = if node_count > 1u64 { ITERATIONS } else { 0u64 }
+    let collide_goal = if node_count > 1u64 { COLLISION_ITERATIONS } else { 0u64 }
+    Solver {
+        whole
+        selected: selected.clone()
+        node_ids
+        orig_x
+        orig_y
+        xs
+        ys
+        radii
+        springs
+        node_goal
+        collide_goal
+    }
+}
+
+/// True when the solver laid out the whole net rather than a selected subset.
+pub fn Solver.whole(s: Solver) -> bool {
+    s.whole
+}
+
+/// True when `selected` names the same movable set the solver was created for.
+pub fn Solver.matches_selection(s: Solver, selected: Vec<bloodnet.model.NodeId>) -> bool {
+    if s.whole { return selected.is_empty() }
+    if selected.len() != s.selected.len() { return false }
+    for id in selected {
+        if !s.selected.contains(id) { return false }
+    }
+    true
+}
+
+/// True when all node, collision and waypoint iterations are exhausted.
+pub fn Solver.done(s: Solver) -> bool {
+    if s.node_ids.len() == 0u64 { return true }
+    if s.node_done < s.node_goal { return false }
+    if s.collide_done < s.collide_goal { return false }
+    if !s.wp_ready { return false }
+    s.wp_done >= s.wp_goal
+}
+
+/// Advances at most `budget` iterations and writes the current positions into `n`.
+pub fn Solver.step(mut s: Solver, mut n: bloodnet.model.Net, budget: u64) {
+    if s.node_ids.len() == 0u64 { return }
+    let left = budget
+    let moved_nodes = false
+    while left > 0u64 && s.node_done < s.node_goal {
+        step_force(mut s)
+        s.node_done += 1u64
+        left -= 1u64
+        moved_nodes = true
+    }
+    while left > 0u64 && s.collide_done < s.collide_goal {
+        step_collide(mut s)
+        s.collide_done += 1u64
+        left -= 1u64
+        moved_nodes = true
+    }
+    if moved_nodes { apply_nodes(s, mut n) }
+    if s.node_done >= s.node_goal && s.collide_done >= s.collide_goal && !s.wp_ready {
+        init_waypoints(mut s, n)
+        s.wp_ready = true
+    }
+    if s.wp_ready {
+        while left > 0u64 && s.wp_done < s.wp_goal {
+            step_waypoints(mut s)
+            s.wp_done += 1u64
+            left -= 1u64
+        }
+        apply_waypoints(s, mut n)
+    }
+}
+
+priv fn step_force(mut s: Solver) {
+    let node_count = s.xs.len()
+    let cx: f32 = 0.0
+    let cy: f32 = 0.0
+    for i in 0..node_count {
+        cx += s.xs[i]
+        cy += s.ys[i]
+    }
+    cx /= node_count.to_f32()
+    cy /= node_count.to_f32()
+    let fx: Vec<f32> = []
+    let fy: Vec<f32> = []
+    for _ in 0..node_count {
+        fx.push(0.0)
+        fy.push(0.0)
+    }
+    for i in 0..node_count {
+        for j in i + 1u64..node_count {
+            let dx = s.xs[j] - s.xs[i]
+            let dy = s.ys[j] - s.ys[i]
+            let d = std.f32.sqrt(dx * dx + dy * dy)
+            let angle = (i.to_f32() + 1.0) * 2.4 + (j.to_f32() + 1.0) * 1.7
+            let ux = if d > 0.001 { dx / d } else { std.f32.cos(angle) }
+            let uy = if d > 0.001 { dy / d } else { std.f32.sin(angle) }
+            let surface = std.num.max<f32>(d - s.radii[i] - s.radii[j], 1.0)
+            let rep = REPULSION / (surface * surface)
+            fx[i] -= ux * rep
+            fy[i] -= uy * rep
+            fx[j] += ux * rep
+            fy[j] += uy * rep
+        }
+    }
+    for k in 0..s.springs.len() {
+        let a = s.springs[k].a
+        let b = s.springs[k].b
+        let rest = s.springs[k].rest
+        let dx = s.xs[b] - s.xs[a]
+        let dy = s.ys[b] - s.ys[a]
+        let d = std.f32.sqrt(dx * dx + dy * dy)
+        let ux = if d > 0.001 { dx / d } else { 1.0 }
+        let uy = if d > 0.001 { dy / d } else { 0.0 }
+        let force = d - rest
+        fx[a] += ux * force
+        fy[a] += uy * force
+        fx[b] -= ux * force
+        fy[b] -= uy * force
+    }
+    for i in 0..node_count {
+        if !s.whole && !s.selected.contains(s.node_ids[i]) { continue }
+        fx[i] += (cx - s.xs[i]) * GRAVITY
+        fy[i] += (cy - s.ys[i]) * GRAVITY
+        let dx = fx[i] * STEP
+        let dy = fy[i] * STEP
+        let len = std.f32.sqrt(dx * dx + dy * dy)
+        let scale = if len > MAX_STEP { MAX_STEP / len } else { 1.0 }
+        s.xs[i] += dx * scale
+        s.ys[i] += dy * scale
+    }
+}
+
+priv fn step_collide(mut s: Solver) {
+    let node_count = s.xs.len()
+    for i in 0..node_count {
+        for j in i + 1u64..node_count {
+            let dx = s.xs[j] - s.xs[i]
+            let dy = s.ys[j] - s.ys[i]
+            let d = std.f32.sqrt(dx * dx + dy * dy)
+            let min_d = s.radii[i] + s.radii[j] + NODE_GAP
+            if d >= min_d { continue }
+            let angle = (i.to_f32() + 1.0) * 2.4 + (j.to_f32() + 1.0) * 1.7
+            let ux = if d > 0.001 { dx / d } else { std.f32.cos(angle) }
+            let uy = if d > 0.001 { dy / d } else { std.f32.sin(angle) }
+            let overlap = min_d - d
+            let move_i = s.whole || s.selected.contains(s.node_ids[i])
+            let move_j = s.whole || s.selected.contains(s.node_ids[j])
+            if move_i && move_j {
+                s.xs[i] -= ux * overlap * 0.5
+                s.ys[i] -= uy * overlap * 0.5
+                s.xs[j] += ux * overlap * 0.5
+                s.ys[j] += uy * overlap * 0.5
+            } else if move_i {
+                s.xs[i] -= ux * overlap
+                s.ys[i] -= uy * overlap
+            } else if move_j {
+                s.xs[j] += ux * overlap
+                s.ys[j] += uy * overlap
             }
         }
     }
+}
 
-    // Resolve any remaining bounding-circle overlaps deterministically, moving selected
-    // nodes out of fixed nodes and splitting overlaps evenly between movable pairs.
-    for _ in 0..COLLISION_ITERATIONS {
-        for i in 0..node_count {
-            for j in i + 1u64..node_count {
-                let dx = xs[j] - xs[i]
-                let dy = ys[j] - ys[i]
-                let d = std.f32.sqrt(dx * dx + dy * dy)
-                let min_d = radii[i] + radii[j] + NODE_GAP
-                if d >= min_d { continue }
-                let angle = (i.to_f32() + 1.0) * 2.4 + (j.to_f32() + 1.0) * 1.7
-                let ux = if d > 0.001 { dx / d } else { std.f32.cos(angle) }
-                let uy = if d > 0.001 { dy / d } else { std.f32.sin(angle) }
-                let overlap = min_d - d
-                let move_i = whole || selected.contains(node_ids[i])
-                let move_j = whole || selected.contains(node_ids[j])
-                if move_i && move_j {
-                    xs[i] -= ux * overlap * 0.5
-                    ys[i] -= uy * overlap * 0.5
-                    xs[j] += ux * overlap * 0.5
-                    ys[j] += uy * overlap * 0.5
-                } else if move_i {
-                    xs[i] -= ux * overlap
-                    ys[i] -= uy * overlap
-                } else if move_j {
-                    xs[j] += ux * overlap
-                    ys[j] += uy * overlap
-                }
-            }
-        }
+priv fn apply_nodes(s: Solver, mut n: bloodnet.model.Net) {
+    for i in 0..s.node_ids.len() {
+        if !s.whole && !s.selected.contains(s.node_ids[i]) { continue }
+        n.move_node(s.node_ids[i], bloodnet.model.Vec2.new(s.xs[i], s.ys[i]))
     }
+}
 
-    // Waypoint pass: bodies 0..node_count are fixed node anchors, the rest are waypoints
-    // transformed with the similarity mapping of their edge endpoints.
+/// Initialises waypoint bodies by mapping existing waypoints through the similarity of their
+/// edge endpoints' old and new positions, then builds the waypoint spring chain.
+priv fn init_waypoints(mut s: Solver, n: bloodnet.model.Net) {
+    let node_count = s.node_ids.len()
     let wx: Vec<f32> = []
     let wy: Vec<f32> = []
     let charge: Vec<f32> = []
     for i in 0..node_count {
-        wx.push(xs[i])
-        wy.push(ys[i])
+        wx.push(s.xs[i])
+        wy.push(s.ys[i])
         charge.push(1.0)
     }
     let slots: Vec<WpSlot> = []
     let w_springs: Vec<Spring> = []
     for a in n.arcs {
         if a.waypoints.is_empty() { continue }
-        if !whole && !selected.contains(a.id) { continue }
-        let .Some(fi) = node_index(node_ids, a.from) else { continue }
-        let .Some(ti) = node_index(node_ids, a.to) else { continue }
-        let f0x = orig_x[fi]
-        let f0y = orig_y[fi]
-        let t0x = orig_x[ti]
-        let t0y = orig_y[ti]
-        let f1x = xs[fi]
-        let f1y = ys[fi]
-        let t1x = xs[ti]
-        let t1y = ys[ti]
+        if !s.whole && !s.selected.contains(a.id) { continue }
+        let .Some(fi) = node_index(s.node_ids, a.from) else { continue }
+        let .Some(ti) = node_index(s.node_ids, a.to) else { continue }
+        let f0x = s.orig_x[fi]
+        let f0y = s.orig_y[fi]
+        let t0x = s.orig_x[ti]
+        let t0y = s.orig_y[ti]
+        let f1x = s.xs[fi]
+        let f1y = s.ys[fi]
+        let t1x = s.xs[ti]
+        let t1y = s.ys[ti]
         let odx = t0x - f0x
         let ody = t0y - f0y
         let old_len2 = odx * odx + ody * ody
@@ -251,61 +354,85 @@ pub fn Net.auto_layout_subset(mut n: bloodnet.model.Net, selected: Vec<bloodnet.
         let rest = std.num.max<f32>(dist(wx[prev], wy[prev], wx[ti], wy[ti]), 1.0)
         w_springs.push(Spring { a: prev, b: ti, rest })
     }
+    s.wx = wx
+    s.wy = wy
+    s.charge = charge
+    s.slots = slots
+    s.w_springs = w_springs
+    s.wp_goal = if s.slots.len() > 0u64 { WAYPOINT_ITERATIONS } else { 0u64 }
+}
 
-    let total = wx.len()
-    if slots.len() > 0u64 {
-        for _ in 0..WAYPOINT_ITERATIONS {
-            let fx: Vec<f32> = []
-            let fy: Vec<f32> = []
-            for _ in 0..total {
-                fx.push(0.0)
-                fy.push(0.0)
-            }
-            for i in 0..total {
-                for j in i + 1u64..total {
-                    if i < node_count && j < node_count { continue }
-                    let dx = wx[j] - wx[i]
-                    let dy = wy[j] - wy[i]
-                    let d = std.f32.sqrt(dx * dx + dy * dy)
-                    let angle = (i.to_f32() + 1.0) * 2.4 + (j.to_f32() + 1.0) * 1.7
-                    let ux = if d > 0.001 { dx / d } else { std.f32.cos(angle) }
-                    let uy = if d > 0.001 { dy / d } else { std.f32.sin(angle) }
-                    let safe = std.num.max<f32>(d, 1.0)
-                    let rep = REPULSION * charge[i] * charge[j] / (safe * safe)
-                    fx[i] -= ux * rep
-                    fy[i] -= uy * rep
-                    fx[j] += ux * rep
-                    fy[j] += uy * rep
-                }
-            }
-            for s in w_springs {
-                let dx = wx[s.b] - wx[s.a]
-                let dy = wy[s.b] - wy[s.a]
-                let d = std.f32.sqrt(dx * dx + dy * dy)
-                let ux = if d > 0.001 { dx / d } else { 1.0 }
-                let uy = if d > 0.001 { dy / d } else { 0.0 }
-                let force = d - s.rest
-                fx[s.a] += ux * force
-                fy[s.a] += uy * force
-                fx[s.b] -= ux * force
-                fy[s.b] -= uy * force
-            }
-            for i in node_count..total {
-                let dx = fx[i] * WAYPOINT_STEP
-                let dy = fy[i] * WAYPOINT_STEP
-                let len = std.f32.sqrt(dx * dx + dy * dy)
-                let scale = if len > WAYPOINT_MAX_STEP { WAYPOINT_MAX_STEP / len } else { 1.0 }
-                wx[i] += dx * scale
-                wy[i] += dy * scale
-            }
+priv fn step_waypoints(mut s: Solver) {
+    let total = s.wx.len()
+    let node_count = s.node_ids.len()
+    let fx: Vec<f32> = []
+    let fy: Vec<f32> = []
+    for _ in 0..total {
+        fx.push(0.0)
+        fy.push(0.0)
+    }
+    for i in 0..total {
+        for j in i + 1u64..total {
+            if i < node_count && j < node_count { continue }
+            let dx = s.wx[j] - s.wx[i]
+            let dy = s.wy[j] - s.wy[i]
+            let d = std.f32.sqrt(dx * dx + dy * dy)
+            let angle = (i.to_f32() + 1.0) * 2.4 + (j.to_f32() + 1.0) * 1.7
+            let ux = if d > 0.001 { dx / d } else { std.f32.cos(angle) }
+            let uy = if d > 0.001 { dy / d } else { std.f32.sin(angle) }
+            let safe = std.num.max<f32>(d, 1.0)
+            let rep = REPULSION * s.charge[i] * s.charge[j] / (safe * safe)
+            fx[i] -= ux * rep
+            fy[i] -= uy * rep
+            fx[j] += ux * rep
+            fy[j] += uy * rep
         }
     }
-
-    for i in 0..node_count {
-        if !whole && !selected.contains(node_ids[i]) { continue }
-        n.move_node(node_ids[i], bloodnet.model.Vec2.new(xs[i], ys[i]))
+    for k in 0..s.w_springs.len() {
+        let a = s.w_springs[k].a
+        let b = s.w_springs[k].b
+        let rest = s.w_springs[k].rest
+        let dx = s.wx[b] - s.wx[a]
+        let dy = s.wy[b] - s.wy[a]
+        let d = std.f32.sqrt(dx * dx + dy * dy)
+        let ux = if d > 0.001 { dx / d } else { 1.0 }
+        let uy = if d > 0.001 { dy / d } else { 0.0 }
+        let force = d - rest
+        fx[a] += ux * force
+        fy[a] += uy * force
+        fx[b] -= ux * force
+        fy[b] -= uy * force
     }
-    for slot in slots {
-        let _ = n.set_waypoint(slot.arc, slot.index, bloodnet.model.Vec2.new(wx[slot.body], wy[slot.body]))
+    for i in node_count..total {
+        let dx = fx[i] * WAYPOINT_STEP
+        let dy = fy[i] * WAYPOINT_STEP
+        let len = std.f32.sqrt(dx * dx + dy * dy)
+        let scale = if len > WAYPOINT_MAX_STEP { WAYPOINT_MAX_STEP / len } else { 1.0 }
+        s.wx[i] += dx * scale
+        s.wy[i] += dy * scale
+    }
+}
+
+priv fn apply_waypoints(s: Solver, mut n: bloodnet.model.Net) {
+    for i in 0..s.slots.len() {
+        let slot = s.slots[i]
+        let _ = n.set_waypoint(slot.arc, slot.index, bloodnet.model.Vec2.new(s.wx[slot.body], s.wy[slot.body]))
+    }
+}
+
+/// Runs the automatic layout in place on the net's nodes and existing arc waypoints.
+pub fn Net.auto_layout(mut n: bloodnet.model.Net) {
+    let none: Vec<bloodnet.model.NodeId> = []
+    bloodnet.layout.Net.auto_layout_subset(mut n, none)
+}
+
+/// Runs the automatic layout on the selected nodes and selected arcs' waypoints only.
+/// Unselected elements stay fixed, though they still participate in the force field.
+/// An empty selection lays out the whole net.
+pub fn Net.auto_layout_subset(mut n: bloodnet.model.Net, selected: Vec<bloodnet.model.NodeId>) {
+    let solver = Solver.new(n, selected)
+    let budget = ITERATIONS + COLLISION_ITERATIONS + WAYPOINT_ITERATIONS
+    while !Solver.done(solver) {
+        Solver.step(mut solver, mut n, budget)
     }
 }

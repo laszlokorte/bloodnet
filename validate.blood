@@ -66,6 +66,35 @@ fn label_warning_text(text: str) -> str {
     bloodnet.syntax.label_error(text)
 }
 
+priv fn is_blank(text: str) -> bool {
+    text.trim().len() == 0u64
+}
+
+priv fn push_duplicate_label_warnings(mut out: Vec<Warning>, n: bloodnet.model.Net) {
+    let ids: Vec<bloodnet.model.NodeId> = []
+    let labels: Vec<str> = []
+    for p in n.places {
+        ids.push(p.id)
+        labels.push(p.label.clone())
+    }
+    for t in n.transitions {
+        ids.push(t.id)
+        labels.push(t.label.clone())
+    }
+    for i in 0..ids.len() {
+        let label = labels[i]
+        if label.len() == 0u64 { continue }
+        let count = 0u64
+        for j in 0..labels.len() {
+            if labels[j] == label { count += 1u64 }
+        }
+        if count > 1u64 {
+            let msg = "Label '${label}' is not unique; each node must have a distinct label."
+            push_warning(mut out, ids[i], .Label, msg)
+        }
+    }
+}
+
 /// Tips ordered as (place end, transition end), or `.None` for a non-bipartite arc.
 priv fn arc_tips(
     n: bloodnet.model.Net,
@@ -106,6 +135,7 @@ priv fn check_pattern_inscriptions(
     require_list: bool,
 ) {
     for i in 0..a.inscriptions.len() {
+        if is_blank(a.inscriptions[i].text) { continue }
         let info = bloodnet.syntax.check_pattern(a.inscriptions[i].text)
         if !info.ok {
             push_warning(mut out, a.id, .Inscription { index: i }, info.message)
@@ -122,6 +152,7 @@ priv fn check_expression_inscriptions(
     require_list: bool,
 ) {
     for i in 0..a.inscriptions.len() {
+        if is_blank(a.inscriptions[i].text) { continue }
         let info = bloodnet.syntax.check_expression(a.inscriptions[i].text)
         if !info.ok {
             push_warning(mut out, a.id, .Inscription { index: i }, info.message)
@@ -143,6 +174,7 @@ pub fn warnings(n: bloodnet.model.Net) -> Vec<Warning> {
         }
         for i in 0..p.inscriptions.len() {
             let text = p.inscriptions[i].text
+            if is_blank(text) { continue }
             let info = bloodnet.syntax.check_expression(text)
             if !info.ok {
                 push_warning(mut out, p.id, .Inscription { index: i }, info.message)
@@ -164,12 +196,15 @@ pub fn warnings(n: bloodnet.model.Net) -> Vec<Warning> {
             push_warning(mut out, t.id, .Label, label_err)
         }
         for i in 0..t.inscriptions.len() {
+            if is_blank(t.inscriptions[i].text) { continue }
             let info = bloodnet.syntax.check_transition(t.inscriptions[i].text)
             if !info.ok {
                 push_warning(mut out, t.id, .Inscription { index: i }, info.message)
             }
         }
     }
+
+    push_duplicate_label_warnings(mut out, n)
 
     for a in n.arcs {
         let .Some(role) = arc_role_of(n, a) else { continue }

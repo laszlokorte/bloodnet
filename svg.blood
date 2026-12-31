@@ -96,7 +96,7 @@ fn push_label(
     mut out: str,
 ) {
     if text.len() == 0u64 { return }
-    let .Some((lx, ly)) = bloodnet.view.label_screen(n, bloodnet.model.Transform.identity(), id) else { return }
+    let .Some((lx, ly)) = bloodnet.view.label_screen(n, bloodnet.model.Transform.identity(), id, true) else { return }
     let hex = element_hex(color, bloodnet.theme.ink_body_hex())
     out.push("<text x=\"${num(lx)}\" y=\"${num(ly + 11.0)}\" text-anchor=\"middle\" fill=\"${hex}\" font-size=\"14\" font-weight=\"700\">")
     out.push(esc(text))
@@ -111,7 +111,7 @@ fn push_inscription(
     mut out: str,
 ) {
     if ins.text.len() == 0u64 { return }
-    let .Some(pos) = bloodnet.view.inscription_world(n, owner, ins) else { return }
+    let .Some(pos) = bloodnet.view.inscription_world_styled(n, owner, ins, true) else { return }
     let size = std.num.max<f32>(ins.font_size, 1.0)
     let hex = inscription_hex(ins, element_color)
     out.push("<text x=\"${num(pos.x)}\" y=\"${num(pos.y + size * 0.26)}\" fill=\"${hex}\" font-size=\"${num(size)}\"")
@@ -165,13 +165,13 @@ pub fn render(n: bloodnet.model.Net) -> str {
     for p in n.places {
         bounds.add_rect(p.pos.x - p.half_w - p.stroke_w, p.pos.y - p.half_h - p.stroke_w, p.pos.x + p.half_w + p.stroke_w, p.pos.y + p.half_h + p.stroke_w)
         if p.label.len() > 0u64 {
-            if bloodnet.view.label_screen(n, identity, p.id) is .Some((lx, ly)) {
+            if bloodnet.view.label_screen(n, identity, p.id, true) is .Some((lx, ly)) {
                 let hw = bloodnet.view.canvas_text_width(p.label) * 0.5 + 4.0
                 bounds.add_rect(lx - hw, ly, lx + hw, ly + 22.0)
             }
         }
         for ins in p.inscriptions {
-            if bloodnet.view.inscription_world(n, p.id, ins) is .Some(pos) {
+            if bloodnet.view.inscription_world_styled(n, p.id, ins, true) is .Some(pos) {
                 let tw = bloodnet.view.inscription_text_width(ins, true) + 4.0
                 let hh = std.num.max<f32>(10.0, ins.font_size * 0.8)
                 bounds.add_rect(pos.x - 4.0, pos.y - hh, pos.x + tw, pos.y + hh)
@@ -181,13 +181,13 @@ pub fn render(n: bloodnet.model.Net) -> str {
     for t in n.transitions {
         bounds.add_rect(t.pos.x - t.half_w - t.stroke_w, t.pos.y - t.half_h - t.stroke_w, t.pos.x + t.half_w + t.stroke_w, t.pos.y + t.half_h + t.stroke_w)
         if t.label.len() > 0u64 {
-            if bloodnet.view.label_screen(n, identity, t.id) is .Some((lx, ly)) {
+            if bloodnet.view.label_screen(n, identity, t.id, true) is .Some((lx, ly)) {
                 let hw = bloodnet.view.canvas_text_width(t.label) * 0.5 + 4.0
                 bounds.add_rect(lx - hw, ly, lx + hw, ly + 22.0)
             }
         }
         for ins in t.inscriptions {
-            if bloodnet.view.inscription_world(n, t.id, ins) is .Some(pos) {
+            if bloodnet.view.inscription_world_styled(n, t.id, ins, true) is .Some(pos) {
                 let tw = bloodnet.view.inscription_text_width(ins, true) + 4.0
                 let hh = std.num.max<f32>(10.0, ins.font_size * 0.8)
                 bounds.add_rect(pos.x - 4.0, pos.y - hh, pos.x + tw, pos.y + hh)
@@ -202,7 +202,7 @@ pub fn render(n: bloodnet.model.Net) -> str {
             }
         }
         for ins in a.inscriptions {
-            if bloodnet.view.inscription_world(n, a.id, ins) is .Some(pos) {
+            if bloodnet.view.inscription_world_styled(n, a.id, ins, true) is .Some(pos) {
                 let tw = bloodnet.view.inscription_text_width(ins, true) + 4.0
                 let hh = std.num.max<f32>(10.0, ins.font_size * 0.8)
                 bounds.add_rect(pos.x - 4.0, pos.y - hh, pos.x + tw, pos.y + hh)

@@ -98,7 +98,7 @@ pub fn draw(s: bloodnet.app.State, mut v: ui.View<bloodnet.app.Msg>) {
                 })
                 v.canvas("overlay", ui.Size { w: cw, h: ch }, |mut c, _| {
                     bloodnet.draw.paint_overlay_above(s, view_cam, mut c)
-                    bloodnet.draw.paint_warnings(s.net, view_cam, warnings, bloodnet.draw.WarningPaint { styled: s.show_styles, show_labels: s.show_labels, show_inscriptions: s.show_inscriptions }, mut c)
+                    bloodnet.draw.paint_warnings(s.net, view_cam, warnings, bloodnet.draw.WarningPaint { styled: s.show_styles, show_labels: s.show_labels, show_inscriptions: s.show_inscriptions, show_warnings: s.show_warnings }, mut c)
                 })
                 // Labels at each node anchor, offset by screen position via stack padding.
                 v.stack("labels", ui.Box { w: .Fill, h: .Fill }) { mut v =>
@@ -113,7 +113,7 @@ pub fn draw(s: bloodnet.app.State, mut v: ui.View<bloodnet.app.Msg>) {
                             if s.label_editing && s.edit_inscription.is_none() && s.label_for == .Some(p.id) {
                                 bloodnet.canvas_label_editor_sized(s.net, view_cam, cw, ch, p.id, s.label_field, s.show_styles, label_font_size, mut v)
                             } else {
-                                bloodnet.canvas_label_sized(s.net, view_cam, cw, ch, p.id, p.label, text_style, label_font_size, mut v)
+                                bloodnet.canvas_label_sized(s.net, view_cam, cw, ch, p.id, p.label, s.show_styles, text_style, label_font_size, mut v)
                             }
                         }
                         if s.show_inscriptions {
@@ -137,7 +137,7 @@ pub fn draw(s: bloodnet.app.State, mut v: ui.View<bloodnet.app.Msg>) {
                             if s.label_editing && s.edit_inscription.is_none() && s.label_for == .Some(t.id) {
                                 bloodnet.canvas_label_editor_sized(s.net, view_cam, cw, ch, t.id, s.label_field, s.show_styles, label_font_size, mut v)
                             } else {
-                                bloodnet.canvas_label_sized(s.net, view_cam, cw, ch, t.id, t.label, text_style, label_font_size, mut v)
+                                bloodnet.canvas_label_sized(s.net, view_cam, cw, ch, t.id, t.label, s.show_styles, text_style, label_font_size, mut v)
                             }
                         }
                         if s.show_inscriptions {
@@ -202,6 +202,146 @@ pub fn draw(s: bloodnet.app.State, mut v: ui.View<bloodnet.app.Msg>) {
         let zoom_top = std.num.max<f32>(h - zoom_bottom - 50.0, 0.0)
         v.col("zoom_slot", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: margin, top: zoom_top } }) { mut v =>
             bloodnet.zoom_panel(view_cam.zoom, cw, ch, mut v)
+        }
+        draw_inscription_picker(s, cw, ch, mut v)
+    }
+}
+
+/// Compact select trigger used for inscription font size and color. Its menu is rendered
+/// separately at the root overlay from the trigger's viewport rect so it never shifts or gets
+/// clipped by the scrollable sidebar.
+priv fn inscription_select(
+    mut v: ui.View<bloodnet.app.Msg>,
+    key: str,
+    placeholder: str,
+    options: [str],
+    selected: Option<u64>,
+    open: bool,
+    picker: bloodnet.app.InscriptionPickerRef,
+) {
+    let trigger_bg = bloodnet.theme.surface2()
+    let border = bloodnet.theme.rule()
+    let quiet = bloodnet.theme.ink2()
+    let ink = bloodnet.theme.ink()
+    v.col(key, ui.Box { h: .Fixed { pt: 34.0 } }) { mut v =>
+        v.stack("trigger", ui.Box { h: .Fixed { pt: 34.0 } }) { mut v =>
+            let action_id = v.scope_id().child("action")
+            let has_sel = selected is .Some(ix) && ix < options.len()
+            let fg = if has_sel { ink } else { quiet }
+            let action_st = v.style(ui.Style {
+                pad: ui.Insets { left: 10.0, top: 8.0, right: 28.0, bottom: 8.0 }
+                radius: 6.0
+                border_w: 1.0
+                bg: .Some(trigger_bg)
+                hover_bg: .Some(bloodnet.theme.rule_strong())
+                pressed_bg: .Some(bloodnet.theme.red())
+                border: .Some(border)
+                hover_border: .Some(bloodnet.theme.rule_strong())
+                pressed_border: .Some(bloodnet.theme.red())
+                color: .Some(fg)
+                font: bloodnet.theme.font_body(14.0)
+                focus_for: action_id
+            })
+            if selected is .Some(ix) && ix < options.len() {
+                v.button_box("action", options[ix], .Fill, .Fill, action_st, bloodnet.app.Msg.ToggleInscriptionPicker { picker, anchor: ui.Rect.zero() })
+            } else {
+                v.button_box("action", placeholder, .Fill, .Fill, action_st, bloodnet.app.Msg.ToggleInscriptionPicker { picker, anchor: ui.Rect.zero() })
+            }
+            v.on_input(|move ev: ui.InputEvent| -> ui.Reply<bloodnet.app.Msg> {
+                match ev.kind {
+                    ui.InputKind.Down { button, .. } => {
+                        if button == ui.Button.Left {
+                            ui.Reply.Send(bloodnet.app.Msg.ToggleInscriptionPicker { picker, anchor: ev.rect })
+                        } else { ui.Reply.Pass }
+                    }
+                    ui.InputKind.Key { key: pressed, .. } => {
+                        if pressed == ui.KeyIn.Enter || pressed == ui.KeyIn.Space {
+                            ui.Reply.Send(bloodnet.app.Msg.ToggleInscriptionPicker { picker, anchor: ev.rect })
+                        } else { ui.Reply.Pass }
+                    }
+                    _ => ui.Reply.Pass,
+                }
+            })
+            v.describe(if open && options.len() > 0u64 { ui.EXPANDED } else { 0u8 }, "")
+            let ornament_st = v.style(ui.Style {
+                pad: ui.Insets { left: 0.0, top: 0.0, right: 8.0, bottom: 0.0 }
+            })
+            v.row("ornament", ui.Box { h: .Fill, align: .Center, style: ornament_st }) { mut v =>
+                v.decorative()
+                v.spacer("lead", .Fill, .Fill)
+                v.system_symbol(
+                    "chev",
+                    if open && options.len() > 0u64 { "chevron.up" } else { "chevron.down" },
+                    14.0,
+                    11.0,
+                    1u8,
+                    .Color { color: quiet },
+                )
+            }
+        }
+    }
+}
+
+priv fn draw_inscription_picker(s: bloodnet.app.State, vp_w: f32, vp_h: f32, mut v: ui.View<bloodnet.app.Msg>) {
+    let .Some(picker) = s.open_inscription_picker else { return }
+    if !s.show_styles { return }
+    let .Some(ins) = s.net.inscription_at(picker.owner, picker.index) else { return }
+    let anchor = if s.inscription_picker_anchor.w > 0.0 && s.inscription_picker_anchor.h > 0.0 {
+        s.inscription_picker_anchor
+    } else {
+        ui.Rect.new(std.num.max<f32>(vp_w - bloodnet.app.INSPECTOR_W - 8.0, 8.0), 120.0, 92.0, 34.0)
+    }
+    let target = bloodnet.app.InscriptionRef { owner: picker.owner, index: picker.index }
+    let backdrop_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+    let layer_st = v.style(ui.Style { overlay: true })
+    v.stack("inscription_picker_layer", ui.Box { w: .Fill, h: .Fill, style: layer_st }) { mut v =>
+        v.key(ui.KeyIn.Escape, ui.Mods {}, bloodnet.app.Msg.CloseInscriptionPicker)
+        v.rect("backdrop", ui.Box { w: .Fill, h: .Fill, style: backdrop_st })
+        v.on_click(bloodnet.app.Msg.CloseInscriptionPicker)
+        v.decorative()
+        match picker.kind {
+            .FontSize => {
+                let ix = bloodnet.model.inscription_font_size_index(ins.font_size)
+                picker_menu_at(anchor, INSCRIPTION_SIZE_LABELS, ix, target, true, vp_w, vp_h, mut v)
+            }
+            .Color => {
+                let ix: Option<u64> = if ins.color == bloodnet.model.INSCRIPTION_COLOR_INHERIT {
+                    .Some(0u64)
+                } else if ins.color < bloodnet.theme.COLOR_COUNT {
+                    .Some(ins.color.to_u64() + 1u64)
+                } else {
+                    .Some(0u64)
+                }
+                picker_menu_at(anchor, INSCRIPTION_COLOR_LABELS, ix, target, false, vp_w, vp_h, mut v)
+            }
+        }
+    }
+}
+
+priv fn picker_menu_at(
+    anchor: ui.Rect,
+    labels: [str],
+    selected: Option<u64>,
+    target: bloodnet.app.InscriptionRef,
+    is_size: bool,
+    vp_w: f32,
+    vp_h: f32,
+    mut v: ui.View<bloodnet.app.Msg>,
+) {
+    let margin: f32 = 8.0
+    let menu_w = std.num.max<f32>(anchor.w, 126.0)
+    let menu_h = 6.0 + 30.0 * labels.len().to_f32()
+    let below = anchor.y + anchor.h + 4.0
+    let y = if below + menu_h <= vp_h - margin { below } else { std.num.max<f32>(margin, anchor.y - 4.0 - menu_h) }
+    let max_x = std.num.max<f32>(margin, vp_w - menu_w - margin)
+    let x = std.num.clamp<f32>(anchor.x, margin, max_x)
+    v.col("picker_at", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+        v.col("picker_menu", ui.Box { w: .Fixed { pt: menu_w }, h: .Hug }) { mut v =>
+            ui.kit.menu(mut v, "menu", labels, .Dark, |ix| if is_size {
+                bloodnet.app.Msg.SetInscriptionFontSize { target, size: bloodnet.model.inscription_font_size_option(ix) }
+            } else {
+                bloodnet.app.Msg.SetInscriptionColor { target, color: inscription_color_option(ix) }
+            })
         }
     }
 }
@@ -280,7 +420,7 @@ pub fn canvas_label(
     style: ui.StyleId,
     mut v: ui.View<bloodnet.app.Msg>,
 ) {
-    bloodnet.canvas_label_sized(n, cam, cw, ch, id, text, style, bloodnet.view.label_display_size(true, cam.zoom), mut v)
+    bloodnet.canvas_label_sized(n, cam, cw, ch, id, text, true, style, bloodnet.view.label_display_size(true, cam.zoom), mut v)
 }
 
 /// Places one node's label at the given on-screen font size.
@@ -291,12 +431,13 @@ pub fn canvas_label_sized(
     ch: f32,
     id: bloodnet.model.NodeId,
     text: str,
+    styled: bool,
     style: ui.StyleId,
     font_size: f32,
     mut v: ui.View<bloodnet.app.Msg>,
 ) {
     if text.len() == 0u64 { return }
-    let .Some((x, ly)) = bloodnet.draw.label_screen(n, cam, id) else { return }
+    let .Some((x, ly)) = bloodnet.draw.label_screen(n, cam, id, styled) else { return }
     let lx = x - v.measure_text(text, bloodnet.theme.font_canvas_label(font_size)) * 0.5
     if lx < 0.0 || lx >= cw || ly < 0.0 || ly >= ch { return }
     v.col("lbl${id.raw}", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: lx, top: ly, right: 0.0, bottom: 0.0 } }) { mut v =>
@@ -330,13 +471,13 @@ pub fn canvas_label_editor_sized(
     font_size: f32,
     mut v: ui.View<bloodnet.app.Msg>,
 ) {
-    let .Some((x, ly)) = bloodnet.draw.label_screen(n, cam, id) else { return }
+    let .Some((x, ly)) = bloodnet.draw.label_screen(n, cam, id, styled) else { return }
     let font = bloodnet.theme.font_canvas_label(font_size)
     let text_w = v.measure_text(field.value, font)
     // The field's text starts 4pt inside its box; anchor the box so its text origin aligns
     // with the centered non-editing label's text origin.
     let width = std.num.max<f32>(text_w + 8.0, 24.0)
-    let field_h = std.num.max<f32>(24.0, font_size * 1.7)
+    let field_h = std.num.max<f32>(font_size * 1.7, 1.0)
     let line_h = font_size * (16.0 / 14.0)
     let left = x - text_w * 0.5 - 4.0
     let top = ly - std.num.max<f32>(0.0, (field_h - line_h) * 0.5)
@@ -345,8 +486,8 @@ pub fn canvas_label_editor_sized(
     field_style.font = font
     if styled && n.element_color(id) is .Some(c) && c != 0u8 { field_style.color = .Some(bloodnet.theme.palette_color(c)) }
     v.col("lbl${id.raw}", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }) { mut v =>
-        let spec = ui.FieldSpec { w: .Fixed { pt: width }, h: .Fixed { pt: field_h }, style: v.style(field_style) }
-        v.text_field("editor", "Label", field, spec) { move change => bloodnet.app.Msg.LabelField { change: move change } }
+        let spec = ui.FieldSpec { w: .Fixed { pt: width }, h: .Fixed { pt: field_h }, font: .Some(font), style: v.style(field_style) }
+        v.text_field("editor", "Edit label", field, spec) { move change => bloodnet.app.Msg.LabelField { change: move change } }
         v.on_key(ui.KeyIn.Enter, ui.Mods {}, bloodnet.app.Msg.LabelCommit)
         v.on_key(ui.KeyIn.Escape, ui.Mods {}, bloodnet.app.Msg.LabelCancel)
     }
@@ -446,7 +587,7 @@ pub fn canvas_inscription_editor(
     let width = std.num.max<f32>(text_w + 8.0, 24.0)
     // The field's text starts 4pt inside its box; line it up with the left-aligned text.
     let left = pos.x - 4.0
-    let field_h = std.num.max<f32>(24.0, size * 1.7)
+    let field_h = std.num.max<f32>(size * 1.7, 1.0)
     let line_h = size * (16.0 / 14.0)
     let top = pos.y - size * (8.0 / 14.0) - std.num.max<f32>(0.0, (field_h - line_h) * 0.5)
     if left + width < 0.0 || left > cw || top < -30.0 || top > ch + 30.0 { return }
@@ -458,7 +599,7 @@ pub fn canvas_inscription_editor(
         field_style.color = .Some(bloodnet.theme.palette_color(c))
     }
     v.col("ins${owner.raw}_${index}", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }) { mut v =>
-        let spec = ui.FieldSpec { w: .Fixed { pt: width }, h: .Fixed { pt: field_h }, style: v.style(field_style) }
+        let spec = ui.FieldSpec { w: .Fixed { pt: width }, h: .Fixed { pt: field_h }, font: .Some(font), style: v.style(field_style) }
         v.text_field("editor", "Edit inscription", field, spec) { move change => bloodnet.app.Msg.LabelField { change: move change } }
         v.on_key(ui.KeyIn.Enter, ui.Mods {}, bloodnet.app.Msg.LabelEnter)
         v.on_key(ui.KeyIn.Escape, ui.Mods {}, bloodnet.app.Msg.LabelCancel)
@@ -527,6 +668,8 @@ priv fn wrap_text(mut v: ui.View<bloodnet.app.Msg>, text: str, font: ui.Font, ma
 
 priv const WARNING_FIELD_W: f32 = 88.0
 priv const WARNING_COL_GAP: f32 = 8.0
+/// Maximum warning rows rendered per sidebar warning list; the remainder is summarised in one line.
+priv const WARNING_ROWS_LIMIT: u64 = 5u64
 
 priv fn warning_field_label(target: bloodnet.validate.WarningTarget) -> str {
     match target {
@@ -561,6 +704,12 @@ priv fn warning_table_row(
     }
 }
 
+priv fn warning_overflow_row(hidden: u64, mut v: ui.View<bloodnet.app.Msg>) {
+    let body = v.style(ui.Style { color: .Some(bloodnet.theme.warning()), font: bloodnet.theme.font_body(13.0) })
+    let label = if hidden == 1u64 { "... 1 more warning" } else { "... ${hidden} more warnings" }
+    v.text_box("more", label, .Fill, .Hug, body)
+}
+
 priv fn warnings_section(
     warnings: Vec<bloodnet.validate.Warning>,
     ids: Vec<bloodnet.model.NodeId>,
@@ -574,13 +723,17 @@ priv fn warnings_section(
         }
     }
     if mine.is_empty() { return }
+    let shown = std.num.min<u64>(mine.len(), WARNING_ROWS_LIMIT)
     let heading = v.style(ui.Style { color: .Some(bloodnet.theme.warning()), font: bloodnet.theme.font_label(15.0) })
     v.col("warnings", ui.Box { gap: 4.0 }) { mut v =>
-        v.text("caption", "Warnings", heading)
+        v.text("caption", "Warnings (${mine.len()})", heading)
         warning_table_header(mut v)
-        for i in 0..mine.len() {
+        for i in 0..shown {
             let w = mine[i]
             warning_table_row("w${i}", w.target, w.message.clone(), mut v)
+        }
+        if mine.len() > shown {
+            warning_overflow_row(mine.len() - shown, mut v)
         }
     }
 }
@@ -813,40 +966,253 @@ priv fn fill_section(current: u8, enabled: bool, mut v: ui.View<bloodnet.app.Msg
 priv fn tips_section(
     from_tip: bloodnet.model.ArcTip,
     to_tip: bloodnet.model.ArcTip,
+    show_reverse: bool,
     mut v: ui.View<bloodnet.app.Msg>,
 ) {
     let label = v.style(bloodnet.theme.label_style())
-    let btn = v.style(bloodnet.theme.button_style(false))
-    let btn_on = v.style(bloodnet.theme.button_style(true))
     v.col("tips_section", ui.Box { gap: 6.0 }) { mut v =>
         v.text("caption", "Tips", label)
-        v.row("from_tips", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-            v.text_box("lbl", "From", .Fixed { pt: 38.0 }, .Hug, label)
-            v.button_styled("f_none", "None", if from_tip == .NoTip { btn_on } else { btn }, bloodnet.app.Msg.SetArcTipKind { end: .From, tip: .NoTip })
-            v.button_styled("f_single", "Single", if from_tip == .Single { btn_on } else { btn }, bloodnet.app.Msg.SetArcTipKind { end: .From, tip: .Single })
-            v.button_styled("f_double", "Double", if from_tip == .Double { btn_on } else { btn }, bloodnet.app.Msg.SetArcTipKind { end: .From, tip: .Double })
+        v.row("tips_body", ui.Box { w: .Fill, gap: 8.0, align: .Start }) { mut v =>
+            v.col("tips_rows", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                v.row("from_tips", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                    v.text_box("lbl", "From", .Fixed { pt: 38.0 }, .Hug, label)
+                    v.row("from_segments", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
+                        panel_segment_icon_button(mut v, "f_none", "No tip at start", .Tip { end: .From, tip: .NoTip }, from_tip == .NoTip, 0u64, bloodnet.app.Msg.SetArcTipKind { end: .From, tip: .NoTip })
+                        panel_segment_icon_button(mut v, "f_single", "Single tip at start", .Tip { end: .From, tip: .Single }, from_tip == .Single, 1u64, bloodnet.app.Msg.SetArcTipKind { end: .From, tip: .Single })
+                        panel_segment_icon_button(mut v, "f_double", "Double tip at start", .Tip { end: .From, tip: .Double }, from_tip == .Double, 2u64, bloodnet.app.Msg.SetArcTipKind { end: .From, tip: .Double })
+                    }
+                }
+                v.row("to_tips", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                    v.text_box("lbl", "To", .Fixed { pt: 38.0 }, .Hug, label)
+                    v.row("to_segments", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
+                        panel_segment_icon_button(mut v, "t_none", "No tip at end", .Tip { end: .To, tip: .NoTip }, to_tip == .NoTip, 0u64, bloodnet.app.Msg.SetArcTipKind { end: .To, tip: .NoTip })
+                        panel_segment_icon_button(mut v, "t_single", "Single tip at end", .Tip { end: .To, tip: .Single }, to_tip == .Single, 1u64, bloodnet.app.Msg.SetArcTipKind { end: .To, tip: .Single })
+                        panel_segment_icon_button(mut v, "t_double", "Double tip at end", .Tip { end: .To, tip: .Double }, to_tip == .Double, 2u64, bloodnet.app.Msg.SetArcTipKind { end: .To, tip: .Double })
+                    }
+                }
+            }
+            if show_reverse {
+                panel_icon_button_styled(mut v, "rev", "Reverse arc direction", .Reverse, false, .None, .Fixed { pt: 30.0 }, 66.0, bloodnet.app.Msg.ReverseArc)
+            }
         }
-        v.row("to_tips", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-            v.text_box("lbl", "To", .Fixed { pt: 38.0 }, .Hug, label)
-            v.button_styled("t_none", "None", if to_tip == .NoTip { btn_on } else { btn }, bloodnet.app.Msg.SetArcTipKind { end: .To, tip: .NoTip })
-            v.button_styled("t_single", "Single", if to_tip == .Single { btn_on } else { btn }, bloodnet.app.Msg.SetArcTipKind { end: .To, tip: .Single })
-            v.button_styled("t_double", "Double", if to_tip == .Double { btn_on } else { btn }, bloodnet.app.Msg.SetArcTipKind { end: .To, tip: .Double })
+    }
+}
+
+priv fn edge_style_row(style: bloodnet.model.EdgeStyle, mut v: ui.View<bloodnet.app.Msg>) {
+    v.row("styles", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
+        panel_segment_icon_button(mut v, "linear", "Linear edge", .Edge(.Linear), style == .Linear, 0u64, bloodnet.app.Msg.SetArcStyle { style: .Linear })
+        panel_segment_icon_button(mut v, "smooth", "Smooth edge", .Edge(.Smooth), style == .Smooth, 1u64, bloodnet.app.Msg.SetArcStyle { style: .Smooth })
+        panel_segment_icon_button(mut v, "step", "Step edge", .Edge(.Step), style == .Step, 2u64, bloodnet.app.Msg.SetArcStyle { style: .Step })
+    }
+}
+
+@derive(Copy)
+priv enum PanelIcon {
+    Order(bloodnet.model.ZMove)
+    Align(bloodnet.app.AlignOp)
+    Edge(bloodnet.model.EdgeStyle)
+    Tip { end: bloodnet.model.ArcEnd, tip: bloodnet.model.ArcTip }
+    Reverse
+}
+
+priv fn panel_icon_button(
+    mut v: ui.View<bloodnet.app.Msg>,
+    key: str,
+    label: str,
+    icon: PanelIcon,
+    active: bool,
+    move msg: bloodnet.app.Msg,
+) {
+    panel_icon_button_styled(mut v, key, label, icon, active, .None, .Fill, 30.0, move msg)
+}
+
+priv fn panel_segment_icon_button(
+    mut v: ui.View<bloodnet.app.Msg>,
+    key: str,
+    label: str,
+    icon: PanelIcon,
+    active: bool,
+    segment: u64,
+    move msg: bloodnet.app.Msg,
+) {
+    let corners = match segment {
+        0u64 => ui.CornerRadii.new(7.0, 0.0, 0.0, 7.0)
+        1u64 => ui.CornerRadii.new(0.0, 0.0, 0.0, 0.0)
+        _ => ui.CornerRadii.new(0.0, 7.0, 7.0, 0.0)
+    }
+    panel_icon_button_styled(mut v, key, label, icon, active, .Some(corners), .Fill, 30.0, move msg)
+}
+
+priv fn panel_icon_button_styled(
+    mut v: ui.View<bloodnet.app.Msg>,
+    key: str,
+    label: str,
+    icon: PanelIcon,
+    active: bool,
+    corners: Option<ui.CornerRadii>,
+    width: ui.Sizing,
+    height: f32,
+    move msg: bloodnet.app.Msg,
+) {
+    v.stack(key, ui.Box { w: width, h: .Fixed { pt: height } }) { mut v =>
+        let action_id = v.scope_id().child("action")
+        let st = bloodnet.theme.button_style(active)
+        st.font = ui.Font.sized(0.0, 0u8)
+        st.pad = ui.Insets.zero()
+        st.focus_for = action_id
+        if corners is .Some(c) {
+            st.radius = 0.0
+            st.radii = .Some(c)
+        }
+        let style = v.style(st)
+        v.button_box("action", label, .Fill, .Fill, style, move msg)
+        let ink = if active { bloodnet.theme.ink() } else { bloodnet.theme.ink_body() }
+        v.row("glyph", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            v.spacer("lead", .Fill, .Fill)
+            v.canvas_static("icon", ui.Size { w: 16.0, h: 16.0 }) { mut c =>
+                paint_panel_icon(icon, ink, mut c)
+            }
+            v.spacer("trail", .Fill, .Fill)
+        }
+    }
+}
+
+priv fn paint_panel_icon(icon: PanelIcon, ink: ui.Color, mut c: ui.canvas.Ctx) {
+    let st = ui.canvas.StrokeStyle { width: 1.6, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
+    let bar = ui.canvas.StrokeStyle { width: 2.2, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
+    let guide = ui.canvas.StrokeStyle { width: 1.2, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
+    match icon {
+        .Order(.Back) => {
+            c.line(ui.canvas.Pt.new(8.0, 2.8), ui.canvas.Pt.new(8.0, 10.2), st)
+            c.line(ui.canvas.Pt.new(4.8, 7.2), ui.canvas.Pt.new(8.0, 10.4), st)
+            c.line(ui.canvas.Pt.new(11.2, 7.2), ui.canvas.Pt.new(8.0, 10.4), st)
+            c.line(ui.canvas.Pt.new(3.0, 13.6), ui.canvas.Pt.new(13.0, 13.6), bar)
+        }
+        .Order(.Backward) => {
+            c.line(ui.canvas.Pt.new(8.0, 2.6), ui.canvas.Pt.new(8.0, 12.6), st)
+            c.line(ui.canvas.Pt.new(4.8, 9.6), ui.canvas.Pt.new(8.0, 12.8), st)
+            c.line(ui.canvas.Pt.new(11.2, 9.6), ui.canvas.Pt.new(8.0, 12.8), st)
+        }
+        .Order(.Forward) => {
+            c.line(ui.canvas.Pt.new(8.0, 13.4), ui.canvas.Pt.new(8.0, 3.4), st)
+            c.line(ui.canvas.Pt.new(4.8, 6.4), ui.canvas.Pt.new(8.0, 3.2), st)
+            c.line(ui.canvas.Pt.new(11.2, 6.4), ui.canvas.Pt.new(8.0, 3.2), st)
+        }
+        .Order(.Front) => {
+            c.line(ui.canvas.Pt.new(8.0, 13.2), ui.canvas.Pt.new(8.0, 5.8), st)
+            c.line(ui.canvas.Pt.new(4.8, 8.8), ui.canvas.Pt.new(8.0, 5.6), st)
+            c.line(ui.canvas.Pt.new(11.2, 8.8), ui.canvas.Pt.new(8.0, 5.6), st)
+            c.line(ui.canvas.Pt.new(3.0, 2.4), ui.canvas.Pt.new(13.0, 2.4), bar)
+        }
+        .Align(.Left) => {
+            c.line(ui.canvas.Pt.new(2.8, 2.2), ui.canvas.Pt.new(2.8, 13.8), guide)
+            c.line(ui.canvas.Pt.new(4.6, 5.2), ui.canvas.Pt.new(12.6, 5.2), bar)
+            c.line(ui.canvas.Pt.new(4.6, 10.8), ui.canvas.Pt.new(9.4, 10.8), bar)
+        }
+        .Align(.CenterX) => {
+            c.line(ui.canvas.Pt.new(8.0, 2.2), ui.canvas.Pt.new(8.0, 13.8), guide)
+            c.line(ui.canvas.Pt.new(4.0, 5.2), ui.canvas.Pt.new(12.0, 5.2), bar)
+            c.line(ui.canvas.Pt.new(5.6, 10.8), ui.canvas.Pt.new(10.4, 10.8), bar)
+        }
+        .Align(.Right) => {
+            c.line(ui.canvas.Pt.new(13.2, 2.2), ui.canvas.Pt.new(13.2, 13.8), guide)
+            c.line(ui.canvas.Pt.new(3.4, 5.2), ui.canvas.Pt.new(11.4, 5.2), bar)
+            c.line(ui.canvas.Pt.new(6.6, 10.8), ui.canvas.Pt.new(11.4, 10.8), bar)
+        }
+        .Align(.Top) => {
+            c.line(ui.canvas.Pt.new(2.2, 2.8), ui.canvas.Pt.new(13.8, 2.8), guide)
+            c.line(ui.canvas.Pt.new(5.2, 4.6), ui.canvas.Pt.new(5.2, 12.6), bar)
+            c.line(ui.canvas.Pt.new(10.8, 4.6), ui.canvas.Pt.new(10.8, 9.4), bar)
+        }
+        .Align(.CenterY) => {
+            c.line(ui.canvas.Pt.new(2.2, 8.0), ui.canvas.Pt.new(13.8, 8.0), guide)
+            c.line(ui.canvas.Pt.new(5.2, 4.0), ui.canvas.Pt.new(5.2, 12.0), bar)
+            c.line(ui.canvas.Pt.new(10.8, 5.6), ui.canvas.Pt.new(10.8, 10.4), bar)
+        }
+        .Align(.Bottom) => {
+            c.line(ui.canvas.Pt.new(2.2, 13.2), ui.canvas.Pt.new(13.8, 13.2), guide)
+            c.line(ui.canvas.Pt.new(5.2, 3.4), ui.canvas.Pt.new(5.2, 11.4), bar)
+            c.line(ui.canvas.Pt.new(10.8, 6.6), ui.canvas.Pt.new(10.8, 11.4), bar)
+        }
+        .Align(.DistributeX) => {
+            c.line(ui.canvas.Pt.new(3.4, 4.2), ui.canvas.Pt.new(3.4, 11.8), bar)
+            c.line(ui.canvas.Pt.new(8.0, 4.2), ui.canvas.Pt.new(8.0, 11.8), bar)
+            c.line(ui.canvas.Pt.new(12.6, 4.2), ui.canvas.Pt.new(12.6, 11.8), bar)
+        }
+        .Align(.DistributeY) => {
+            c.line(ui.canvas.Pt.new(4.2, 3.4), ui.canvas.Pt.new(11.8, 3.4), bar)
+            c.line(ui.canvas.Pt.new(4.2, 8.0), ui.canvas.Pt.new(11.8, 8.0), bar)
+            c.line(ui.canvas.Pt.new(4.2, 12.6), ui.canvas.Pt.new(11.8, 12.6), bar)
+        }
+        .Edge(.Linear) => {
+            let ring = ui.canvas.StrokeStyle { width: 1.4, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
+            c.line(ui.canvas.Pt.new(4.2, 11.8), ui.canvas.Pt.new(11.8, 4.2), st)
+            c.arc(ui.canvas.Pt.new(3.0, 13.0), 1.7, 0.0, 6.2831853, ring)
+            c.arc(ui.canvas.Pt.new(13.0, 3.0), 1.7, 0.0, 6.2831853, ring)
+        }
+        .Edge(.Smooth) => {
+            let ring = ui.canvas.StrokeStyle { width: 1.4, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
+            c.cubic_bezier(
+                ui.canvas.Pt.new(4.2, 11.8),
+                ui.canvas.Pt.new(4.2, 5.2),
+                ui.canvas.Pt.new(11.8, 10.8),
+                ui.canvas.Pt.new(11.8, 4.2),
+                st,
+            )
+            c.arc(ui.canvas.Pt.new(3.0, 13.0), 1.7, 0.0, 6.2831853, ring)
+            c.arc(ui.canvas.Pt.new(13.0, 3.0), 1.7, 0.0, 6.2831853, ring)
+        }
+        .Edge(.Step) => {
+            let ring = ui.canvas.StrokeStyle { width: 1.4, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
+            let a = ui.canvas.Pt.new(4.7, 13.0)
+            let b = ui.canvas.Pt.new(8.0, 13.0)
+            let d = ui.canvas.Pt.new(8.0, 3.0)
+            let e = ui.canvas.Pt.new(11.3, 3.0)
+            c.line(a, b, st)
+            c.line(b, d, st)
+            c.line(d, e, st)
+            c.arc(ui.canvas.Pt.new(3.0, 13.0), 1.7, 0.0, 6.2831853, ring)
+            c.arc(ui.canvas.Pt.new(13.0, 3.0), 1.7, 0.0, 6.2831853, ring)
+        }
+        .Tip { end, tip } => {
+            let arrow = ui.canvas.StrokeStyle { width: 1.5, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
+            let dir: f32 = if end == .From { -1.0 } else { 1.0 }
+            c.line(ui.canvas.Pt.new(2.6, 8.0), ui.canvas.Pt.new(13.4, 8.0), st)
+            if tip != .NoTip {
+                let tip_x = 8.0 + dir * 5.4
+                let back_x = tip_x - dir * 3.6
+                c.line(ui.canvas.Pt.new(tip_x, 8.0), ui.canvas.Pt.new(back_x, 4.8), arrow)
+                c.line(ui.canvas.Pt.new(tip_x, 8.0), ui.canvas.Pt.new(back_x, 11.2), arrow)
+            }
+            if tip == .Double {
+                let tip_x = 8.0 + dir * 1.8
+                let back_x = tip_x - dir * 3.6
+                c.line(ui.canvas.Pt.new(tip_x, 8.0), ui.canvas.Pt.new(back_x, 4.8), arrow)
+                c.line(ui.canvas.Pt.new(tip_x, 8.0), ui.canvas.Pt.new(back_x, 11.2), arrow)
+            }
+        }
+        .Reverse => {
+            let arrow = ui.canvas.StrokeStyle { width: 1.5, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
+            c.line(ui.canvas.Pt.new(3.0, 5.2), ui.canvas.Pt.new(13.0, 5.2), st)
+            c.line(ui.canvas.Pt.new(13.0, 5.2), ui.canvas.Pt.new(9.9, 2.6), arrow)
+            c.line(ui.canvas.Pt.new(13.0, 5.2), ui.canvas.Pt.new(9.9, 7.8), arrow)
+            c.line(ui.canvas.Pt.new(3.0, 10.8), ui.canvas.Pt.new(13.0, 10.8), st)
+            c.line(ui.canvas.Pt.new(3.0, 10.8), ui.canvas.Pt.new(6.1, 8.2), arrow)
+            c.line(ui.canvas.Pt.new(3.0, 10.8), ui.canvas.Pt.new(6.1, 13.4), arrow)
         }
     }
 }
 
 priv fn order_section(mut v: ui.View<bloodnet.app.Msg>) {
     let label = v.style(ui.Style { color: .Some(bloodnet.theme.ink2()), font: bloodnet.theme.font_label(13.0) })
-    let btn = v.style(bloodnet.theme.button_style(false))
     v.col("order", ui.Box { gap: 6.0 }) { mut v =>
         v.text("caption", "Layer order", label)
-        v.row("back_row", ui.Box { gap: 6.0 }) { mut v =>
-            v.button_styled("to_back", "To back", btn, bloodnet.app.Msg.MoveSelection { action: .Back })
-            v.button_styled("backward", "Backward", btn, bloodnet.app.Msg.MoveSelection { action: .Backward })
-        }
-        v.row("front_row", ui.Box { gap: 6.0 }) { mut v =>
-            v.button_styled("forward", "Forward", btn, bloodnet.app.Msg.MoveSelection { action: .Forward })
-            v.button_styled("to_front", "To front", btn, bloodnet.app.Msg.MoveSelection { action: .Front })
+        v.row("order_row", ui.Box { gap: 4.0 }) { mut v =>
+            panel_icon_button(mut v, "to_back", "Send to back", .Order(.Back), false, bloodnet.app.Msg.MoveSelection { action: .Back })
+            panel_icon_button(mut v, "backward", "Move backward", .Order(.Backward), false, bloodnet.app.Msg.MoveSelection { action: .Backward })
+            panel_icon_button(mut v, "forward", "Move forward", .Order(.Forward), false, bloodnet.app.Msg.MoveSelection { action: .Forward })
+            panel_icon_button(mut v, "to_front", "Bring to front", .Order(.Front), false, bloodnet.app.Msg.MoveSelection { action: .Front })
         }
     }
 }
@@ -858,20 +1224,19 @@ priv fn align_section(s: bloodnet.app.State, mut v: ui.View<bloodnet.app.Msg>) {
     }
     if node_count < 2u64 { return }
     let label = v.style(ui.Style { color: .Some(bloodnet.theme.ink2()), font: bloodnet.theme.font_label(13.0) })
-    let btn = v.style(bloodnet.theme.button_style(false))
     v.col("align", ui.Box { gap: 6.0 }) { mut v =>
         v.text("caption", "Align nodes", label)
         v.row("align_x", ui.Box { gap: 4.0 }) { mut v =>
-            v.button_styled("left", "Left", btn, bloodnet.app.Msg.AlignSelection { op: .Left })
-            v.button_styled("center_x", "Center", btn, bloodnet.app.Msg.AlignSelection { op: .CenterX })
-            v.button_styled("right", "Right", btn, bloodnet.app.Msg.AlignSelection { op: .Right })
-            v.button_styled("spread_x", "Spread", btn, bloodnet.app.Msg.AlignSelection { op: .DistributeX })
+            panel_icon_button(mut v, "left", "Align left", .Align(.Left), false, bloodnet.app.Msg.AlignSelection { op: .Left })
+            panel_icon_button(mut v, "center_x", "Align horizontal center", .Align(.CenterX), false, bloodnet.app.Msg.AlignSelection { op: .CenterX })
+            panel_icon_button(mut v, "right", "Align right", .Align(.Right), false, bloodnet.app.Msg.AlignSelection { op: .Right })
+            panel_icon_button(mut v, "spread_x", "Spread horizontally", .Align(.DistributeX), false, bloodnet.app.Msg.AlignSelection { op: .DistributeX })
         }
         v.row("align_y", ui.Box { gap: 4.0 }) { mut v =>
-            v.button_styled("top", "Top", btn, bloodnet.app.Msg.AlignSelection { op: .Top })
-            v.button_styled("center_y", "Middle", btn, bloodnet.app.Msg.AlignSelection { op: .CenterY })
-            v.button_styled("bottom", "Bottom", btn, bloodnet.app.Msg.AlignSelection { op: .Bottom })
-            v.button_styled("spread_y", "Spread", btn, bloodnet.app.Msg.AlignSelection { op: .DistributeY })
+            panel_icon_button(mut v, "top", "Align top", .Align(.Top), false, bloodnet.app.Msg.AlignSelection { op: .Top })
+            panel_icon_button(mut v, "center_y", "Align vertical center", .Align(.CenterY), false, bloodnet.app.Msg.AlignSelection { op: .CenterY })
+            panel_icon_button(mut v, "bottom", "Align bottom", .Align(.Bottom), false, bloodnet.app.Msg.AlignSelection { op: .Bottom })
+            panel_icon_button(mut v, "spread_y", "Spread vertically", .Align(.DistributeY), false, bloodnet.app.Msg.AlignSelection { op: .DistributeY })
         }
     }
 }
@@ -924,6 +1289,14 @@ priv fn arc_has_warning(warnings: Vec<bloodnet.validate.Warning>, owner: bloodne
         if w.owner == owner && w.target == .Arc { return true }
     }
     false
+}
+
+priv fn field_warning_overlay(mut v: ui.View<bloodnet.app.Msg>) {
+    v.row("warn", ui.Box { w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 8.0, bottom: 0.0, specified: true } }) { mut v =>
+        v.decorative()
+        v.spacer("lead", .Fill, .Fill)
+        warning_triangle_icon(mut v)
+    }
 }
 
 priv fn warning_triangle_icon(mut v: ui.View<bloodnet.app.Msg>) {
@@ -988,10 +1361,12 @@ priv fn inscriptions_section(
             let target = bloodnet.app.InscriptionRef { owner, index: i }
             let warned = inscription_has_warning(warnings, owner, i)
             v.row("row${i}", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                let spec = ui.FieldSpec { w: .Fill, h: .Fixed { pt: 30.0 }, style: field_style }
-                v.field("field", "Inscription", ins.text.clone(), spec) { move text => bloodnet.app.Msg.PanelEdit { target: .Inscription { owner, index: i }, text: move text } }
-                v.col("warn${i}", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 } }) { mut v =>
-                    if warned { warning_triangle_icon(mut v) }
+                v.stack("field", ui.Box { w: .Fill, h: .Fixed { pt: 30.0 } }) { mut v =>
+                    let ins_style = bloodnet.theme.field_style()
+                    ins_style.pad = ui.Insets { left: 8.0, top: 6.0, right: if warned { 28.0 } else { 8.0 }, bottom: 6.0, specified: true }
+                    let spec = ui.FieldSpec { w: .Fill, h: .Fixed { pt: 30.0 }, style: v.style(ins_style) }
+                    v.field("input", "Inscription", ins.text.clone(), spec) { move text => bloodnet.app.Msg.PanelEdit { target: .Inscription { owner, index: i }, text: move text } }
+                    if warned { field_warning_overlay(mut v) }
                 }
                 v.button_styled("del", "×", del, bloodnet.app.Msg.DeleteInscription { owner, index: i })
             }
@@ -1017,36 +1392,16 @@ priv fn inscriptions_section(
                 .None => "Color"
             }
             v.row("style${i}", ui.Box { gap: 4.0, align: .Center, style: style_fade }) { mut v =>
-                v.col("size_sel", ui.Box { w: .Fixed { pt: 64.0 } }) { mut v =>
+                v.col("size_sel", ui.Box { w: .Fixed { pt: 64.0 }, h: .Fixed { pt: 34.0 } }) { mut v =>
                     if s.show_styles {
-                        ui.kit.select(
-                            mut v,
-                            "select",
-                            "Size",
-                            INSCRIPTION_SIZE_LABELS,
-                            size_ix,
-                            open_size,
-                            .Dark,
-                            bloodnet.app.Msg.ToggleInscriptionPicker { picker: size_picker },
-                            |ix| bloodnet.app.Msg.SetInscriptionFontSize { target, size: bloodnet.model.inscription_font_size_option(ix) },
-                        )
+                        inscription_select(mut v, "select", "Size", INSCRIPTION_SIZE_LABELS, size_ix, open_size, size_picker)
                     } else {
                         disabled_select("select", "Size", size_label, mut v)
                     }
                 }
-                v.col("color_sel", ui.Box { w: .Fixed { pt: 92.0 } }) { mut v =>
+                v.col("color_sel", ui.Box { w: .Fixed { pt: 92.0 }, h: .Fixed { pt: 34.0 } }) { mut v =>
                     if s.show_styles {
-                        ui.kit.select(
-                            mut v,
-                            "select",
-                            "Color",
-                            INSCRIPTION_COLOR_LABELS,
-                            color_ix,
-                            open_color,
-                            .Dark,
-                            bloodnet.app.Msg.ToggleInscriptionPicker { picker: color_picker },
-                            |ix| bloodnet.app.Msg.SetInscriptionColor { target, color: inscription_color_option(ix) },
-                        )
+                        inscription_select(mut v, "select", "Color", INSCRIPTION_COLOR_LABELS, color_ix, open_color, color_picker)
                     } else {
                         disabled_select("select", "Color", color_label, mut v)
                     }
@@ -1132,9 +1487,10 @@ priv fn inspector(
                 if warnings.len() > 0u64 {
                     let warn_title = v.style(ui.Style { color: .Some(bloodnet.theme.warning()), font: bloodnet.theme.font_label(15.0) })
                     v.col("overview_warnings", ui.Box { gap: 8.0 }) { mut v =>
-                        v.text("warn_head", "Warnings", warn_title)
+                        v.text("warn_head", "Warnings (${warnings.len()})", warn_title)
+                        let shown = std.num.min<u64>(warnings.len(), WARNING_ROWS_LIMIT)
                         let owners: Vec<bloodnet.model.NodeId> = []
-                        for wi in 0..warnings.len() {
+                        for wi in 0..shown {
                             let warn = warnings[wi]
                             if !owners.contains(warn.owner) { owners.push(warn.owner) }
                         }
@@ -1143,12 +1499,15 @@ priv fn inspector(
                             v.col("wgroup${oi}", ui.Box { gap: 4.0 }) { mut v =>
                                 v.button_styled("elem${oi}", element_title(s.net, owner), btn, bloodnet.app.Msg.SelectElement { id: owner })
                                 warning_table_header(mut v)
-                                for wi in 0..warnings.len() {
+                                for wi in 0..shown {
                                     let warn = warnings[wi]
                                     if warn.owner != owner { continue }
                                     warning_table_row("w${wi}", warn.target, warn.message.clone(), mut v)
                                 }
                             }
+                        }
+                        if warnings.len() > shown {
+                            warning_overflow_row(warnings.len() - shown, mut v)
                         }
                     }
                 }
@@ -1191,19 +1550,12 @@ priv fn inspector(
                                 v.col("edges_section", ui.Box { gap: 8.0 }) { mut v =>
                                     v.text("heading", "Edges", section_heading)
                                     v.text("caption", "Style", label)
-                                    v.row("styles", ui.Box { gap: 6.0 }) { mut v =>
-                                        let linear = if arc.style == .Linear { btn_on } else { btn }
-                                        let smooth = if arc.style == .Smooth { btn_on } else { btn }
-                                        let step = if arc.style == .Step { btn_on } else { btn }
-                                        v.button_styled("linear", "Linear", linear, bloodnet.app.Msg.SetArcStyle { style: .Linear })
-                                        v.button_styled("smooth", "Smooth", smooth, bloodnet.app.Msg.SetArcStyle { style: .Smooth })
-                                        v.button_styled("step", "Step", step, bloodnet.app.Msg.SetArcStyle { style: .Step })
-                                    }
-                                    tips_section(arc.tip_from, arc.tip_to, mut v)
+                                    edge_style_row(arc.style, mut v)
+                                    tips_section(arc.tip_from, arc.tip_to, false, mut v)
                                     color_section(arc.color, .Arcs, s.show_styles, mut v)
                                     v.col("stroke_section", ui.Box { gap: 10.0 }) { mut v =>
                                         scale_control("stroke", "Stroke width", arc.stroke_w, .ArcStroke, slider_w, s.show_styles, mut v)
-                                        scale_control("tip", "Tip size × stroke", arc.tip_size, .ArcTip, slider_w, s.show_styles, mut v)
+                                        scale_control("tip", "Tip size", arc.tip_size, .ArcTip, slider_w, s.show_styles, mut v)
                                     }
                                     v.button_styled("clear_wp", "Clear waypoints", btn, bloodnet.app.Msg.ClearWaypoints)
                                 }
@@ -1243,18 +1595,10 @@ priv fn inspector(
                         warnings_section(warnings, arc_ids, mut v)
                         section_rule("rule_arc_style", mut v)
                         v.text("caption", "Style", section_heading)
-                        v.row("styles", ui.Box { gap: 6.0 }) { mut v =>
-                            let linear = if arc.style == .Linear { btn_on } else { btn }
-                            let smooth = if arc.style == .Smooth { btn_on } else { btn }
-                            let step = if arc.style == .Step { btn_on } else { btn }
-                            v.button_styled("linear", "Linear", linear, bloodnet.app.Msg.SetArcStyle { style: .Linear })
-                            v.button_styled("smooth", "Smooth", smooth, bloodnet.app.Msg.SetArcStyle { style: .Smooth })
-                            v.button_styled("step", "Step", step, bloodnet.app.Msg.SetArcStyle { style: .Step })
-                        }
-                        tips_section(arc.tip_from, arc.tip_to, mut v)
+                        edge_style_row(arc.style, mut v)
+                        tips_section(arc.tip_from, arc.tip_to, true, mut v)
                         v.text_box("wayhint", wrap_text(mut v, "Drag + to insert a waypoint. Double-click a point to remove it.", bloodnet.theme.font_body(13.0), content_w), .Fill, .Hug, label)
                         v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
-                            v.button_styled("rev", "Reverse", btn, bloodnet.app.Msg.ReverseArc)
                             v.button_styled("clear_wp", "Clear waypoints", btn, bloodnet.app.Msg.ClearWaypoints)
                         }
                         section_rule("rule_arc_look", mut v)
@@ -1262,7 +1606,7 @@ priv fn inspector(
                         color_section(arc.color, .All, s.show_styles, mut v)
                         v.col("stroke_section", ui.Box { gap: 10.0 }) { mut v =>
                             scale_control("stroke", "Stroke width", arc.stroke_w, .ArcStroke, slider_w, s.show_styles, mut v)
-                            scale_control("tip", "Tip size × stroke", arc.tip_size, .ArcTip, slider_w, s.show_styles, mut v)
+                            scale_control("tip", "Tip size", arc.tip_size, .ArcTip, slider_w, s.show_styles, mut v)
                         }
                         section_rule("rule_arc_order", mut v)
                         order_section(mut v)
@@ -1282,12 +1626,12 @@ priv fn inspector(
                         let label_warned = label_has_warning(warnings, id)
                         v.col("label_section", ui.Box { gap: 6.0 }) { mut v =>
                             v.text("caption", "Label", label)
-                            v.row("label", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                                let spec = ui.FieldSpec { w: .Fill, h: .Fixed { pt: 30.0 }, style: v.style(bloodnet.theme.label_field_style()) }
+                            v.stack("label", ui.Box { w: .Fill, h: .Fixed { pt: 30.0 } }) { mut v =>
+                                let label_style = bloodnet.theme.label_field_style()
+                                label_style.pad = ui.Insets { left: 8.0, top: 6.0, right: if label_warned { 28.0 } else { 8.0 }, bottom: 6.0, specified: true }
+                                let spec = ui.FieldSpec { w: .Fill, h: .Fixed { pt: 30.0 }, style: v.style(label_style) }
                                 v.field("field", "Label", s.net.label_of(id).clone(), spec) { move text => bloodnet.app.Msg.PanelEdit { target: .Label { owner: id }, text: move text } }
-                                v.col("warn", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 } }) { mut v =>
-                                    if label_warned { warning_triangle_icon(mut v) }
-                                }
+                                if label_warned { field_warning_overlay(mut v) }
                             }
                         }
                         section_rule("rule_node_look", mut v)

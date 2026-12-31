@@ -60,6 +60,10 @@ pub const POLAR_ROTATE_THRESHOLD: f32 = 80.0
 const BOX_SELECT_THRESHOLD: f32 = 4.0
 /// Screen-space drag distance for starting edge creation from a selected node's center handle.
 const CENTER_HANDLE_DRAG_THRESHOLD: f32 = 1.0
+/// Above this many selected elements, resize and waypoint handles are hidden entirely. The
+/// overlay canvas has a fixed stroke budget, so a larger selection would draw an arbitrary
+/// truncated subset of handles instead of a complete set.
+pub const HANDLE_SELECTION_LIMIT: u64 = 10u64
 
 @derive(Copy, Eq, Show)
 pub enum ArcPressThreshold { NodeShape, CenterHandle }
@@ -165,7 +169,7 @@ pub enum Drag {
     Toolbar { kind: bloodnet.model.NodeKind, start_x: f32, start_y: f32, x: f32, y: f32, moved: bool }
     Create { start: bloodnet.model.Vec2, pointer: bloodnet.model.Vec2 }
     /// Dragging a spacer vector from `start` (tail) to `pointer` (tip). `behind` is the
-    /// Shift mode that moves elements behind the tip backward along the vector.
+    /// Shift mode that moves elements behind the tip forward along the vector.
     Spacer { start: bloodnet.model.Vec2, pointer: bloodnet.model.Vec2, behind: bool }
     BoxSelect { start_x: f32, start_y: f32, x: f32, y: f32, moved: bool }
     ZoomBox { start_x: f32, start_y: f32, x: f32, y: f32 }
@@ -196,7 +200,7 @@ pub enum Tool {
 }
 
 /// A resolved spacer gesture in world coordinates. `delta` is the vector from tail to tip;
-/// `behind` selects the Shift mode (elements behind the tip move back along the vector).
+/// `behind` selects the Shift mode (elements behind the tip move along the vector).
 @derive(Copy, Eq, Show)
 pub struct SpacerPlan {
     pub tail: bloodnet.model.Vec2
@@ -226,12 +230,16 @@ pub struct State {
     pub show_styles: bool = true
     pub show_labels: bool = true
     pub show_inscriptions: bool = true
+    /// Whether validation warning markers are painted on the canvas.
+    pub show_warnings: bool = true
     pub show_minimap: bool = true
     pub hover_minimap: bool = false
     priv last_tool_click: Option<Tool> = .None
     priv last_tool_click_ns: u64 = 0u64
     pub tool: Tool = Tool.Select
     pub drag: Drag = Drag.None
+    /// Inscription offsets captured at the start of the active node resize drag.
+    priv resize_offsets: Vec<bloodnet.model.Vec2> = []
     /// Waypoints placed by right-clicking during an edge-drag draft (drag order).
     pub connect_waypoints: Vec<bloodnet.model.Vec2> = []
     pub undo: Vec<Snapshot> = []
@@ -272,12 +280,24 @@ pub struct State {
     priv slider_drag: Option<SliderDrag> = .None
     /// Currently open inscription style dropdown in the properties panel.
     pub open_inscription_picker: Option<InscriptionPickerRef> = .None
+    /// Viewport rect of the trigger that opened the inscription picker.
+    pub inscription_picker_anchor: ui.Rect = ui.Rect.zero()
     /// Whether the top-bar examples dropdown is open.
     pub example_menu_open: bool = false
     /// Whether the host renders canvas triangles (false on the browser host).
     pub tri_fills: bool = true
     /// Pending file dialog/download request consumed by the platform host.
     pub file_request: Option<FileRequest> = .None
+    /// True while the animated automatic layout is playing.
+    pub layout_playing: bool = false
+    /// True when the playing auto layout also realigns inscriptions on completion.
+    pub layout_realign: bool = false
+    /// Incremental layout solver kept across ticks (and while paused for resume).
+    priv layout_solver: Option<bloodnet.layout.Solver> = .None
+    /// Selection the active layout solver was created for.
+    priv layout_selection: Vec<bloodnet.model.NodeId> = []
+    /// True while a `AutoLayoutTick` timer is queued.
+    priv layout_tick_pending: bool = false
 }
 
 /// Messages sent by the canvas and toolbar. `str` variants are only for text-field edits.
@@ -333,6 +353,7 @@ pub enum Msg {
     ToggleGrid
     ToggleLabels
     ToggleInscriptions
+    ToggleWarnings
     ToggleMinimap
     ToggleStyles
     FitView
@@ -346,6 +367,12 @@ pub enum Msg {
     LoadExample { which: u8 }
     /// Run the force-directed automatic layout on nodes and waypoints.
     AutoLayout
+    /// Start or pause the animated automatic layout.
+    ToggleAutoLayout
+    /// Start or pause the animated automatic layout with inscription realignment.
+    ToggleAutoLayoutInscriptions
+    /// One auto-layout animation tick (scheduled while playing).
+    AutoLayoutTick
     /// Run auto layout and realign the affected elements' inscriptions in the same undo step.
     AutoLayoutInscriptions
     /// The inspector label field emitted new text for the selected node.
@@ -370,8 +397,10 @@ pub enum Msg {
     AddNewInscription { owner: bloodnet.model.NodeId }
     /// Delete one inscription from a node or arc.
     DeleteInscription { owner: bloodnet.model.NodeId, index: u64 }
-    /// Open or close one inscription style dropdown.
-    ToggleInscriptionPicker { picker: InscriptionPickerRef }
+    /// Open or close one inscription style dropdown anchored to the trigger rect.
+    ToggleInscriptionPicker { picker: InscriptionPickerRef, anchor: ui.Rect }
+    /// Close the open inscription style dropdown without changing the selection.
+    CloseInscriptionPicker
     /// Set one inscription's font size preset.
     SetInscriptionFontSize { target: InscriptionRef, size: f32 }
     /// Set one inscription's color override or inherit sentinel.
@@ -551,6 +580,7 @@ pub fn Net.is_arc_id(n: bloodnet.model.Net, id: bloodnet.model.NodeId) -> bool {
 
 /// Pushes the current net onto the undo stack and clears redo. Call before a mutation.
 pub fn State.checkpoint(mut s: State) {
+    State.cancel_layout(mut s)
     State.finish_panel_edit(mut s)
     State.finish_inline_edit(mut s)
     s.drag = Drag.None
@@ -563,6 +593,7 @@ pub fn State.checkpoint(mut s: State) {
 
 /// Restores the net from an undo snapshot, pushing the current net onto redo.
 pub fn State.undo_step(mut s: State) {
+    State.cancel_layout(mut s)
     let .Some(snap) = s.undo.try_pop() else { return }
     s.redo.push(s.snapshot())
     s.others = snap.others
@@ -579,6 +610,7 @@ pub fn State.undo_step(mut s: State) {
 
 /// Re-applies the most recently undone snapshot.
 pub fn State.redo_step(mut s: State) {
+    State.cancel_layout(mut s)
     let .Some(snap) = s.redo.try_pop() else { return }
     s.undo.push(s.snapshot())
     s.others = snap.others
@@ -623,6 +655,12 @@ pub fn State.selected_ids(s: State) -> Vec<bloodnet.model.NodeId> {
     let ids = s.others.clone()
     if s.selection is .Some(id) { ids.push(id) }
     move ids
+}
+
+/// True when resize and waypoint handles should be drawn and hit-tested for the current
+/// selection. Keeps the overlay canvas within its fixed stroke budget.
+pub fn State.handles_visible(s: State) -> bool {
+    s.selected_ids().len() <= HANDLE_SELECTION_LIMIT
 }
 
 /// Selected inscriptions, with the primary ref last.
@@ -1011,10 +1049,52 @@ fn realign_line_height(font_size: f32) -> f32 {
     std.num.max<f32>(font_size, 1.0) * 1.3
 }
 
+/// Gap from an edge midpoint to the start of its realigned inscription block.
+const EDGE_INSCRIPTION_GAP: f32 = 10.0
+
+/// Picks a cardinal screen-axis placement direction (left/right/top/bottom) for an arc's
+/// inscription block from the estimated tangent and curvature at half the edge length.
+/// Curved edges place text on the outside of the bend; straight edges prefer the bottom side
+/// for horizontal edges and the right side for vertical edges.
+priv fn edge_inscription_direction(
+    n: bloodnet.model.Net,
+    arc: bloodnet.model.Arc,
+    rotation: f32,
+) -> bloodnet.model.Vec2 {
+    let .Some(frame) = bloodnet.view.arc_mid_frame(n, arc) else { return bloodnet.model.Vec2.new(0.0, 1.0) }
+    let co = std.f32.cos(rotation)
+    let si = std.f32.sin(rotation)
+    let tx = frame.tangent.x * co - frame.tangent.y * si
+    let ty = frame.tangent.x * si + frame.tangent.y * co
+    let bx = frame.bend.x * co - frame.bend.y * si
+    let by = frame.bend.x * si + frame.bend.y * co
+    let n1 = bloodnet.model.Vec2.new(-ty, tx)
+    let n2 = bloodnet.model.Vec2.new(ty, -tx)
+    let bend_len = std.f32.sqrt(bx * bx + by * by)
+    let chosen = if bend_len > 0.01 {
+        if n1.x * bx + n1.y * by <= 0.0 { n1 } else { n2 }
+    } else {
+        let score1 = if n1.y.abs() >= n1.x.abs() { n1.y } else { n1.x }
+        let score2 = if n2.y.abs() >= n2.x.abs() { n2.y } else { n2.x }
+        if score1 >= score2 { n1 } else { n2 }
+    }
+    if chosen.x.abs() > chosen.y.abs() {
+        if chosen.x >= 0.0 { return bloodnet.model.Vec2.new(1.0, 0.0) }
+        return bloodnet.model.Vec2.new(-1.0, 0.0)
+    }
+    if chosen.y >= 0.0 { return bloodnet.model.Vec2.new(0.0, 1.0) }
+    bloodnet.model.Vec2.new(0.0, -1.0)
+}
+
 /// Target owner-relative offsets for every inscription of `owner`: a block centered below a
-/// node (below its label when present) or centered on an arc's midpoint, with left-aligned lines
-/// stacked using each inscription's font size.
-fn realign_offsets(n: bloodnet.model.Net, owner: bloodnet.model.NodeId) -> Vec<bloodnet.model.Vec2> {
+/// node (below its label when present), or a block placed beside an arc's midpoint on the
+/// side chosen from its estimated tangent/curvature, with left-aligned lines stacked using
+/// each inscription's font size.
+fn realign_offsets(
+    n: bloodnet.model.Net,
+    owner: bloodnet.model.NodeId,
+    rotation: f32,
+) -> Vec<bloodnet.model.Vec2> {
     let out: Vec<bloodnet.model.Vec2> = []
     let count = n.inscription_count(owner)
     if count == 0u64 { return out }
@@ -1026,20 +1106,36 @@ fn realign_offsets(n: bloodnet.model.Net, owner: bloodnet.model.NodeId) -> Vec<b
         if w > block_w { block_w = w }
         total_h += realign_line_height(ins.font_size)
     }
-    let cursor: f32 = 0.0
+    let left: f32 = 0.0
+    let top: f32 = 0.0
     if n.find_arc(owner) is .Some(arc) {
         if bloodnet.view.arc_midpoint(n, arc) is .None { return out }
-        cursor = -total_h * 0.5
+        let dir = edge_inscription_direction(n, arc, rotation)
+        if dir.x > 0.0 {
+            left = EDGE_INSCRIPTION_GAP
+            top = -total_h * 0.5
+        } else if dir.x < 0.0 {
+            left = -EDGE_INSCRIPTION_GAP - block_w
+            top = -total_h * 0.5
+        } else if dir.y > 0.0 {
+            left = -block_w * 0.5
+            top = EDGE_INSCRIPTION_GAP
+        } else {
+            left = -block_w * 0.5
+            top = -EDGE_INSCRIPTION_GAP - total_h
+        }
     } else if n.find_place(owner) is .Some(p) {
-        cursor = p.half_h + 10.0
-        if n.label_of(owner).len() > 0u64 { cursor += 20.0 }
+        left = -block_w * 0.5
+        top = p.half_h + 10.0
+        if n.label_of(owner).len() > 0u64 { top += 20.0 }
     } else if n.find_transition(owner) is .Some(t) {
-        cursor = t.half_h + 10.0
-        if n.label_of(owner).len() > 0u64 { cursor += 20.0 }
+        left = -block_w * 0.5
+        top = t.half_h + 10.0
+        if n.label_of(owner).len() > 0u64 { top += 20.0 }
     } else {
         return out
     }
-    let left = -block_w * 0.5
+    let cursor = top
     for i in 0..count {
         let .Some(ins) = n.inscription_at(owner, i) else { continue }
         let h = realign_line_height(ins.font_size)
@@ -1049,9 +1145,9 @@ fn realign_offsets(n: bloodnet.model.Net, owner: bloodnet.model.NodeId) -> Vec<b
     out
 }
 
-priv fn realign_changed(n: bloodnet.model.Net, ids: Vec<bloodnet.model.NodeId>) -> bool {
+priv fn realign_changed(n: bloodnet.model.Net, ids: Vec<bloodnet.model.NodeId>, rotation: f32) -> bool {
     for id in ids {
-        let offsets = realign_offsets(n, id)
+        let offsets = realign_offsets(n, id, rotation)
         for i in 0..offsets.len() {
             let .Some(ins) = n.inscription_at(id, i) else { continue }
             let target = offsets[i]
@@ -1061,9 +1157,9 @@ priv fn realign_changed(n: bloodnet.model.Net, ids: Vec<bloodnet.model.NodeId>) 
     false
 }
 
-priv fn apply_realign_offsets(mut n: bloodnet.model.Net, ids: Vec<bloodnet.model.NodeId>) {
+priv fn apply_realign_offsets(mut n: bloodnet.model.Net, ids: Vec<bloodnet.model.NodeId>, rotation: f32) {
     for id in ids {
-        let offsets = realign_offsets(n, id)
+        let offsets = realign_offsets(n, id, rotation)
         for i in 0..offsets.len() {
             let target = offsets[i]
             let _ = n.set_inscription_offset(id, i, target.x, target.y)
@@ -1071,17 +1167,96 @@ priv fn apply_realign_offsets(mut n: bloodnet.model.Net, ids: Vec<bloodnet.model
     }
 }
 
-fn State.run_auto_layout(mut s: State, realign: bool) {
+priv fn State.run_auto_layout(mut s: State, realign: bool) {
     if s.net.places.is_empty() && s.net.transitions.is_empty() { return }
     let selected = s.selected_ids()
     s.checkpoint()
     if selected.is_empty() {
         bloodnet.layout.Net.auto_layout(mut s.net)
-        if realign { apply_realign_offsets(mut s.net, all_ids(s.net)) }
-        s.fit_pending = true
+        if realign { apply_realign_offsets(mut s.net, all_ids(s.net), s.cam.rotation) }
     } else {
         bloodnet.layout.Net.auto_layout_subset(mut s.net, selected)
-        if realign { apply_realign_offsets(mut s.net, selected) }
+        if realign { apply_realign_offsets(mut s.net, selected, s.cam.rotation) }
+    }
+}
+
+priv fn same_id_set(a: Vec<bloodnet.model.NodeId>, b: Vec<bloodnet.model.NodeId>) -> bool {
+    if a.len() != b.len() { return false }
+    for id in a {
+        if !b.contains(id) { return false }
+    }
+    true
+}
+
+/// Stops the animated layout and discards its solver. The net keeps its current positions.
+pub fn State.cancel_layout(mut s: State) {
+    s.layout_playing = false
+    s.layout_realign = false
+    s.layout_solver = .None
+    s.layout_selection.clear()
+}
+
+priv fn State.schedule_layout_tick(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.layout_tick_pending { return }
+    s.layout_tick_pending = true
+    cmds.after(std.time.millis(16), Msg.AutoLayoutTick)
+}
+
+/// Realigns inscriptions for the active auto-layout target (whole net when no selection was
+/// captured, otherwise the selected elements).
+priv fn State.apply_layout_realign(mut s: State) {
+    let rotation = s.cam.rotation
+    if s.layout_selection.is_empty() {
+        apply_realign_offsets(mut s.net, all_ids(s.net), rotation)
+    } else {
+        let selected = s.layout_selection.clone()
+        apply_realign_offsets(mut s.net, selected, rotation)
+    }
+}
+
+/// Starts or pauses the animated auto-layout toggle. While playing, pressing the other
+/// layout button switches mode without stopping the current run. The realign-inscriptions
+/// mode aligns inscriptions immediately when activated, before the first layout step.
+priv fn State.toggle_auto_layout(mut s: State, realign: bool, mut cmds: ui.Cmds<Msg>) {
+    if s.layout_playing {
+        if s.layout_realign == realign {
+            s.layout_playing = false
+        } else {
+            s.layout_realign = realign
+            if realign { State.apply_layout_realign(mut s) }
+        }
+        return
+    }
+    if s.net.places.is_empty() && s.net.transitions.is_empty() { return }
+    let selected = s.selected_ids()
+    let resume = s.layout_solver.is_some() && same_id_set(selected, s.layout_selection)
+    if !resume {
+        s.checkpoint()
+        let solver = bloodnet.layout.Solver.new(s.net, selected)
+        s.layout_selection = selected
+        s.layout_solver = .Some(solver)
+    }
+    s.layout_realign = realign
+    if realign { State.apply_layout_realign(mut s) }
+    s.layout_playing = true
+    State.layout_step(mut s, mut cmds)
+}
+
+/// Advances the active solver by one animation step and schedules the next tick.
+priv fn State.layout_step(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if !s.layout_playing { return }
+    let taken = std.mem.take(mut s.layout_solver)
+    let .Some(solver) = taken else { s.layout_playing = false; return }
+    bloodnet.layout.Solver.step(mut solver, mut s.net, bloodnet.layout.PLAY_STEP)
+    let done = bloodnet.layout.Solver.done(solver)
+    if done {
+        s.layout_solver = .None
+        s.layout_selection.clear()
+        s.layout_playing = false
+        s.layout_realign = false
+    } else {
+        s.layout_solver = .Some(solver)
+        State.schedule_layout_tick(mut s, mut cmds)
     }
 }
 
@@ -1089,9 +1264,9 @@ fn State.run_auto_layout(mut s: State, realign: bool) {
 /// undoable step. Returns false when no inscription moves.
 pub fn State.realign_selected_inscriptions(mut s: State) -> bool {
     let ids = s.selected_ids()
-    if !realign_changed(s.net, ids) { return false }
+    if !realign_changed(s.net, ids, s.cam.rotation) { return false }
     s.checkpoint()
-    apply_realign_offsets(mut s.net, ids)
+    apply_realign_offsets(mut s.net, ids, s.cam.rotation)
     true
 }
 
@@ -1171,7 +1346,8 @@ pub fn adjust_major_every(target: AdjustTarget) -> u64 {
 
 pub fn adjust_bounds(target: AdjustTarget) -> (f32, f32) {
     match target {
-        .ArcStroke | .NodeStroke => (bloodnet.model.EDGE_STROKE_MIN, bloodnet.model.EDGE_STROKE_MAX)
+        .ArcStroke => (bloodnet.model.EDGE_STROKE_MIN, bloodnet.model.EDGE_STROKE_MAX)
+        .NodeStroke => (bloodnet.model.NODE_STROKE_MIN, bloodnet.model.EDGE_STROKE_MAX)
         .ArcTip => (bloodnet.model.EDGE_TIP_MIN, bloodnet.model.EDGE_TIP_MAX)
     }
 }
@@ -1275,7 +1451,7 @@ pub fn State.toggle_inscription_flag(mut s: State, target: InscriptionRef, flag:
 }
 
 pub fn State.set_selected_node_stroke(mut s: State, width: f32) -> bool {
-    let clamped = std.num.clamp<f32>(width, bloodnet.model.EDGE_STROKE_MIN, bloodnet.model.EDGE_STROKE_MAX)
+    let clamped = std.num.clamp<f32>(width, bloodnet.model.NODE_STROKE_MIN, bloodnet.model.EDGE_STROKE_MAX)
     let ids = s.selected_ids()
     let any = false
     let changed = false
@@ -1424,7 +1600,7 @@ fn spacer_moves(p: bloodnet.model.Vec2, plan: SpacerPlan) -> bool {
 
 /// Translation applied to affected elements: forward by the vector, or backward in Shift mode.
 pub fn spacer_translation(plan: SpacerPlan) -> bloodnet.model.Vec2 {
-    if plan.behind { plan.delta.scale(-1.0) } else { plan.delta }
+    plan.delta
 }
 
 /// Ids of the nodes and waypointed arcs moved by a spacer vector.
@@ -1900,8 +2076,8 @@ pub fn State.paste(mut s: State, mode: PasteMode) -> bool {
         if orig.color != 0u8 { let _ = s.net.set_element_color(nid, orig.color) }
         let _ = s.net.set_node_stroke_width(nid, orig.stroke_w)
         let _ = s.net.set_node_fill(nid, orig.fill)
-        let label = if mode == .Relabel && orig.label.len() > 0u64 { next_free_label(s.net, "p") } else { orig.label.clone() }
-        if label.len() > 0u64 { s.net.set_label(nid, label) }
+        let label = if mode == .Relabel { next_free_label(s.net, "p") } else { orig.label.clone() }
+        s.net.set_label(nid, label)
         for j in 0..orig.inscriptions.len() {
             let ins = orig.inscriptions[j].clone()
             let _ = s.net.add_inscription(nid, ins.dx, ins.dy)
@@ -1921,8 +2097,8 @@ pub fn State.paste(mut s: State, mode: PasteMode) -> bool {
         if orig.color != 0u8 { let _ = s.net.set_element_color(nid, orig.color) }
         let _ = s.net.set_node_stroke_width(nid, orig.stroke_w)
         let _ = s.net.set_node_fill(nid, orig.fill)
-        let label = if mode == .Relabel && orig.label.len() > 0u64 { next_free_label(s.net, "t") } else { orig.label.clone() }
-        if label.len() > 0u64 { s.net.set_label(nid, label) }
+        let label = if mode == .Relabel { next_free_label(s.net, "t") } else { orig.label.clone() }
+        s.net.set_label(nid, label)
         for j in 0..orig.inscriptions.len() {
             let ins = orig.inscriptions[j].clone()
             let _ = s.net.add_inscription(nid, ins.dx, ins.dy)
@@ -2076,6 +2252,33 @@ pub fn on_left_down(mut s: State, x: f32, y: f32, clicks: u32, mods: ui.Mods) {
     s.drag = Drag.None
     let force_new = mods.ctrl || mods.cmd
     let toggle = force_new || mods.shift
+    // Resize handles sit on top of label/inscription hitboxes so bottom and side handles stay
+    // reachable even when a label or inscription overlaps them.
+    if s.tool == Tool.Select {
+        if resize_hit_selected(s, x, y) is .Some((selected, handle)) {
+            if s.net.node_box(selected) is .Some(box) {
+                // Modified clicks stay selection toggles instead of starting an edge.
+                if handle == .Center && !toggle {
+                    s.clear_inscriptions()
+                    s.connect_waypoints.clear()
+                    s.drag = Drag.ArcPress { source: selected, x, y, toggle: false, reverse: mods.opt, force_new, threshold: .CenterHandle }
+                    return
+                }
+                if handle != .Center {
+                    s.clear_inscriptions()
+                    s.resize_offsets.clear()
+                    for i in 0..s.net.inscription_count(selected) {
+                        if s.net.inscription_at(selected, i) is .Some(ins) {
+                            s.resize_offsets.push(bloodnet.model.Vec2.new(ins.dx, ins.dy))
+                        }
+                    }
+                    let anchor = box.position(handle)
+                    s.drag = Drag.Resize { id: selected, handle, original: box, grab_x: world.x - anchor.x, grab_y: world.y - anchor.y, proportional: mods.shift, pivot_center: mods.ctrl || mods.cmd, moved: false }
+                    return
+                }
+            }
+        }
+    }
     if s.tool == Tool.Select {
         if inscription_hit(s, x, y) is .Some(ref_) {
             if toggle {
@@ -2085,9 +2288,7 @@ pub fn on_left_down(mut s: State, x: f32, y: f32, clicks: u32, mods: ui.Mods) {
             // Inscriptions are edited by right-click; left-drag selects and moves them.
             s.prepare_inscription_drag(ref_)
             let .Some(ins) = s.net.inscription_at(ref_.owner, ref_.index) else { return }
-            let .Some(base) = bloodnet.view.inscription_base(s.net, ref_.owner) else { return }
-            let center = s.cam.to_screen(base)
-            let cur = bloodnet.model.Vec2.new(center.x + ins.dx * s.cam.zoom, center.y + ins.dy * s.cam.zoom)
+            let .Some(cur) = bloodnet.view.inscription_screen(s.net, s.cam, ref_.owner, ins, s.show_styles) else { return }
             s.drag = Drag.Inscription { owner: ref_.owner, index: ref_.index, grab_x: x - cur.x, grab_y: y - cur.y, press_x: x, press_y: y, moved: false }
             return
         }
@@ -2135,23 +2336,6 @@ pub fn on_left_down(mut s: State, x: f32, y: f32, clicks: u32, mods: ui.Mods) {
                     }
                     .Segment { arc, index, first, second, horizontal } => {
                         s.drag = Drag.Segment { arc, segment: index, first, second, horizontal, press_x: x, press_y: y, press_world: world, moved: false }
-                        return
-                    }
-                }
-            }
-        }
-        if s.tool == Tool.Select {
-            if resize_hit_selected(s, x, y) is .Some((selected, handle)) {
-                if s.net.node_box(selected) is .Some(box) {
-                    // Modified clicks stay selection toggles instead of starting an edge.
-                    if handle == .Center && !toggle {
-                        s.connect_waypoints.clear()
-                        s.drag = Drag.ArcPress { source: selected, x, y, toggle: false, reverse: mods.opt, force_new, threshold: .CenterHandle }
-                        return
-                    }
-                    if handle != .Center {
-                        let anchor = box.position(handle)
-                        s.drag = Drag.Resize { id: selected, handle, original: box, grab_x: world.x - anchor.x, grab_y: world.y - anchor.y, proportional: mods.shift, pivot_center: mods.ctrl || mods.cmd, moved: false }
                         return
                     }
                 }
@@ -2231,7 +2415,7 @@ priv fn label_hit_any(s: State, x: f32, y: f32) -> Option<bloodnet.model.NodeId>
         if bloodnet.app.Net.is_arc_id(s.net, id) { continue }
         let label = s.net.label_of(id).clone()
         if label.len() == 0u64 { continue }
-        let .Some((cx, ly)) = bloodnet.view.label_screen(s.net, s.cam, id) else { continue }
+        let .Some((cx, ly)) = bloodnet.view.label_screen(s.net, s.cam, id, s.show_styles) else { continue }
         let hw = bloodnet.view.label_text_width(label, s.show_styles, s.cam.zoom) * 0.5 + 4.0
         let size = bloodnet.view.label_display_size(s.show_styles, s.cam.zoom)
         let cy = ly + size * (8.0 / 14.0)
@@ -2325,7 +2509,7 @@ fn State.finish_creation(mut s: State) {
         .Place => s.net.add_sized_place(plan.pos, plan.half_w, plan.half_h)
         .Transition => s.net.add_sized_transition(plan.pos, plan.half_w, plan.half_h)
     }
-    s.net.set_label(id, next_label(s.net, if plan.kind == .Place { "p" } else { "t" }))
+    s.net.set_label(id, next_free_label(s.net, if plan.kind == .Place { "p" } else { "t" }))
     s.tool = if plan.kind == .Place { Tool.Place } else { Tool.Transition }
     s.select(.Some(id))
 }
@@ -2339,6 +2523,7 @@ fn State.finish_spacer(mut s: State) {
 }
 
 priv fn resize_hit_selected(s: State, x: f32, y: f32) -> Option<(bloodnet.model.NodeId, bloodnet.resize.ResizeHandle)> {
+    if !State.handles_visible(s) { return .None }
     let best_id: Option<bloodnet.model.NodeId> = .None
     let best_handle: Option<bloodnet.resize.ResizeHandle> = .None
     let best_d: f32 = 0.0
@@ -2371,6 +2556,7 @@ priv enum WaypointHit {
 }
 
 priv fn waypoint_hit(s: State, x: f32, y: f32) -> Option<WaypointHit> {
+    if !State.handles_visible(s) { return .None }
     let selected = s.selected_ids()
     let existing: Option<WaypointHit> = .None
     let existing_d: f32 = 0.0
@@ -2521,7 +2707,7 @@ fn State.finish_connection(mut s: State) {
             }
         }
         let id = if place { s.net.add_sized_place(plan.pos, hw, hh) } else { s.net.add_sized_transition(plan.pos, hw, hh) }
-        s.net.set_label(id, next_label(s.net, if place { "p" } else { "t" }))
+        s.net.set_label(id, next_free_label(s.net, if place { "p" } else { "t" }))
         new_target = .Some(id)
         let list: Vec<bloodnet.model.NodeId> = []
         list.push(id)
@@ -2621,24 +2807,19 @@ pub fn on_move(mut s: State, x: f32, y: f32) {
                 s.drag = Drag.Resize { id, handle, original, grab_x, grab_y, proportional, pivot_center, moved: true }
             }
             let .Some(kind) = s.net.node_kind(id) else { s.drag = Drag.None; return }
-            let prev_half_w = match s.net.node_box(id) {
-                .Some(box) => box.half_w
-                .None => original.half_w
-            }
-            let prev_half_h = match s.net.node_box(id) {
-                .Some(box) => box.half_h
-                .None => original.half_h
-            }
             let options = bloodnet.resize.ResizeOptions { proportional, pivot_center }
             let resized = bloodnet.resize.resize(kind, original, handle, target, options)
             let _ = s.net.set_node_box(id, resized.center, resized.half_w, resized.half_h)
-            let sx = resized.half_w / std.num.max<f32>(prev_half_w, 0.0001)
-            let sy = resized.half_h / std.num.max<f32>(prev_half_h, 0.0001)
-            if sx != 1.0 || sy != 1.0 {
-                for i in 0..s.net.inscription_count(id) {
-                    let .Some(ins) = s.net.inscription_at(id, i) else { continue }
-                    let _ = s.net.set_inscription_offset(id, i, ins.dx * sx, ins.dy * sy)
-                }
+            // Scale inscription offsets from the drag-start snapshot by half the *total*
+            // resize factor so the result is independent of how many pointer moves arrive.
+            let sx = resized.half_w / std.num.max<f32>(original.half_w, 0.0001)
+            let sy = resized.half_h / std.num.max<f32>(original.half_h, 0.0001)
+            let dsx = 1.0 + (sx - 1.0) * 0.5
+            let dsy = 1.0 + (sy - 1.0) * 0.5
+            for i in 0..s.resize_offsets.len() {
+                if i >= s.net.inscription_count(id) { break }
+                let base = s.resize_offsets[i]
+                let _ = s.net.set_inscription_offset(id, i, base.x * dsx, base.y * dsy)
             }
         }
         Drag.Segment { arc, segment, first, second, horizontal, press_x, press_y, press_world, moved } => {
@@ -2697,7 +2878,8 @@ pub fn on_move(mut s: State, x: f32, y: f32) {
             let .Some(base) = bloodnet.view.inscription_base(s.net, owner) else { s.drag = Drag.None; return }
             let center = s.cam.to_screen(base)
             let zoom = std.num.max<f32>(s.cam.zoom, 0.0001)
-            let target = grid(bloodnet.model.Vec2.new((x - grab_x - center.x) / zoom, (y - grab_y - center.y) / zoom), s.snap)
+            let shown = grid(bloodnet.model.Vec2.new((x - grab_x - center.x) / zoom, (y - grab_y - center.y) / zoom), s.snap)
+            let target = bloodnet.view.inscription_stored_offset(s.net, owner, shown.x, shown.y, s.show_styles)
             let dx = target.x
             let dy = target.y
             if !moved {
@@ -2897,7 +3079,9 @@ pub fn on_key(mut s: State, key: ui.KeyIn, mods: ui.Mods) -> Option<InscriptionR
             else { s.label_editing = false }
         }
         ui.KeyIn.Escape => {
-            if s.panel_edit is .Some(_) {
+            if s.open_inscription_picker is .Some(_) {
+                s.open_inscription_picker = .None
+            } else if s.panel_edit is .Some(_) {
                 s.cancel_panel_edit()
             } else if s.label_editing {
                 s.cancel_label_edit()
@@ -2958,6 +3142,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             State.finish_panel_edit(mut s)
             State.finish_inline_edit(mut s)
             if panel_hit(s, vp_w, vp_h, x, y) { return move cmds }
+            if button == ui.Button.Left || button == ui.Button.Right { State.cancel_layout(mut s) }
             if button == ui.Button.Left {
                 on_left_down(mut s, x, y, clicks, mods)
                 if s.label_editing {
@@ -3027,6 +3212,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.vp_w = vp_w
             s.vp_h = vp_h
             s.apply_fit_if_pending()
+            State.cancel_layout(mut s)
             State.finish_panel_edit(mut s)
             State.finish_inline_edit(mut s)
             s.drag = .Toolbar { kind, start_x: x, start_y: y, x, y, moved: false }
@@ -3056,6 +3242,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.vp_w = vp_w
             s.vp_h = vp_h
             s.apply_fit_if_pending()
+            State.cancel_layout(mut s)
             let focus = on_key(mut s, key, mods)
             if focus is .Some(ref_) && s.label_editing {
                 cmds.focus(inscription_field_id(ref_.owner, ref_.index))
@@ -3098,6 +3285,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.show_inscriptions = !s.show_inscriptions
             if !s.show_inscriptions && s.label_editing && s.edit_inscription.is_some() { s.commit_label_edit() }
         }
+        Msg.ToggleWarnings => { s.show_warnings = !s.show_warnings }
         Msg.ToggleStyles => {
             s.show_styles = !s.show_styles
             if !s.show_styles { s.open_inscription_picker = .None }
@@ -3181,6 +3369,12 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.fit_pending = true
         }
         Msg.AutoLayout => s.run_auto_layout(false)
+        Msg.ToggleAutoLayout => State.toggle_auto_layout(mut s, false, mut cmds)
+        Msg.ToggleAutoLayoutInscriptions => State.toggle_auto_layout(mut s, true, mut cmds)
+        Msg.AutoLayoutTick => {
+            s.layout_tick_pending = false
+            if s.layout_playing { State.layout_step(mut s, mut cmds) }
+        }
         Msg.AutoLayoutInscriptions => s.run_auto_layout(true)
         Msg.LabelEdit { text } => {
             s.apply_label_text(text)
@@ -3304,10 +3498,16 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.new_inscription_for = .None
             s.new_inscription_draft = ""
         }
-        Msg.ToggleInscriptionPicker { picker } => {
+        Msg.ToggleInscriptionPicker { picker, anchor } => {
             if !s.show_styles { return move cmds }
-            s.open_inscription_picker = if s.open_inscription_picker == .Some(picker) { .None } else { .Some(picker) }
+            if s.open_inscription_picker == .Some(picker) {
+                s.open_inscription_picker = .None
+            } else {
+                s.open_inscription_picker = .Some(picker)
+                s.inscription_picker_anchor = anchor
+            }
         }
+        Msg.CloseInscriptionPicker => { s.open_inscription_picker = .None }
         Msg.SetInscriptionFontSize { target, size } => {
             if !s.show_styles { return move cmds }
             let _ = s.set_inscription_font_size(target, size)
@@ -3338,20 +3538,9 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         Msg.SetArcStyle { style } => { let _ = s.set_selected_arc_style(style) }
         Msg.ReverseArc => {
             let .Some(id) = s.selection else { return move cmds }
-            // Check validity first so a refused reversal leaves no undo step.
-            let can = for a in s.net.arcs {
-                if a.id == id {
-                    let ok = true
-                    for other in s.net.arcs {
-                        if other.id != id && other.from == a.to && other.to == a.from { ok = false }
-                    }
-                    break ok
-                }
-            } else { false }
-            if can {
-                s.checkpoint()
-                let _ = s.net.reverse_arc(id)
-            }
+            if s.net.find_arc(id) is .None { return move cmds }
+            s.checkpoint()
+            let _ = s.net.reverse_arc(id)
         }
         Msg.SetSelectionColor { color } => { if s.show_styles { let _ = s.set_selection_color(color) } }
         Msg.SetArcSelectionColor { color } => { if s.show_styles { let _ = s.set_selected_arc_color(color) } }

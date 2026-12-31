@@ -145,7 +145,7 @@ test "auto layout message is undoable and skipped for an empty net" {
     let .Some(a) = s.net.node_pos(p) else { assert false; return }
     let .Some(b) = s.net.node_pos(t) else { assert false; return }
     assert bloodnet.model.Vec2.dist(a, b) > 100.0
-    assert s.undo.len() == 1 && s.fit_pending
+    assert s.undo.len() == 1 && !s.fit_pending
     s.undo_step()
     assert s.net.node_pos(p) == .Some(bloodnet.model.Vec2.new(0.0, 0.0))
     assert s.net.node_pos(t) == .Some(bloodnet.model.Vec2.new(20.0, 0.0))
@@ -184,4 +184,135 @@ priv fn send_auto_layout(mut s: bloodnet.app.State) {
     let cmds = ui.Cmds.new<bloodnet.app.Msg>()
     let cmds = bloodnet.app.on(mut s, bloodnet.app.Msg.AutoLayout, cmds)
     let _ = cmds
+}
+
+test "auto layout toggle plays incremental iterations, pauses and resumes" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(20.0, 0.0))
+    let _ = s.net.add_arc(p, t)
+    let cmds = ui.Cmds.new<bloodnet.app.Msg>()
+    let cmds = bloodnet.app.on(mut s, bloodnet.app.Msg.ToggleAutoLayout, cmds)
+    assert s.layout_playing
+    assert s.undo.len() == 1u64
+    assert ui.Cmds.len(cmds) == 1u64
+    let _ = cmds
+    let .Some(first) = s.net.node_pos(p) else { assert false; return }
+    assert first != bloodnet.model.Vec2.new(0.0, 0.0)
+    let cmds2 = ui.Cmds.new<bloodnet.app.Msg>()
+    let cmds2 = bloodnet.app.on(mut s, bloodnet.app.Msg.AutoLayoutTick, cmds2)
+    let _ = cmds2
+    let .Some(second) = s.net.node_pos(p) else { assert false; return }
+    assert second != first
+    // Pausing keeps the solver for resume and does not add a checkpoint.
+    let cmds3 = ui.Cmds.new<bloodnet.app.Msg>()
+    let cmds3 = bloodnet.app.on(mut s, bloodnet.app.Msg.ToggleAutoLayout, cmds3)
+    let _ = cmds3
+    assert !s.layout_playing && s.undo.len() == 1u64
+    let paused = s.net.node_pos(p)
+    let cmds4 = ui.Cmds.new<bloodnet.app.Msg>()
+    let cmds4 = bloodnet.app.on(mut s, bloodnet.app.Msg.AutoLayoutTick, cmds4)
+    let _ = cmds4
+    assert s.net.node_pos(p) == paused
+    // Resuming continues without a new checkpoint, then runs to completion.
+    let cmds5 = ui.Cmds.new<bloodnet.app.Msg>()
+    let cmds5 = bloodnet.app.on(mut s, bloodnet.app.Msg.ToggleAutoLayout, cmds5)
+    let _ = cmds5
+    assert s.layout_playing && s.undo.len() == 1u64
+    for _ in 0..80u64 {
+        if !s.layout_playing { break }
+        let step_cmds = ui.Cmds.new<bloodnet.app.Msg>()
+        let step_cmds = bloodnet.app.on(mut s, bloodnet.app.Msg.AutoLayoutTick, step_cmds)
+        let _ = step_cmds
+    }
+    assert !s.layout_playing && !s.fit_pending
+    let .Some(a) = s.net.node_pos(p) else { assert false; return }
+    let .Some(b) = s.net.node_pos(t) else { assert false; return }
+    assert bloodnet.model.Vec2.dist(a, b) > 100.0
+    assert s.undo.len() == 1u64
+    s.undo_step()
+    assert s.net.node_pos(p) == .Some(bloodnet.model.Vec2.new(0.0, 0.0))
+}
+
+test "user interaction cancels the playing auto layout" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(20.0, 0.0))
+    let _ = s.net.add_arc(p, t)
+    let cmds = ui.Cmds.new<bloodnet.app.Msg>()
+    let cmds = bloodnet.app.on(mut s, bloodnet.app.Msg.ToggleAutoLayout, cmds)
+    let _ = cmds
+    assert s.layout_playing
+    let cmds2 = ui.Cmds.new<bloodnet.app.Msg>()
+    let cmds2 = bloodnet.app.on(mut s, bloodnet.app.Msg.Key { key: ui.KeyIn.Delete, mods: ui.Mods {}, vp_w: 800.0, vp_h: 600.0 }, cmds2)
+    let _ = cmds2
+    assert !s.layout_playing
+    let pos = s.net.node_pos(p)
+    let cmds3 = ui.Cmds.new<bloodnet.app.Msg>()
+    let cmds3 = bloodnet.app.on(mut s, bloodnet.app.Msg.AutoLayoutTick, cmds3)
+    let _ = cmds3
+    assert s.net.node_pos(p) == pos
+}
+
+test "animated auto layout with inscriptions realigns at the start" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(20.0, 0.0))
+    let _ = s.net.add_arc(p, t)
+    let _ = s.net.add_inscription(p, 100.0, 100.0)
+    let _ = s.net.set_inscription_text(p, 0u64, "tok")
+    let cmds = ui.Cmds.new<bloodnet.app.Msg>()
+    let cmds = bloodnet.app.on(mut s, bloodnet.app.Msg.ToggleAutoLayoutInscriptions, cmds)
+    let _ = cmds
+    assert s.layout_playing && s.layout_realign
+    // Realignment happens immediately when playback begins, before layout iterations run.
+    let .Some(start_ins) = s.net.inscription_at(p, 0u64) else { assert false; return }
+    assert (start_ins.dx + 12.6).abs() < 0.01 && (start_ins.dy - 47.1).abs() < 0.01
+    for _ in 0..100u64 {
+        if !s.layout_playing { break }
+        let tick_cmds = ui.Cmds.new<bloodnet.app.Msg>()
+        let tick_cmds = bloodnet.app.on(mut s, bloodnet.app.Msg.AutoLayoutTick, tick_cmds)
+        let _ = tick_cmds
+    }
+    assert !s.layout_playing
+    let .Some(pos) = s.net.node_pos(p) else { assert false; return }
+    assert pos != bloodnet.model.Vec2.new(0.0, 0.0)
+    let .Some(ins) = s.net.inscription_at(p, 0u64) else { assert false; return }
+    assert (ins.dx + 12.6).abs() < 0.01 && (ins.dy - 47.1).abs() < 0.01
+    assert s.undo.len() == 1u64
+    s.undo_step()
+    assert s.net.node_pos(p) == .Some(bloodnet.model.Vec2.new(0.0, 0.0))
+    let .Some(restored) = s.net.inscription_at(p, 0u64) else { assert false; return }
+    assert restored.dx == 100.0 && restored.dy == 100.0
+}
+
+test "the two layout play buttons switch mode and pause independently" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(20.0, 0.0))
+    let _ = s.net.add_arc(p, t)
+    let c1 = ui.Cmds.new<bloodnet.app.Msg>()
+    let c1 = bloodnet.app.on(mut s, bloodnet.app.Msg.ToggleAutoLayout, c1)
+    let _ = c1
+    assert s.layout_playing && !s.layout_realign
+    let c2 = ui.Cmds.new<bloodnet.app.Msg>()
+    let c2 = bloodnet.app.on(mut s, bloodnet.app.Msg.ToggleAutoLayoutInscriptions, c2)
+    let _ = c2
+    assert s.layout_playing && s.layout_realign
+    let c3 = ui.Cmds.new<bloodnet.app.Msg>()
+    let c3 = bloodnet.app.on(mut s, bloodnet.app.Msg.ToggleAutoLayout, c3)
+    let _ = c3
+    assert s.layout_playing && !s.layout_realign
+    let c4 = ui.Cmds.new<bloodnet.app.Msg>()
+    let c4 = bloodnet.app.on(mut s, bloodnet.app.Msg.ToggleAutoLayout, c4)
+    let _ = c4
+    assert !s.layout_playing
 }

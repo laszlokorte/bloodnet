@@ -300,6 +300,67 @@ pub fn arc_midpoint(n: bloodnet.model.Net, a: bloodnet.model.Arc) -> Option<bloo
     .Some(polyline_midpoint(route.points))
 }
 
+/// Estimated midpoint direction data for an arc's route: the midpoint position, unit tangent
+/// and the turn vector (change in tangent) pointing toward the inside of the curve.
+@derive(Copy, Eq, Show)
+pub struct ArcMidFrame {
+    pub pos: bloodnet.model.Vec2
+    pub tangent: bloodnet.model.Vec2
+    pub bend: bloodnet.model.Vec2
+}
+
+priv fn normalize_vec(v: bloodnet.model.Vec2) -> bloodnet.model.Vec2 {
+    let len = bloodnet.model.Vec2.length(v)
+    if len > 0.000001 { return bloodnet.model.Vec2.new(v.x / len, v.y / len) }
+    bloodnet.model.Vec2.new(1.0, 0.0)
+}
+
+priv fn polyline_total_len(points: Vec<bloodnet.model.Vec2>) -> f32 {
+    let total: f32 = 0.0
+    for i in 1..points.len() { total += bloodnet.model.Vec2.dist(points[i - 1u64], points[i]) }
+    total
+}
+
+priv fn polyline_point_at(points: Vec<bloodnet.model.Vec2>, target: f32) -> bloodnet.model.Vec2 {
+    if points.is_empty() { return bloodnet.model.Vec2.new(0.0, 0.0) }
+    if target <= 0.0 { return points[0] }
+    let remaining = target
+    for i in 1..points.len() {
+        let a = points[i - 1u64]
+        let b = points[i]
+        let seg = bloodnet.model.Vec2.dist(a, b)
+        if seg <= 0.000001 { continue }
+        if remaining <= seg {
+            let t = remaining / seg
+            return bloodnet.model.Vec2.new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
+        }
+        remaining -= seg
+    }
+    points[points.len() - 1u64]
+}
+
+/// Estimates the midpoint, tangent and bend of an arc route at half its length.
+pub fn arc_mid_frame(n: bloodnet.model.Net, a: bloodnet.model.Arc) -> Option<ArcMidFrame> {
+    let .Some(route) = bloodnet.view.arc_route(n, a) else { return .None }
+    let points = route.points
+    if points.len() < 2u64 { return .None }
+    let total = bloodnet.view.polyline_total_len(points)
+    if !(total > 0.0001) {
+        return .Some(ArcMidFrame { pos: points[0], tangent: bloodnet.model.Vec2.new(1.0, 0.0), bend: bloodnet.model.Vec2.new(0.0, 0.0) })
+    }
+    let half = total * 0.5
+    let pos = bloodnet.view.polyline_point_at(points, half)
+    let delta = std.num.min<f32>(std.num.max<f32>(total * 0.02, 0.5), total * 0.25)
+    let a0 = bloodnet.view.polyline_point_at(points, std.num.max<f32>(half - delta * 2.0, 0.0))
+    let a1 = bloodnet.view.polyline_point_at(points, std.num.max<f32>(half - delta, 0.0))
+    let b0 = bloodnet.view.polyline_point_at(points, std.num.min<f32>(half + delta, total))
+    let b1 = bloodnet.view.polyline_point_at(points, std.num.min<f32>(half + delta * 2.0, total))
+    let ta = bloodnet.view.normalize_vec(a1.sub(a0))
+    let tb = bloodnet.view.normalize_vec(b1.sub(b0))
+    let tm = bloodnet.view.normalize_vec(b0.sub(a1))
+    .Some(ArcMidFrame { pos, tangent: tm, bend: tb.sub(ta) })
+}
+
 /// World-space anchor of an owner's local coordinate system: node center or arc midpoint.
 pub fn inscription_base(n: bloodnet.model.Net, owner: bloodnet.model.NodeId) -> Option<bloodnet.model.Vec2> {
     if n.find_place(owner) is .Some(p) { return .Some(p.pos) }
@@ -312,6 +373,18 @@ pub fn inscription_base(n: bloodnet.model.Net, owner: bloodnet.model.NodeId) -> 
 pub fn inscription_world(n: bloodnet.model.Net, owner: bloodnet.model.NodeId, ins: bloodnet.model.Inscription) -> Option<bloodnet.model.Vec2> {
     let .Some(base) = inscription_base(n, owner) else { return .None }
     .Some(bloodnet.model.Vec2.new(base.x + ins.dx, base.y + ins.dy))
+}
+
+/// World-space displayed position of an inscription, with styled-mode stroke compensation.
+pub fn inscription_world_styled(
+    n: bloodnet.model.Net,
+    owner: bloodnet.model.NodeId,
+    ins: bloodnet.model.Inscription,
+    styled: bool,
+) -> Option<bloodnet.model.Vec2> {
+    let .Some(base) = bloodnet.view.inscription_base(n, owner) else { return .None }
+    let off = bloodnet.view.inscription_display_offset(n, owner, ins.dx, ins.dy, styled)
+    .Some(bloodnet.model.Vec2.new(base.x + off.x, base.y + off.y))
 }
 
 
@@ -414,11 +487,58 @@ pub fn unrotate_offset(origin: bloodnet.model.Vec2, x: f32, y: f32, rad: f32) ->
     bloodnet.model.Vec2.new(dx * c + dy * s, -dx * s + dy * c)
 }
 
+/// Half the stroke width of an element in world units, used to push labels and inscriptions
+/// outside the drawn stroke in styled mode.
+pub fn owner_stroke_half(n: bloodnet.model.Net, owner: bloodnet.model.NodeId) -> f32 {
+    if n.find_place(owner) is .Some(p) { return std.num.max<f32>(p.stroke_w, 0.0) * 0.5 }
+    if n.find_transition(owner) is .Some(t) { return std.num.max<f32>(t.stroke_w, 0.0) * 0.5 }
+    if n.find_arc(owner) is .Some(a) { return std.num.max<f32>(a.stroke_w, 0.0) * 0.5 }
+    0.0
+}
+
+/// World-space displayed offset of an inscription from its owner anchor. In styled mode the
+/// offset is pushed radially outward by half the owner's stroke width so text keeps its gap
+/// outside the drawn stroke.
+pub fn inscription_display_offset(
+    n: bloodnet.model.Net,
+    owner: bloodnet.model.NodeId,
+    dx: f32,
+    dy: f32,
+    styled: bool,
+) -> bloodnet.model.Vec2 {
+    if !styled { return bloodnet.model.Vec2.new(dx, dy) }
+    let half = bloodnet.view.owner_stroke_half(n, owner)
+    if !(half > 0.0) { return bloodnet.model.Vec2.new(dx, dy) }
+    let len = std.f32.sqrt(dx * dx + dy * dy)
+    if !(len > 0.0001) { return bloodnet.model.Vec2.new(dx, dy) }
+    let k = (len + half) / len
+    bloodnet.model.Vec2.new(dx * k, dy * k)
+}
+
+/// Inverse of `inscription_display_offset`: converts a desired displayed offset back into the
+/// stored offset used while dragging inscriptions.
+pub fn inscription_stored_offset(
+    n: bloodnet.model.Net,
+    owner: bloodnet.model.NodeId,
+    dx: f32,
+    dy: f32,
+    styled: bool,
+) -> bloodnet.model.Vec2 {
+    if !styled { return bloodnet.model.Vec2.new(dx, dy) }
+    let half = bloodnet.view.owner_stroke_half(n, owner)
+    if !(half > 0.0) { return bloodnet.model.Vec2.new(dx, dy) }
+    let len = std.f32.sqrt(dx * dx + dy * dy)
+    if len <= half + 0.0001 { return bloodnet.model.Vec2.new(0.0, 0.0) }
+    let k = (len - half) / len
+    bloodnet.model.Vec2.new(dx * k, dy * k)
+}
+
 /// Screen-space top-center anchor for a node's label.
 pub fn label_screen(
     n: bloodnet.model.Net,
     t: bloodnet.model.Transform,
     id: bloodnet.model.NodeId,
+    styled: bool,
 ) -> Option<(f32, f32)> {
     let (pos, extent) = if n.find_place(id) is .Some(p) {
         let co = std.f32.cos(t.rotation).abs()
@@ -430,22 +550,26 @@ pub fn label_screen(
         let .Some(tr) = n.find_transition(id) else { return .None }
         (tr.pos, tr.half_w * std.f32.sin(t.rotation).abs() + tr.half_h * std.f32.cos(t.rotation).abs())
     }
+    let stroke_pad = if styled { bloodnet.view.owner_stroke_half(n, id) } else { 0.0 }
     let center = t.to_screen(pos)
-    .Some((center.x, center.y + extent * t.zoom + 12.0))
+    .Some((center.x, center.y + (extent + stroke_pad) * t.zoom + 12.0))
 }
 
 /// Screen-space left-edge anchor of an inscription's text. Stored offsets stay screen-oriented
 /// relative to the owner anchor, so an inscription below a node remains below it on screen
-/// while the camera rotates.
+/// while the camera rotates. In styled mode the offset is pushed outward by half the owner's
+/// stroke width.
 pub fn inscription_screen(
     n: bloodnet.model.Net,
     cam: bloodnet.model.Transform,
     owner: bloodnet.model.NodeId,
     ins: bloodnet.model.Inscription,
+    styled: bool,
 ) -> Option<bloodnet.model.Vec2> {
     let .Some(base) = bloodnet.view.inscription_base(n, owner) else { return .None }
     let center = cam.to_screen(base)
-    .Some(bloodnet.model.Vec2.new(center.x + ins.dx * cam.zoom, center.y + ins.dy * cam.zoom))
+    let off = bloodnet.view.inscription_display_offset(n, owner, ins.dx, ins.dy, styled)
+    .Some(bloodnet.model.Vec2.new(center.x + off.x * cam.zoom, center.y + off.y * cam.zoom))
 }
 
 /// Visibility/style flags for inscription layout.
@@ -473,7 +597,7 @@ pub fn inscription_layout(
     if view.styled {
         for i in 0..count {
             let .Some(ins) = n.inscription_at(owner, i) else { continue }
-            if bloodnet.view.inscription_screen(n, cam, owner, ins) is .Some(pos) { out.push(pos) }
+            if bloodnet.view.inscription_screen(n, cam, owner, ins, true) is .Some(pos) { out.push(pos) }
         }
         return out
     }
@@ -491,7 +615,7 @@ pub fn inscription_layout(
         left = screen.x - block_w * 0.5
         top = screen.y - count.to_f32() * PLAIN_INSCRIPTION_LINE * 0.5
     } else {
-        let .Some((cx, ly)) = bloodnet.view.label_screen(n, cam, owner) else { return out }
+        let .Some((cx, ly)) = bloodnet.view.label_screen(n, cam, owner, false) else { return out }
         let has_label = view.label_visible && n.label_of(owner).len() > 0u64
         left = cx - block_w * 0.5
         top = ly + if has_label { 22.0 } else { 0.0 }
