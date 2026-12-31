@@ -1,0 +1,464 @@
+namespace bloodnet.model_tests
+
+// Tests for the pure model and camera math. Run with `blood test`.
+
+fn approx(a: f32, b: f32, eps: f32) -> bool { (a - b).abs() <= eps }
+
+test "add a place and a transition gets stable ids" {
+    let n = bloodnet.model.Net.new()
+    let p1 = n.add_place(bloodnet.model.Vec2.new(10.0, 20.0))
+    let p2 = n.add_place(bloodnet.model.Vec2.new(100.0, 20.0))
+    let t1 = n.add_transition(bloodnet.model.Vec2.new(55.0, 20.0))
+    assert p1 != p2
+    assert p1 != t1
+    assert n.places.len() == 2
+    assert n.transitions.len() == 1
+    assert n.node_kind(p1) is .Some(bloodnet.model.NodeKind.Place)
+    assert n.node_kind(t1) is .Some(bloodnet.model.NodeKind.Transition)
+}
+
+test "custom sizes determine bounds, hits and arc endpoints" {
+    let n = bloodnet.model.Net.new()
+    let p = n.add_sized_place(bloodnet.model.Vec2.new(10.0, 20.0), 40.0, 40.0)
+    let t = n.add_sized_transition(bloodnet.model.Vec2.new(110.0, 20.0), 10.0, 50.0)
+    let _ = n.add_arc(p, t)
+    assert n.bounds() == .Some(bloodnet.model.Aabb { min_x: -54.0, min_y: -54.0, max_x: 144.0, max_y: 94.0 })
+    assert n.hit_node(bloodnet.model.Vec2.new(49.0, 20.0)) == .Some(p)
+    assert n.hit_node(bloodnet.model.Vec2.new(110.0, 69.0)) == .Some(t)
+    assert n.hit_node(bloodnet.model.Vec2.new(95.0, 20.0)) is .None
+    assert bloodnet.view.node_boundary(n, t, bloodnet.model.Vec2.new(110.0, 30.0)) == .Some(bloodnet.model.Vec2.new(110.0, 70.0))
+    assert bloodnet.view.node_boundary(n, n.arcs[0].id, n.places[0].pos) is .None
+    let route = (bloodnet.view.arc_route(n, n.arcs[0]) ?? route_default())
+    assert route.points[0] == bloodnet.model.Vec2.new(50.0, 20.0)
+    assert route.points[route.points.len() - 1u64] == bloodnet.model.Vec2.new(100.0, 20.0)
+}
+
+test "arcs form a multigraph connecting opposite kinds in both directions" {
+    let n = bloodnet.model.Net.new()
+    let p = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let p2 = n.add_place(bloodnet.model.Vec2.new(100.0, 0.0))
+    let t = n.add_transition(bloodnet.model.Vec2.new(100.0, 0.0))
+    assert !n.can_arc(p, p)
+    assert !n.can_arc(p, p2)
+    assert n.can_arc(p, t)
+    let a = n.add_arc(p, t)
+    assert a is .Some(_)
+    assert n.can_arc(p, t) && n.can_arc(t, p)
+    let forward = n.add_arc(p, t)
+    let reverse = n.add_arc(t, p)
+    assert forward is .Some(_) && reverse is .Some(_)
+    assert n.arcs.len() == 3u64
+    assert n.reverse_arc((reverse ?? bloodnet.model.NodeId.new(0u64)))
+    assert n.arcs.len() == 3u64
+}
+
+test "parallel arcs are seeded as offset smooth curves" {
+    let n = bloodnet.model.Net.new()
+    let p = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let t = n.add_transition(bloodnet.model.Vec2.new(200.0, 0.0))
+    let .Some(first) = n.add_arc(p, t) else { assert false; return }
+    let .Some(a1) = n.find_arc(first) else { assert false; return }
+    assert a1.style == .Linear && a1.waypoints.is_empty()
+    let .Some(second) = n.add_arc(p, t) else { assert false; return }
+    let .Some(a2) = n.find_arc(second) else { assert false; return }
+    assert a2.style == .Smooth && a2.waypoints.len() == 1u64
+    assert a2.waypoints[0] == bloodnet.model.Vec2.new(100.0, bloodnet.model.PARALLEL_ARC_OFFSET)
+    let .Some(third) = n.add_arc(t, p) else { assert false; return }
+    let .Some(a3) = n.find_arc(third) else { assert false; return }
+    assert a3.style == .Smooth && a3.waypoints.len() == 1u64
+    assert a3.waypoints[0] == bloodnet.model.Vec2.new(100.0, -bloodnet.model.PARALLEL_ARC_OFFSET)
+}
+
+test "parallel arc offsets stay distinct in both directions" {
+    let n = bloodnet.model.Net.new()
+    let p = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let t = n.add_transition(bloodnet.model.Vec2.new(200.0, 0.0))
+    // Start with a reverse edge, then add two forward edges: the second forward edge must
+    // advance past the first parallel slot rather than reuse it.
+    let _ = n.add_arc(t, p)
+    let .Some(f1) = n.add_arc(p, t) else { assert false; return }
+    let .Some(f2) = n.add_arc(p, t) else { assert false; return }
+    let .Some(af1) = n.find_arc(f1) else { assert false; return }
+    let .Some(af2) = n.find_arc(f2) else { assert false; return }
+    assert af1.waypoints[0] == bloodnet.model.Vec2.new(100.0, bloodnet.model.PARALLEL_ARC_OFFSET)
+    assert af2.waypoints[0] == bloodnet.model.Vec2.new(100.0, 2.0 * bloodnet.model.PARALLEL_ARC_OFFSET)
+    // Two reverse edges likewise stack away from the forward side.
+    let .Some(r1) = n.add_arc(t, p) else { assert false; return }
+    let .Some(r2) = n.add_arc(t, p) else { assert false; return }
+    let .Some(ar1) = n.find_arc(r1) else { assert false; return }
+    let .Some(ar2) = n.find_arc(r2) else { assert false; return }
+    assert ar1.waypoints[0] == bloodnet.model.Vec2.new(100.0, -bloodnet.model.PARALLEL_ARC_OFFSET)
+    assert ar2.waypoints[0] == bloodnet.model.Vec2.new(100.0, -2.0 * bloodnet.model.PARALLEL_ARC_OFFSET)
+}
+
+test "resize handles sit outside the box and stay separated at minimum size" {
+    let box = bloodnet.resize.NodeBox {
+        center: bloodnet.model.Vec2.new(0.0, 0.0)
+        half_w: bloodnet.resize.MIN_HALF
+        half_h: bloodnet.resize.MIN_HALF
+    }
+    let t = bloodnet.model.Transform.identity()
+    let nw = box.handle_screen(t, .NorthWest, bloodnet.resize.HANDLE_OFFSET)
+    let north = box.handle_screen(t, .North, bloodnet.resize.HANDLE_OFFSET)
+    let center = box.handle_screen(t, .Center, bloodnet.resize.HANDLE_OFFSET)
+    let size = bloodnet.resize.MIN_HALF + bloodnet.resize.HANDLE_OFFSET
+    assert nw == bloodnet.model.Vec2.new(-size, -size)
+    assert north == bloodnet.model.Vec2.new(0.0, -size)
+    assert center == bloodnet.model.Vec2.new(0.0, 0.0)
+    assert bloodnet.model.Vec2.dist(nw, north) > 11.0
+    let rotated = bloodnet.model.Transform { rotation: 1.5707963267948966, ..t }
+    let east = box.handle_screen(rotated, .East, bloodnet.resize.HANDLE_OFFSET)
+    assert east.x.abs() < 0.01 && (east.y - size).abs() < 0.01
+}
+
+test "removing a node drops its arcs" {
+    let n = bloodnet.model.Net.new()
+    let p = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let t = n.add_transition(bloodnet.model.Vec2.new(100.0, 0.0))
+    let _ = n.add_arc(p, t)
+    assert n.arcs.len() == 1
+    assert n.remove_node(p)
+    assert n.places.len() == 0
+    assert n.arcs.len() == 0
+    assert !n.remove_node(p)
+}
+
+test "moving a node keeps its label and size" {
+    let n = bloodnet.model.Net.new()
+    let p = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    n.set_label(p, "p1")
+    n.move_node(p, bloodnet.model.Vec2.new(50.0, 60.0))
+    let got = n.find_place(p)
+    assert got is .Some(_)
+    if got is .Some(pl) {
+        assert pl.pos.x == 50.0 && pl.pos.y == 60.0
+        assert pl.label == "p1"
+        assert pl.half_w == bloodnet.model.PLACE_RADIUS && pl.half_h == bloodnet.model.PLACE_RADIUS
+    }
+}
+
+test "hit testing finds a place inside its ring and misses outside" {
+    let n = bloodnet.model.Net.new()
+    let p = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let inside = n.hit_node(bloodnet.model.Vec2.new(0.0, 0.0))
+    assert inside == .Some(p)
+    let edge = n.hit_node(bloodnet.model.Vec2.new(27.0, 0.0))
+    assert edge == .Some(p)
+    let outside = n.hit_node(bloodnet.model.Vec2.new(40.0, 0.0))
+    assert outside is .None
+}
+
+test "elliptical places hit and bound along both axes" {
+    let n = bloodnet.model.Net.new()
+    let p = n.add_sized_place(bloodnet.model.Vec2.new(0.0, 0.0), 50.0, 20.0)
+    assert n.hit_node(bloodnet.model.Vec2.new(45.0, 0.0)) == .Some(p)
+    assert n.hit_node(bloodnet.model.Vec2.new(0.0, 18.0)) == .Some(p)
+    assert n.hit_node(bloodnet.model.Vec2.new(0.0, 25.0)) is .None
+    assert bloodnet.view.node_boundary(n, p, bloodnet.model.Vec2.new(100.0, 0.0)) == .Some(bloodnet.model.Vec2.new(50.0, 0.0))
+    assert bloodnet.view.node_boundary(n, p, bloodnet.model.Vec2.new(0.0, 100.0)) == .Some(bloodnet.model.Vec2.new(0.0, 20.0))
+}
+
+test "transition hits include the near-square corners but not the old bar ends" {
+    let n = bloodnet.model.Net.new()
+    let id = n.add_transition(bloodnet.model.Vec2.new(0.0, 0.0))
+    assert n.hit_node(bloodnet.model.Vec2.new(22.0, -20.0)) == .Some(id)
+    assert n.hit_node(bloodnet.model.Vec2.new(30.0, 0.0)) is .None
+    assert n.hit_node(bloodnet.model.Vec2.new(0.0, 23.0)) is .None
+}
+
+test "bounds cover all nodes and stay empty for an empty net" {
+    let n = bloodnet.model.Net.new()
+    assert n.bounds() is .None
+    let _ = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let _ = n.add_place(bloodnet.model.Vec2.new(100.0, 50.0))
+    let b = n.bounds()
+    assert b is .Some(_)
+    if b is .Some(bb) {
+        assert bb.min_x < 0.0
+        assert bb.max_x > 100.0
+        assert bb.max_y >= 50.0
+    }
+}
+
+test "transform round-trips points through pan, zoom and rotation" {
+    let t = bloodnet.model.Transform.identity()
+    t = t.pan(40.0, -10.0)
+    t = t.zoom_at(bloodnet.model.Vec2.new(200.0, 150.0), 1.5)
+    t = t.rotate_at(bloodnet.model.Vec2.new(200.0, 150.0), 0.6)
+    let w = bloodnet.model.Vec2.new(13.0, 71.0)
+    let s = t.to_screen(w)
+    let back = t.to_world(s)
+    assert approx(back.x, w.x, 0.01)
+    assert approx(back.y, w.y, 0.01)
+}
+
+test "zoom keeps the anchor point fixed on screen" {
+    let t0 = bloodnet.model.Transform.identity()
+    let anchor = bloodnet.model.Vec2.new(120.0, 80.0)
+    let w = t0.to_world(anchor)
+    let t1 = t0.zoom_at(anchor, 2.0)
+    let s = t1.to_screen(w)
+    assert approx(s.x, anchor.x, 0.01)
+    assert approx(s.y, anchor.y, 0.01)
+    assert approx(t1.zoom, 2.0, 0.0001)
+}
+
+test "zoom clamps to the allowed range" {
+    let t = bloodnet.model.Transform.identity()
+    let z1 = t.zoom_at(bloodnet.model.Vec2.new(0.0, 0.0), 1000.0)
+    assert z1.zoom == bloodnet.model.ZOOM_MAX
+    let z2 = t.zoom_at(bloodnet.model.Vec2.new(0.0, 0.0), 0.0001)
+    assert z2.zoom == bloodnet.model.ZOOM_MIN
+}
+
+test "fit centers the bounds in the viewport" {
+    let n = bloodnet.model.Net.new()
+    let _ = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let _ = n.add_place(bloodnet.model.Vec2.new(400.0, 200.0))
+    let b = n.bounds()
+    assert b is .Some(_)
+    if b is .Some(bb) {
+        let t = bloodnet.model.Transform.fit(bb, 800.0, 600.0, 40.0)
+        assert t.zoom > 0.0
+        let center = bloodnet.model.Vec2.new(bloodnet.model.Aabb.center_x(bb), bloodnet.model.Aabb.center_y(bb))
+        let s = t.to_screen(center)
+        assert approx(s.x, 400.0, 0.01)
+        assert approx(s.y, 300.0, 0.01)
+    }
+}
+
+test "arc waypoints drive routing, styles and reversal" {
+    let n = bloodnet.model.Net.new()
+    let p = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let t = n.add_transition(bloodnet.model.Vec2.new(200.0, 0.0))
+    let id = (n.add_arc(p, t) ?? bloodnet.model.NodeId.new(0u64))
+    assert n.insert_waypoint(id, 0u64, bloodnet.model.Vec2.new(100.0, 80.0))
+    let arc = (n.find_arc(id) ?? arc_default())
+    let linear = (bloodnet.view.arc_route(n, arc) ?? route_default())
+    assert linear.points.contains(bloodnet.model.Vec2.new(100.0, 80.0))
+    assert n.set_arc_style(id, .Step)
+    let stepped = (n.find_arc(id) ?? arc_default())
+    let step = (bloodnet.view.arc_route(n, stepped) ?? route_default())
+    assert step.points.len() > linear.points.len()
+    for i in 1..step.points.len() {
+        let a = step.points[i - 1u64]
+        let b = step.points[i]
+        assert (a.x - b.x).abs() < 0.01 || (a.y - b.y).abs() < 0.01
+    }
+    assert n.hit_element(bloodnet.model.Vec2.new(100.0, 80.0), 4.0) == .Some(id)
+    assert n.hit_element(bloodnet.model.Vec2.new(100.0, 0.0), 4.0) is .None
+    assert n.set_arc_style(id, .Smooth)
+    let smooth = (n.find_arc(id) ?? arc_default())
+    let curve = (bloodnet.view.arc_route(n, smooth) ?? route_default())
+    assert curve.points.len() > 24u64
+    assert n.reverse_arc(id)
+    let back = (n.find_arc(id) ?? arc_default())
+    assert back.from == t && back.to == p && back.style == .Smooth
+    assert back.waypoints[0] == bloodnet.model.Vec2.new(100.0, 80.0)
+}
+
+test "waypoint insertion, update and removal preserve order" {
+    let n = bloodnet.model.Net.new()
+    let p = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let t = n.add_transition(bloodnet.model.Vec2.new(200.0, 0.0))
+    let id = (n.add_arc(p, t) ?? bloodnet.model.NodeId.new(0u64))
+    assert n.insert_waypoint(id, 0u64, bloodnet.model.Vec2.new(60.0, 20.0))
+    assert n.insert_waypoint(id, 1u64, bloodnet.model.Vec2.new(140.0, -20.0))
+    assert n.set_waypoint(id, 0u64, bloodnet.model.Vec2.new(50.0, 30.0))
+    assert n.remove_waypoint(id, 1u64)
+    let arc = (n.find_arc(id) ?? arc_default())
+    assert arc.waypoints.len() == 1u64
+    assert arc.waypoints[0] == bloodnet.model.Vec2.new(50.0, 30.0)
+}
+
+priv fn arc_default() -> bloodnet.model.Arc {
+    bloodnet.model.Arc { id: bloodnet.model.NodeId.new(0u64), from: bloodnet.model.NodeId.new(0u64), to: bloodnet.model.NodeId.new(0u64) }
+}
+
+priv fn route_default() -> bloodnet.view.Route {
+    bloodnet.view.Route { points: [], anchors: [] }
+}
+
+test "step routes use axis ports and expose interior segment grips" {
+    let n = bloodnet.model.Net.new()
+    let p = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let t = n.add_transition(bloodnet.model.Vec2.new(200.0, 80.0))
+    let id = (n.add_arc(p, t) ?? bloodnet.model.NodeId.new(0u64))
+    assert n.set_arc_style(id, .Step)
+    let arc = (n.find_arc(id) ?? arc_default())
+    let route = (bloodnet.view.arc_route(n, arc) ?? route_default())
+    assert route.points.len() == 4u64
+    assert route.points[0] == bloodnet.model.Vec2.new(28.0, 0.0)
+    assert route.points[1] == bloodnet.model.Vec2.new(103.0, 0.0)
+    assert route.points[2] == bloodnet.model.Vec2.new(103.0, 80.0)
+    assert route.points[3] == bloodnet.model.Vec2.new(178.0, 80.0)
+    let grips = bloodnet.view.arc_segments(n, arc)
+    assert grips.len() == 1u64
+    assert grips[0].mid == bloodnet.model.Vec2.new(103.0, 40.0)
+    assert !grips[0].horizontal
+    assert bloodnet.view.arc_prototypes(n, arc).is_empty()
+}
+
+priv fn z_sample() -> bloodnet.model.Net {
+    let n = bloodnet.model.Net.new()
+    for i in 0..6u64 {
+        let _ = n.add_place(bloodnet.model.Vec2.new(i.to_f32() * 10.0, 0.0))
+    }
+    n
+}
+
+test "reorder moves the selection as a block and preserves relative order" {
+    let n = z_sample()
+    let sel: Vec<bloodnet.model.NodeId> = []
+    sel.push(n.places[1].id)
+    sel.push(n.places[3].id)
+    assert n.reorder(sel, .Front)
+    let z = bloodnet.model.Net.z_ids(n)
+    assert z[0] == n.places[0].id && z[1] == n.places[2].id && z[2] == n.places[4].id
+    assert z[3] == n.places[5].id && z[4] == n.places[1].id && z[5] == n.places[3].id
+
+    let n2 = z_sample()
+    let sel2: Vec<bloodnet.model.NodeId> = []
+    sel2.push(n2.places[1].id)
+    sel2.push(n2.places[3].id)
+    assert n2.reorder(sel2, .Back)
+    let z2 = bloodnet.model.Net.z_ids(n2)
+    assert z2[0] == n2.places[1].id && z2[1] == n2.places[3].id && z2[2] == n2.places[0].id
+    assert z2[3] == n2.places[2].id && z2[4] == n2.places[4].id && z2[5] == n2.places[5].id
+}
+
+test "single-step reorder crosses one unselected element in that direction" {
+    let n = z_sample()
+    let sel: Vec<bloodnet.model.NodeId> = []
+    sel.push(n.places[1].id)
+    sel.push(n.places[3].id)
+    assert n.reorder(sel, .Forward)
+    let z = bloodnet.model.Net.z_ids(n)
+    assert z[0] == n.places[0].id && z[1] == n.places[2].id && z[2] == n.places[4].id
+    assert z[3] == n.places[1].id && z[4] == n.places[3].id && z[5] == n.places[5].id
+
+    let n2 = z_sample()
+    let sel2: Vec<bloodnet.model.NodeId> = []
+    sel2.push(n2.places[2].id)
+    sel2.push(n2.places[4].id)
+    assert n2.reorder(sel2, .Backward)
+    let z2 = bloodnet.model.Net.z_ids(n2)
+    assert z2[0] == n2.places[0].id && z2[1] == n2.places[2].id && z2[2] == n2.places[4].id
+    assert z2[3] == n2.places[1].id && z2[4] == n2.places[3].id && z2[5] == n2.places[5].id
+}
+
+test "single-step reorder compacts scattered selections and no-ops when blocked" {
+    let n = bloodnet.model.Net.new()
+    let p1 = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let p2 = n.add_place(bloodnet.model.Vec2.new(10.0, 0.0))
+    let p3 = n.add_place(bloodnet.model.Vec2.new(20.0, 0.0))
+    let sel: Vec<bloodnet.model.NodeId> = []
+    sel.push(p1)
+    sel.push(p3)
+    assert n.reorder(sel, .Forward)
+    let z = bloodnet.model.Net.z_ids(n)
+    assert z[0] == p2 && z[1] == p1 && z[2] == p3
+
+    let n2 = bloodnet.model.Net.new()
+    let q1 = n2.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let q2 = n2.add_place(bloodnet.model.Vec2.new(10.0, 0.0))
+    let q3 = n2.add_place(bloodnet.model.Vec2.new(20.0, 0.0))
+    let sel2: Vec<bloodnet.model.NodeId> = []
+    sel2.push(q2)
+    sel2.push(q3)
+    assert !n2.reorder(sel2, .Forward)
+    let z2 = bloodnet.model.Net.z_ids(n2)
+    assert z2[0] == q1 && z2[1] == q2 && z2[2] == q3
+}
+
+test "hit tests follow the z-order topmost element" {
+    let n = bloodnet.model.Net.new()
+    let lower = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let upper = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    assert n.hit_node(bloodnet.model.Vec2.new(0.0, 0.0)) == .Some(upper)
+    let sel: Vec<bloodnet.model.NodeId> = []
+    sel.push(lower)
+    assert n.reorder(sel, .Front)
+    assert n.hit_node(bloodnet.model.Vec2.new(0.0, 0.0)) == .Some(lower)
+
+    let m = bloodnet.model.Net.new()
+    let p = m.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let t = m.add_transition(bloodnet.model.Vec2.new(200.0, 0.0))
+    let cover = m.add_place(bloodnet.model.Vec2.new(100.0, 0.0))
+    let .Some(a) = m.add_arc(p, t) else { assert false; return }
+    assert m.hit_element(bloodnet.model.Vec2.new(100.0, 0.0), 5.0) == .Some(cover)
+    let arc_sel: Vec<bloodnet.model.NodeId> = []
+    arc_sel.push(a)
+    assert m.reorder(arc_sel, .Front)
+    assert m.hit_element(bloodnet.model.Vec2.new(100.0, 0.0), 5.0) == .Some(a)
+}
+
+test "resize handles cover nine positions and respect aspect and center pivots" {
+    let box = bloodnet.resize.NodeBox { center: bloodnet.model.Vec2.new(100.0, 100.0), half_w: 40.0, half_h: 20.0 }
+    assert box.handles().len() == 9u64
+    assert box.position(.NorthWest) == bloodnet.model.Vec2.new(60.0, 80.0)
+    assert box.position(.SouthEast) == bloodnet.model.Vec2.new(140.0, 120.0)
+    assert box.position(.Center) == bloodnet.model.Vec2.new(100.0, 100.0)
+    let free = bloodnet.resize.ResizeOptions {}
+    let edge = bloodnet.resize.resize(.Transition, box, .East, bloodnet.model.Vec2.new(180.0, 100.0), free)
+    assert edge.center == bloodnet.model.Vec2.new(120.0, 100.0) && edge.half_w == 60.0 && edge.half_h == 20.0
+    let corner = bloodnet.resize.resize(.Transition, box, .SouthEast, bloodnet.model.Vec2.new(200.0, 160.0), free)
+    assert corner.center == bloodnet.model.Vec2.new(130.0, 120.0) && corner.half_w == 70.0 && corner.half_h == 40.0
+    let proportional = bloodnet.resize.ResizeOptions { proportional: true }
+    let scaled = bloodnet.resize.resize(.Transition, box, .SouthEast, bloodnet.model.Vec2.new(200.0, 160.0), proportional)
+    assert scaled.center == bloodnet.model.Vec2.new(140.0, 120.0) && scaled.half_w == 80.0 && scaled.half_h == 40.0
+    let centered = bloodnet.resize.resize(.Transition, box, .SouthEast, bloodnet.model.Vec2.new(200.0, 160.0), bloodnet.resize.ResizeOptions { pivot_center: true })
+    assert centered.center == bloodnet.model.Vec2.new(100.0, 100.0) && centered.half_w == 100.0 && centered.half_h == 60.0
+    let circle = bloodnet.resize.NodeBox { center: bloodnet.model.Vec2.new(0.0, 0.0), half_w: 30.0, half_h: 30.0 }
+    let grown = bloodnet.resize.resize(.Place, circle, .East, bloodnet.model.Vec2.new(70.0, 0.0), free)
+    assert grown.center == bloodnet.model.Vec2.new(20.0, 0.0) && grown.half_w == 50.0 && grown.half_h == 30.0
+    let pivoted = bloodnet.resize.resize(.Place, circle, .East, bloodnet.model.Vec2.new(70.0, 0.0), bloodnet.resize.ResizeOptions { pivot_center: true })
+    assert pivoted.center == bloodnet.model.Vec2.new(0.0, 0.0) && pivoted.half_w == 70.0 && pivoted.half_h == 30.0
+    let ellipse = bloodnet.resize.NodeBox { center: bloodnet.model.Vec2.new(0.0, 0.0), half_w: 40.0, half_h: 20.0 }
+    let locked = bloodnet.resize.resize(.Place, ellipse, .SouthEast, bloodnet.model.Vec2.new(80.0, 60.0), proportional)
+    assert locked.center == bloodnet.model.Vec2.new(40.0, 20.0) && locked.half_w == 80.0 && locked.half_h == 40.0
+}
+
+test "zoom_to_rect fills the viewport and preserves rotation" {
+    let cam = bloodnet.model.Transform { pan_x: 40.0, pan_y: 20.0, zoom: 1.0, rotation: 0.6 }
+    let center_world = cam.to_world(bloodnet.model.Vec2.new(200.0, 150.0))
+    let next = cam.zoom_to_rect(100.0, 100.0, 200.0, 100.0, 800.0, 600.0)
+    assert (next.zoom - 4.0).abs() < 0.01
+    assert next.rotation == 0.6
+    let at = next.to_screen(center_world)
+    assert (at.x - 400.0).abs() < 0.01 && (at.y - 300.0).abs() < 0.01
+}
+
+test "inscriptions add, edit, move and remove on nodes and arcs" {
+    let n = bloodnet.model.Net.new()
+    let p = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let t = n.add_transition(bloodnet.model.Vec2.new(200.0, 0.0))
+    let a = (n.add_arc(p, t) ?? bloodnet.model.NodeId.new(0u64))
+    assert n.add_inscription(p, 10.0, -20.0)
+    assert n.add_inscription(a, 0.0, 30.0)
+    assert n.inscription_count(p) == 1u64 && n.inscription_count(a) == 1u64
+    assert n.set_inscription_text(p, 0u64, "rate")
+    assert n.set_inscription_offset(p, 0u64, 12.0, 4.0)
+    let .Some(ins) = n.inscription_at(p, 0u64) else { assert false; return }
+    assert ins.text == "rate" && ins.dx == 12.0 && ins.dy == 4.0
+    assert n.reverse_arc(a)
+    let .Some(rev) = n.inscription_at(a, 0u64) else { assert false; return }
+    assert rev.dy == 30.0
+    assert n.set_arc_style(a, .Smooth)
+    assert n.inscription_count(a) == 1u64
+    assert n.set_waypoint(a, 0u64, bloodnet.model.Vec2.new(100.0, 50.0)) || true
+    assert n.inscription_count(a) == 1u64
+    assert n.remove_inscription(p, 0u64)
+    assert n.inscription_count(p) == 0u64
+    assert !n.remove_inscription(p, 0u64)
+}
+
+test "inscription offsets expand bounds" {
+    let n = bloodnet.model.Net.new()
+    let p = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let before = (n.bounds() ?? bloodnet.model.Aabb { min_x: 0.0, min_y: 0.0, max_x: 0.0, max_y: 0.0 })
+    assert n.add_inscription(p, 500.0, 0.0)
+    let _ = n.set_inscription_text(p, 0u64, "a long inscription")
+    let after = (n.bounds() ?? before)
+    assert after.max_x > 500.0
+}

@@ -1,0 +1,1063 @@
+/// Petri net model: places, transitions, directed arcs and text inscriptions, plus the
+/// pure geometry and camera math used by the canvas. Everything in this file is free of UI
+/// effects, so it is unit-testable without a window.
+namespace bloodnet.model
+
+/// Stable identity of a net node or arc. Ids are never reused once allocated.
+@derive(std.Json, Eq, Hash, Copy, Show, Ord)
+pub struct NodeId { raw: u64 }
+
+pub fn NodeId.new(raw: u64) -> NodeId { NodeId { raw } }
+pub fn NodeId.raw(id: NodeId) -> u64 { id.raw }
+
+/// A point in world coordinates (unbounded plane, not the viewport).
+@derive(std.Json, Eq, Copy, Show)
+pub struct Vec2 {
+    x: f32
+    y: f32
+}
+
+pub fn Vec2.new(x: f32, y: f32) -> Vec2 { Vec2 { x, y } }
+
+pub fn Vec2.add(a: Vec2, b: Vec2) -> Vec2 { Vec2 { x: a.x + b.x, y: a.y + b.y } }
+pub fn Vec2.sub(a: Vec2, b: Vec2) -> Vec2 { Vec2 { x: a.x - b.x, y: a.y - b.y } }
+pub fn Vec2.scale(a: Vec2, k: f32) -> Vec2 { Vec2 { x: a.x * k, y: a.y * k } }
+pub fn Vec2.length(a: Vec2) -> f32 { std.f32.sqrt(a.x * a.x + a.y * a.y) }
+
+pub fn Vec2.dist(a: Vec2, b: Vec2) -> f32 {
+    let dx = a.x - b.x
+    let dy = a.y - b.y
+    std.f32.sqrt(dx * dx + dy * dy)
+}
+
+/// A free-floating text annotation attached to a node or an arc. `dx` and `dy` offset the
+/// text's left edge and vertical center from its owner's anchor (node center or arc
+/// midpoint) in world units.
+@derive(std.Json, Eq, Show)
+pub struct Inscription {
+    pub text: str = ""
+    pub dx: f32 = 0.0
+    pub dy: f32 = 0.0
+}
+
+/// A Place: an elliptical node. `half_w` and `half_h` are its semi-axes; equal values make
+/// a circle. `label` is its optional name.
+@derive(std.Json, Eq, Show)
+pub struct Place {
+    pub id: NodeId
+    pub pos: Vec2
+    pub half_w: f32 = PLACE_RADIUS
+    pub half_h: f32 = PLACE_RADIUS
+    pub label: str = ""
+    pub inscriptions: Vec<Inscription> = []
+}
+
+/// A Transition: a near-square node. `label` is its optional name.
+@derive(std.Json, Eq, Show)
+pub struct Transition {
+    pub id: NodeId
+    pub pos: Vec2
+    pub half_w: f32 = TRANS_HALF_W
+    pub half_h: f32 = TRANS_HALF_H
+    pub label: str = ""
+    pub inscriptions: Vec<Inscription> = []
+}
+
+/// Which kind of node an `Arc` endpoint refers to.
+@derive(Eq, Hash, Copy, Show, Ord)
+pub enum NodeKind { Place, Transition }
+
+/// How an arc's waypoints are joined.
+@derive(std.Json, Eq, Hash, Copy, Show, Ord)
+pub enum EdgeStyle { Linear, Smooth, Step }
+
+/// Layer-order operation applied to the current selection.
+@derive(Copy, Eq, Show)
+pub enum ZMove { Front, Back, Forward, Backward }
+
+/// A directed arc between a place and a transition. `from` and `to` must have opposite kinds.
+@derive(std.Json, Eq, Show)
+pub struct Arc {
+    pub id: NodeId
+    pub from: NodeId
+    pub to: NodeId
+    pub style: EdgeStyle = EdgeStyle.Linear
+    pub waypoints: Vec<Vec2> = []
+    pub inscriptions: Vec<Inscription> = []
+}
+
+/// The net: node collections plus their arcs and the next id to hand out.
+@derive(std.Json)
+pub struct Net {
+    pub places: Vec<Place> = []
+    pub transitions: Vec<Transition> = []
+    pub arcs: Vec<Arc> = []
+    /// Bottom-to-top paint and hit-test order for every element. Kept in sync with the
+    /// collections; older or malformed nets fall back to arcs, places, transitions.
+    pub z_order: Vec<NodeId> = []
+    next_id: u64 = 1
+}
+
+pub fn Net.new() -> Net { Net {} }
+
+pub fn Net.alloc_id(mut n: Net) -> NodeId {
+    let id = NodeId { raw: n.next_id }
+    n.next_id += 1
+    id
+}
+
+/// Absolute radius of a place's ring, in world units.
+pub const PLACE_RADIUS: f32 = 28.0
+
+/// Half-width and half-height of a transition, in world units.
+pub const TRANS_HALF_W: f32 = 22.0
+pub const TRANS_HALF_H: f32 = 20.0
+
+/// Distance from the node boundary at which an arc's arrowhead tip lands.
+pub const ARROW_LEN: f32 = 11.0
+pub const ARROW_HALF_W: f32 = 5.0
+
+/// Largest distance a node's geometry can reach from its origin, for bounding/hit tests.
+pub fn NodeKind.extent(kind: NodeKind) -> f32 {
+    match kind {
+        NodeKind.Place => PLACE_RADIUS
+        NodeKind.Transition => std.num.max<f32>(TRANS_HALF_W, TRANS_HALF_H)
+    }
+}
+
+/// Looks up a place by id (returns an owned copy).
+pub fn Net.find_place(n: Net, id: NodeId) -> Option<Place> {
+    for p in n.places {
+        if p.id == id { return .Some(p.clone()) }
+    }
+    .None
+}
+
+/// Looks up a transition by id (returns an owned copy).
+pub fn Net.find_transition(n: Net, id: NodeId) -> Option<Transition> {
+    for t in n.transitions {
+        if t.id == id { return .Some(t.clone()) }
+    }
+    .None
+}
+
+/// The world-space position of any node (place or transition), or `.None` if absent.
+pub fn Net.node_pos(n: Net, id: NodeId) -> Option<Vec2> {
+    if n.find_place(id) is .Some(p) { return .Some(p.pos) }
+    if n.find_transition(id) is .Some(t) { return .Some(t.pos) }
+    .None
+}
+
+/// Half-width and half-height of a node by id (arcs and missing ids return `.None`).
+pub fn Net.node_half_size(n: Net, id: NodeId) -> Option<(f32, f32)> {
+    if n.find_place(id) is .Some(p) { return .Some((p.half_w, p.half_h)) }
+    if n.find_transition(id) is .Some(t) { return .Some((t.half_w, t.half_h)) }
+    .None
+}
+
+/// The kind of a node by id.
+pub fn Net.node_kind(n: Net, id: NodeId) -> Option<NodeKind> {
+    if n.find_place(id) is .Some(_) { return .Some(.Place) }
+    if n.find_transition(id) is .Some(_) { return .Some(.Transition) }
+    .None
+}
+
+/// Adds a place at `pos` and returns its id.
+pub fn Net.add_place(mut n: Net, pos: Vec2) -> NodeId {
+    n.add_sized_place(pos, PLACE_RADIUS, PLACE_RADIUS)
+}
+
+pub fn Net.add_sized_place(mut n: Net, pos: Vec2, half_w: f32, half_h: f32) -> NodeId {
+    let id = n.alloc_id()
+    n.places.push(Place { id, pos, half_w, half_h })
+    n.z_order.push(id)
+    id
+}
+
+/// Adds a transition at `pos` and returns its id.
+pub fn Net.add_transition(mut n: Net, pos: Vec2) -> NodeId {
+    n.add_sized_transition(pos, TRANS_HALF_W, TRANS_HALF_H)
+}
+
+pub fn Net.add_sized_transition(mut n: Net, pos: Vec2, half_w: f32, half_h: f32) -> NodeId {
+    let id = n.alloc_id()
+    n.transitions.push(Transition { id, pos, half_w, half_h })
+    n.z_order.push(id)
+    id
+}
+
+/// True when an arc between `a` and `b` would connect opposite node kinds. Parallel and
+/// opposite-direction arcs are allowed; this is a directed multigraph.
+pub fn Net.can_arc(n: Net, a: NodeId, b: NodeId) -> bool {
+    if a == b { return false }
+    let ka = n.node_kind(a)
+    let kb = n.node_kind(b)
+    let .Some(ka) = ka else { return false }
+    let .Some(kb) = kb else { return false }
+    ka != kb
+}
+
+/// How far a parallel arc's initial waypoint bows away from the straight center line.
+pub const PARALLEL_ARC_OFFSET: f32 = 26.0
+
+/// Initial style and waypoints for adding an arc between two existing nodes. A duplicate edge
+/// (any existing edge between the pair, in either direction) becomes a smooth curve with one
+/// offset waypoint so parallel edges remain distinguishable.
+pub struct ArcSeed {
+    pub style: EdgeStyle
+    pub waypoints: Vec<Vec2>
+}
+
+pub fn ArcSeed.linear() -> ArcSeed {
+    ArcSeed { style: EdgeStyle.Linear, waypoints: [] }
+}
+
+pub fn Net.arc_seed(n: Net, from: NodeId, to: NodeId) -> ArcSeed {
+    let between: u64 = 0u64
+    for arc in n.arcs {
+        if (arc.from == from && arc.to == to) || (arc.from == to && arc.to == from) {
+            between += 1u64
+        }
+    }
+    if between == 0u64 { return ArcSeed.linear() }
+    let .Some(a) = n.node_pos(from) else { return ArcSeed.linear() }
+    let .Some(b) = n.node_pos(to) else { return ArcSeed.linear() }
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let len = std.f32.sqrt(dx * dx + dy * dy)
+    if len <= 0.0001 { return ArcSeed.linear() }
+    let nx = -dy / len
+    let ny = dx / len
+    let mid = Vec2.new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5)
+    // Find the first free parallel slot on this edge's bow side, so arcs created after
+    // reverse-direction arcs do not reuse an already occupied offset.
+    let slot: u64 = 1u64
+    let chosen = mid
+    let placed = false
+    while !placed {
+        let offset = PARALLEL_ARC_OFFSET * slot.to_f32()
+        let candidate = Vec2.new(mid.x + nx * offset, mid.y + ny * offset)
+        let clash = false
+        for arc in n.arcs {
+            if (arc.from == from && arc.to == to) || (arc.from == to && arc.to == from) {
+                for wp in arc.waypoints {
+                    if Vec2.dist(wp, candidate) < PARALLEL_ARC_OFFSET * 0.5 { clash = true }
+                }
+            }
+        }
+        if !clash {
+            chosen = candidate
+            placed = true
+        } else {
+            slot += 1u64
+        }
+    }
+    let waypoints: Vec<Vec2> = []
+    waypoints.push(chosen)
+    ArcSeed { style: EdgeStyle.Smooth, waypoints }
+}
+
+/// Adds an arc from `a` to `b`, returning its id when valid. Parallel edges are seeded with
+/// offset curved geometry so they do not overlap the existing edge.
+pub fn Net.add_arc(mut n: Net, from: NodeId, to: NodeId) -> Option<NodeId> {
+    if !n.can_arc(from, to) { return .None }
+    let seed = n.arc_seed(from, to)
+    let id = n.alloc_id()
+    n.arcs.push(Arc { id, from, to, style: seed.style, waypoints: seed.waypoints })
+    // New arcs sit above older arcs but below nodes, preserving the original layer split.
+    let at = n.z_order.len()
+    let placed = false
+    for i in 0..n.z_order.len() {
+        if !placed && n.find_arc(n.z_order[i]) is .None { at = i; placed = true }
+    }
+    let next: Vec<NodeId> = []
+    for i in 0..n.z_order.len() + 1u64 {
+        if i == at { next.push(id) }
+        if i < n.z_order.len() { next.push(n.z_order[i]) }
+    }
+    std.mem.replace(mut n.z_order, next)
+    .Some(id)
+}
+
+/// Removes a node and every arc touching it. Returns true when something was removed.
+pub fn Net.remove_node(mut n: Net, id: NodeId) -> bool {
+    let had = n.node_kind(id) is .Some(_)
+    if !had { return false }
+    n.places.retain { p => p.id != id }
+    n.transitions.retain { t => t.id != id }
+    n.arcs.retain { a => a.from != id && a.to != id }
+    n.prune_z_order()
+    true
+}
+
+/// Removes an arc by id. Returns true when it existed.
+pub fn Net.remove_arc(mut n: Net, id: NodeId) -> bool {
+    let before = n.arcs.len()
+    n.arcs.retain { a => a.id != id }
+    n.prune_z_order()
+    n.arcs.len() != before
+}
+
+/// True when `id` names a place, transition or arc currently in the net.
+pub fn Net.has_element(n: Net, id: NodeId) -> bool {
+    if n.node_kind(id) is .Some(_) { return true }
+    for a in n.arcs { if a.id == id { return true } }
+    false
+}
+
+/// Bottom-to-top order of every element. Falls back to arcs, places, transitions for
+/// nets saved before explicit order existed, and appends any missing ids.
+pub fn Net.z_ids(n: Net) -> Vec<NodeId> {
+    let stored = n.z_order.clone()
+    let count = n.places.len() + n.transitions.len() + n.arcs.len()
+    if stored.len() == count {
+        let ok = true
+        let seen: Vec<NodeId> = []
+        for i in 0..stored.len() {
+            let id = stored[i]
+            if !n.has_element(id) || seen.contains(id) { ok = false }
+            seen.push(id)
+        }
+        if ok { return stored }
+    }
+    let out: Vec<NodeId> = []
+    for i in 0..stored.len() {
+        let id = stored[i]
+        if n.has_element(id) && !out.contains(id) { out.push(id) }
+    }
+    for a in n.arcs { if !out.contains(a.id) { out.push(a.id) } }
+    for p in n.places { if !out.contains(p.id) { out.push(p.id) } }
+    for t in n.transitions { if !out.contains(t.id) { out.push(t.id) } }
+    out
+}
+
+pub fn Net.ensure_z_order(mut n: Net) {
+    let ids = Net.z_ids(n)
+    let _ = std.mem.replace(mut n.z_order, ids)
+}
+
+priv fn Net.prune_z_order(mut n: Net) {
+    let kept: Vec<NodeId> = []
+    let stored = n.z_order.clone()
+    for i in 0..stored.len() {
+        let id = stored[i]
+        if n.has_element(id) && !kept.contains(id) { kept.push(id) }
+    }
+    for a in n.arcs { if !kept.contains(a.id) { kept.push(a.id) } }
+    for p in n.places { if !kept.contains(p.id) { kept.push(p.id) } }
+    for t in n.transitions { if !kept.contains(t.id) { kept.push(t.id) } }
+    let _ = std.mem.replace(mut n.z_order, kept)
+}
+
+
+priv fn insert_block(
+    rest: Vec<NodeId>,
+    block: Vec<NodeId>,
+    at: u64,
+) -> Vec<NodeId> {
+    let out: Vec<NodeId> = []
+    for i in 0..at { out.push(rest[i]) }
+    for j in 0..block.len() { out.push(block[j]) }
+    for i in at..rest.len() { out.push(rest[i]) }
+    out
+}
+
+/// Moves the selected elements in the net's z-order. The relative order of the selected
+/// elements is preserved. Single-step moves cross one unselected element in that direction,
+/// or compact the selection at the top/bottom when nothing remains above/below it.
+pub fn Net.reorder(mut n: Net, selected: Vec<NodeId>, action: ZMove) -> bool {
+    let orig = Net.z_ids(n)
+    let sel: Vec<NodeId> = []
+    for i in 0..orig.len() {
+        if selected.contains(orig[i]) { sel.push(orig[i]) }
+    }
+    if sel.is_empty() || sel.len() == orig.len() { return false }
+    let rest: Vec<NodeId> = []
+    for i in 0..orig.len() {
+        if !selected.contains(orig[i]) { rest.push(orig[i]) }
+    }
+    let out: Vec<NodeId> = []
+    match action {
+        .Front => {
+            for i in 0..rest.len() { out.push(rest[i]) }
+            for i in 0..sel.len() { out.push(sel[i]) }
+        }
+        .Back => {
+            for i in 0..sel.len() { out.push(sel[i]) }
+            for i in 0..rest.len() { out.push(rest[i]) }
+        }
+        .Forward => {
+            let top_pos = 0u64
+            for i in 0..orig.len() {
+                if selected.contains(orig[i]) { top_pos = i }
+            }
+            let below = 0u64
+            for i in 0..top_pos {
+                if !selected.contains(orig[i]) { below += 1u64 }
+            }
+            let block = insert_block(rest, sel, std.num.min<u64>(below + 1u64, rest.len()))
+            for i in 0..block.len() { out.push(block[i]) }
+        }
+        .Backward => {
+            let bottom_pos = orig.len()
+            let found = false
+            for i in 0..orig.len() {
+                if !found && selected.contains(orig[i]) {
+                    bottom_pos = i
+                    found = true
+                }
+            }
+            let below = 0u64
+            for i in 0..bottom_pos {
+                if !selected.contains(orig[i]) { below += 1u64 }
+            }
+            let at = if below > 0u64 { below - 1u64 } else { 0u64 }
+            let block = insert_block(rest, sel, at)
+            for i in 0..block.len() { out.push(block[i]) }
+        }
+    }
+    let changed = false
+    if out.len() != orig.len() {
+        changed = true
+    } else {
+        for i in 0..orig.len() {
+            if out[i] != orig[i] { changed = true }
+        }
+    }
+    if changed { std.mem.replace(mut n.z_order, out) }
+    changed
+}
+
+/// Reverses the direction of arc `id` (swapping its endpoints). Returns true when it existed.
+pub fn Net.reverse_arc(mut n: Net, id: NodeId) -> bool {
+    for i in 0..n.arcs.len() {
+        if n.arcs[i].id == id {
+            let old = n.arcs[i].clone()
+            let waypoints: Vec<Vec2> = []
+            for j in 0..old.waypoints.len() {
+                waypoints.push(old.waypoints[old.waypoints.len() - 1u64 - j])
+            }
+            let flipped = Arc { id: old.id, from: old.to, to: old.from, style: old.style, waypoints, inscriptions: old.inscriptions }
+            std.mem.replace(mut n.arcs[i], flipped)
+            return true
+        }
+    }
+    false
+}
+
+/// Looks up an arc by id (returns an owned copy).
+pub fn Net.find_arc(n: Net, id: NodeId) -> Option<Arc> {
+    for a in n.arcs {
+        if a.id == id { return .Some(a.clone()) }
+    }
+    .None
+}
+
+pub fn Net.set_arc_style(mut n: Net, id: NodeId, style: EdgeStyle) -> bool {
+    for i in 0..n.arcs.len() {
+        if n.arcs[i].id == id {
+            let old = n.arcs[i].clone()
+            let updated = Arc { id: old.id, from: old.from, to: old.to, style, waypoints: old.waypoints, inscriptions: old.inscriptions }
+            std.mem.replace(mut n.arcs[i], updated)
+            return true
+        }
+    }
+    false
+}
+
+/// Inserts a waypoint before `index` (clamped to the end) and returns true when stored.
+pub fn Net.insert_waypoint(mut n: Net, id: NodeId, index: u64, pos: Vec2) -> bool {
+    for i in 0..n.arcs.len() {
+        if n.arcs[i].id == id {
+            let old = n.arcs[i].clone()
+            let at = std.num.min<u64>(index, old.waypoints.len())
+            let points: Vec<Vec2> = []
+            for j in 0..=old.waypoints.len() {
+                if j == at { points.push(pos) }
+                if j < old.waypoints.len() { points.push(old.waypoints[j]) }
+            }
+            let updated = Arc { id: old.id, from: old.from, to: old.to, style: old.style, waypoints: points.clone(), inscriptions: old.inscriptions }
+            std.mem.replace(mut n.arcs[i], updated)
+            return true
+        }
+    }
+    false
+}
+
+pub fn Net.set_waypoint(mut n: Net, id: NodeId, index: u64, pos: Vec2) -> bool {
+    for i in 0..n.arcs.len() {
+        if n.arcs[i].id == id {
+            let old = n.arcs[i].clone()
+            if index >= old.waypoints.len() { return false }
+            let points: Vec<Vec2> = []
+            for j in 0..old.waypoints.len() {
+                points.push(if j == index { pos } else { old.waypoints[j] })
+            }
+            let updated = Arc { id: old.id, from: old.from, to: old.to, style: old.style, waypoints: points.clone(), inscriptions: old.inscriptions }
+            std.mem.replace(mut n.arcs[i], updated)
+            return true
+        }
+    }
+    false
+}
+
+pub fn Net.set_waypoints(mut n: Net, id: NodeId, points: Vec<Vec2>) -> bool {
+    for i in 0..n.arcs.len() {
+        if n.arcs[i].id == id {
+            let old = n.arcs[i].clone()
+            let updated = Arc { id: old.id, from: old.from, to: old.to, style: old.style, waypoints: points.clone(), inscriptions: old.inscriptions }
+            std.mem.replace(mut n.arcs[i], updated)
+            return true
+        }
+    }
+    false
+}
+
+pub fn Net.remove_waypoint(mut n: Net, id: NodeId, index: u64) -> bool {
+    for i in 0..n.arcs.len() {
+        if n.arcs[i].id == id {
+            let old = n.arcs[i].clone()
+            if index >= old.waypoints.len() { return false }
+            let points: Vec<Vec2> = []
+            for j in 0..old.waypoints.len() {
+                if j != index { points.push(old.waypoints[j]) }
+            }
+            let updated = Arc { id: old.id, from: old.from, to: old.to, style: old.style, waypoints: points.clone(), inscriptions: old.inscriptions }
+            std.mem.replace(mut n.arcs[i], updated)
+            return true
+        }
+    }
+    false
+}
+
+/// Moves the node `id` to `pos`.
+pub fn Net.move_node(mut n: Net, id: NodeId, pos: Vec2) {
+    for i in 0..n.places.len() {
+        if n.places[i].id == id {
+            let old = n.places[i].clone()
+            std.mem.replace(mut n.places[i], Place { pos, ..old })
+            return
+        }
+    }
+    for i in 0..n.transitions.len() {
+        if n.transitions[i].id == id {
+            let old = n.transitions[i].clone()
+            std.mem.replace(mut n.transitions[i], Transition { pos, ..old })
+            return
+        }
+    }
+}
+
+/// Updates a node's center and dimensions from resize geometry.
+pub fn Net.set_node_box(mut n: Net, id: NodeId, center: Vec2, half_w: f32, half_h: f32) -> bool {
+    for i in 0..n.places.len() {
+        if n.places[i].id == id {
+            let old = n.places[i].clone()
+            let updated = Place { pos: center, half_w, half_h, ..old }
+            std.mem.replace(mut n.places[i], updated)
+            return true
+        }
+    }
+    for i in 0..n.transitions.len() {
+        if n.transitions[i].id == id {
+            let old = n.transitions[i].clone()
+            let updated = Transition { pos: center, half_w, half_h, ..old }
+            std.mem.replace(mut n.transitions[i], updated)
+            return true
+        }
+    }
+    false
+}
+
+/// Sets the label text of a node (place or transition).
+pub fn Net.set_label(mut n: Net, id: NodeId, text: str) {
+    for i in 0..n.places.len() {
+        if n.places[i].id == id {
+            let old = n.places[i].clone()
+            std.mem.replace(mut n.places[i], Place { label: text.clone(), ..old })
+            return
+        }
+    }
+    for i in 0..n.transitions.len() {
+        if n.transitions[i].id == id {
+            let old = n.transitions[i].clone()
+            std.mem.replace(mut n.transitions[i], Transition { label: text.clone(), ..old })
+            return
+        }
+    }
+}
+
+/// Number of inscriptions attached to a node or arc.
+pub fn Net.inscription_count(n: Net, owner: NodeId) -> u64 {
+    for p in n.places { if p.id == owner { return p.inscriptions.len() } }
+    for t in n.transitions { if t.id == owner { return t.inscriptions.len() } }
+    for a in n.arcs { if a.id == owner { return a.inscriptions.len() } }
+    0u64
+}
+
+/// Looks up one inscription by owner and index (returns an owned copy).
+pub fn Net.inscription_at(n: Net, owner: NodeId, index: u64) -> Option<Inscription> {
+    for p in n.places {
+        if p.id == owner {
+            if index < p.inscriptions.len() { return .Some(p.inscriptions[index].clone()) }
+            return .None
+        }
+    }
+    for t in n.transitions {
+        if t.id == owner {
+            if index < t.inscriptions.len() { return .Some(t.inscriptions[index].clone()) }
+            return .None
+        }
+    }
+    for a in n.arcs {
+        if a.id == owner {
+            if index < a.inscriptions.len() { return .Some(a.inscriptions[index].clone()) }
+            return .None
+        }
+    }
+    .None
+}
+
+/// Appends an inscription with an empty text at the given offset from the owner anchor.
+pub fn Net.add_inscription(mut n: Net, owner: NodeId, dx: f32, dy: f32) -> bool {
+    for i in 0..n.places.len() {
+        if n.places[i].id == owner {
+            let old = n.places[i].clone()
+            let list = old.inscriptions.clone()
+            list.push(Inscription { text: "", dx, dy })
+            std.mem.replace(mut n.places[i], Place { inscriptions: list, ..old })
+            return true
+        }
+    }
+    for i in 0..n.transitions.len() {
+        if n.transitions[i].id == owner {
+            let old = n.transitions[i].clone()
+            let list = old.inscriptions.clone()
+            list.push(Inscription { text: "", dx, dy })
+            std.mem.replace(mut n.transitions[i], Transition { inscriptions: list, ..old })
+            return true
+        }
+    }
+    for i in 0..n.arcs.len() {
+        if n.arcs[i].id == owner {
+            let old = n.arcs[i].clone()
+            let list = old.inscriptions.clone()
+            list.push(Inscription { text: "", dx, dy })
+            std.mem.replace(mut n.arcs[i], Arc { inscriptions: list, ..old })
+            return true
+        }
+    }
+    false
+}
+
+/// Replaces the text of one inscription.
+pub fn Net.set_inscription_text(mut n: Net, owner: NodeId, index: u64, text: str) -> bool {
+    for i in 0..n.places.len() {
+        if n.places[i].id == owner {
+            let old = n.places[i].clone()
+            if index >= old.inscriptions.len() { return false }
+            let list: Vec<Inscription> = []
+            for j in 0..old.inscriptions.len() {
+                if j == index {
+                    let cur = old.inscriptions[j].clone()
+                    list.push(Inscription { text: text.clone(), ..cur })
+                } else { list.push(old.inscriptions[j].clone()) }
+            }
+            std.mem.replace(mut n.places[i], Place { inscriptions: list, ..old })
+            return true
+        }
+    }
+    for i in 0..n.transitions.len() {
+        if n.transitions[i].id == owner {
+            let old = n.transitions[i].clone()
+            if index >= old.inscriptions.len() { return false }
+            let list: Vec<Inscription> = []
+            for j in 0..old.inscriptions.len() {
+                if j == index {
+                    let cur = old.inscriptions[j].clone()
+                    list.push(Inscription { text: text.clone(), ..cur })
+                } else { list.push(old.inscriptions[j].clone()) }
+            }
+            std.mem.replace(mut n.transitions[i], Transition { inscriptions: list, ..old })
+            return true
+        }
+    }
+    for i in 0..n.arcs.len() {
+        if n.arcs[i].id == owner {
+            let old = n.arcs[i].clone()
+            if index >= old.inscriptions.len() { return false }
+            let list: Vec<Inscription> = []
+            for j in 0..old.inscriptions.len() {
+                if j == index {
+                    let cur = old.inscriptions[j].clone()
+                    list.push(Inscription { text: text.clone(), ..cur })
+                } else { list.push(old.inscriptions[j].clone()) }
+            }
+            std.mem.replace(mut n.arcs[i], Arc { inscriptions: list, ..old })
+            return true
+        }
+    }
+    false
+}
+
+/// Moves one inscription to a new offset from its owner anchor.
+pub fn Net.set_inscription_offset(mut n: Net, owner: NodeId, index: u64, dx: f32, dy: f32) -> bool {
+    for i in 0..n.places.len() {
+        if n.places[i].id == owner {
+            let old = n.places[i].clone()
+            if index >= old.inscriptions.len() { return false }
+            let list: Vec<Inscription> = []
+            for j in 0..old.inscriptions.len() {
+                if j == index {
+                    let cur = old.inscriptions[j].clone()
+                    list.push(Inscription { dx, dy, ..cur })
+                } else { list.push(old.inscriptions[j].clone()) }
+            }
+            std.mem.replace(mut n.places[i], Place { inscriptions: list, ..old })
+            return true
+        }
+    }
+    for i in 0..n.transitions.len() {
+        if n.transitions[i].id == owner {
+            let old = n.transitions[i].clone()
+            if index >= old.inscriptions.len() { return false }
+            let list: Vec<Inscription> = []
+            for j in 0..old.inscriptions.len() {
+                if j == index {
+                    let cur = old.inscriptions[j].clone()
+                    list.push(Inscription { dx, dy, ..cur })
+                } else { list.push(old.inscriptions[j].clone()) }
+            }
+            std.mem.replace(mut n.transitions[i], Transition { inscriptions: list, ..old })
+            return true
+        }
+    }
+    for i in 0..n.arcs.len() {
+        if n.arcs[i].id == owner {
+            let old = n.arcs[i].clone()
+            if index >= old.inscriptions.len() { return false }
+            let list: Vec<Inscription> = []
+            for j in 0..old.inscriptions.len() {
+                if j == index {
+                    let cur = old.inscriptions[j].clone()
+                    list.push(Inscription { dx, dy, ..cur })
+                } else { list.push(old.inscriptions[j].clone()) }
+            }
+            std.mem.replace(mut n.arcs[i], Arc { inscriptions: list, ..old })
+            return true
+        }
+    }
+    false
+}
+
+/// Deletes one inscription from a node or arc.
+pub fn Net.remove_inscription(mut n: Net, owner: NodeId, index: u64) -> bool {
+    for i in 0..n.places.len() {
+        if n.places[i].id == owner {
+            let old = n.places[i].clone()
+            if index >= old.inscriptions.len() { return false }
+            let list: Vec<Inscription> = []
+            for j in 0..old.inscriptions.len() { if j != index { list.push(old.inscriptions[j].clone()) } }
+            std.mem.replace(mut n.places[i], Place { inscriptions: list, ..old })
+            return true
+        }
+    }
+    for i in 0..n.transitions.len() {
+        if n.transitions[i].id == owner {
+            let old = n.transitions[i].clone()
+            if index >= old.inscriptions.len() { return false }
+            let list: Vec<Inscription> = []
+            for j in 0..old.inscriptions.len() { if j != index { list.push(old.inscriptions[j].clone()) } }
+            std.mem.replace(mut n.transitions[i], Transition { inscriptions: list, ..old })
+            return true
+        }
+    }
+    for i in 0..n.arcs.len() {
+        if n.arcs[i].id == owner {
+            let old = n.arcs[i].clone()
+            if index >= old.inscriptions.len() { return false }
+            let list: Vec<Inscription> = []
+            for j in 0..old.inscriptions.len() { if j != index { list.push(old.inscriptions[j].clone()) } }
+            std.mem.replace(mut n.arcs[i], Arc { inscriptions: list, ..old })
+            return true
+        }
+    }
+    false
+}
+
+
+/// The axis-aligned world bounding box of all node geometry (including labels' anchor radius),
+/// or `.None` when the net is empty.
+@derive(Copy, Eq, Show)
+pub struct Aabb { min_x: f32, min_y: f32, max_x: f32, max_y: f32 }
+
+pub fn Aabb.empty() -> Option<Aabb> { .None }
+
+pub fn Aabb.include(box: Option<Aabb>, p: Vec2, half: f32) -> Option<Aabb> {
+    include_rect(box, p, half, half)
+}
+
+fn include_rect(box: Option<Aabb>, p: Vec2, half_w: f32, half_h: f32) -> Option<Aabb> {
+    let lo_x = p.x - half_w
+    let lo_y = p.y - half_h
+    let hi_x = p.x + half_w
+    let hi_y = p.y + half_h
+    match box {
+        .None => .Some(Aabb { min_x: lo_x, min_y: lo_y, max_x: hi_x, max_y: hi_y })
+        .Some(b) => .Some(Aabb {
+            min_x: std.num.min<f32>(b.min_x, lo_x)
+            min_y: std.num.min<f32>(b.min_y, lo_y)
+            max_x: std.num.max<f32>(b.max_x, hi_x)
+            max_y: std.num.max<f32>(b.max_y, hi_y)
+        })
+    }
+}
+
+/// Bounding box of the net's nodes and their inscriptions (empty net -> `.None`).
+pub fn Net.bounds(n: Net) -> Option<Aabb> {
+    let acc: Option<Aabb> = .None
+    for p in n.places {
+        acc = include_rect(acc, p.pos, p.half_w + 24.0, p.half_h + 24.0)
+        for ins in p.inscriptions {
+            let at = Vec2.new(p.pos.x + ins.dx, p.pos.y + ins.dy)
+            let hw = 4.0 + ins.text.len().to_f32() * 4.2
+            acc = include_rect(acc, Vec2.new(at.x + hw, at.y), hw, 10.0)
+        }
+    }
+    for t in n.transitions {
+        acc = include_rect(acc, t.pos, t.half_w + 24.0, t.half_h + 24.0)
+        for ins in t.inscriptions {
+            let at = Vec2.new(t.pos.x + ins.dx, t.pos.y + ins.dy)
+            let hw = 4.0 + ins.text.len().to_f32() * 4.2
+            acc = include_rect(acc, Vec2.new(at.x + hw, at.y), hw, 10.0)
+        }
+    }
+    for a in n.arcs {
+        if a.inscriptions.is_empty() { continue }
+        if bloodnet.view.arc_midpoint(n, a) is .Some(mid) {
+            for ins in a.inscriptions {
+                let at = Vec2.new(mid.x + ins.dx, mid.y + ins.dy)
+                let hw = 4.0 + ins.text.len().to_f32() * 4.2
+                acc = include_rect(acc, Vec2.new(at.x + hw, at.y), hw, 10.0)
+            }
+        }
+    }
+    acc
+}
+
+/// Width of the bounding box, or 0 for an empty net.
+pub fn Aabb.width(b: Aabb) -> f32 { std.num.max<f32>(b.max_x - b.min_x, 0.0) }
+pub fn Aabb.height(b: Aabb) -> f32 { std.num.max<f32>(b.max_y - b.min_y, 0.0) }
+pub fn Aabb.center_x(b: Aabb) -> f32 { (b.min_x + b.max_x) * 0.5 }
+pub fn Aabb.center_y(b: Aabb) -> f32 { (b.min_y + b.max_y) * 0.5 }
+
+/// World-space hit test: which node is under `world`, nearest first. Returns `.None` on empty.
+pub fn Net.hit_node(n: Net, world: Vec2) -> Option<NodeId> {
+    n.hit_node_near(world, 2.0, .None)
+}
+
+pub fn Net.hit_node_near(n: Net, world: Vec2, margin: f32, kind: Option<NodeKind>) -> Option<NodeId> {
+    let order = Net.z_ids(n)
+    let i = order.len()
+    while i > 0u64 {
+        i -= 1u64
+        let id = order[i]
+        if kind != .Some(NodeKind.Transition) {
+            if n.find_place(id) is .Some(p) {
+                let dx = world.x - p.pos.x
+                let dy = world.y - p.pos.y
+                let rx = p.half_w + margin
+                let ry = p.half_h + margin
+                let d = (dx / rx) * (dx / rx) + (dy / ry) * (dy / ry)
+                if d <= 1.0 { return .Some(id) }
+            }
+        }
+        if kind != .Some(NodeKind.Place) {
+            if n.find_transition(id) is .Some(t) {
+                let dx = (world.x - t.pos.x).abs()
+                let dy = (world.y - t.pos.y).abs()
+                if dx <= t.half_w + margin && dy <= t.half_h + margin { return .Some(id) }
+            }
+        }
+    }
+    .None
+}
+
+/// Topmost element (node or arc) under `world`, respecting the net's z-order.
+pub fn Net.hit_element(n: Net, world: Vec2, arc_tol: f32) -> Option<NodeId> {
+    let order = Net.z_ids(n)
+    let i = order.len()
+    while i > 0u64 {
+        i -= 1u64
+        let id = order[i]
+        if n.find_place(id) is .Some(p) {
+            let dx = world.x - p.pos.x
+            let dy = world.y - p.pos.y
+            let rx = p.half_w + 2.0
+            let ry = p.half_h + 2.0
+            let d = (dx / rx) * (dx / rx) + (dy / ry) * (dy / ry)
+            if d <= 1.0 { return .Some(id) }
+        } else if n.find_transition(id) is .Some(t) {
+            let dx = (world.x - t.pos.x).abs()
+            let dy = (world.y - t.pos.y).abs()
+            if dx <= t.half_w + 2.0 && dy <= t.half_h + 2.0 { return .Some(id) }
+        } else if n.find_arc(id) is .Some(a) {
+            if bloodnet.view.arc_distance(n, a, world) is .Some(d) {
+                if d <= arc_tol { return .Some(id) }
+            }
+        }
+    }
+    .None
+}
+
+/// Shortest distance from point `p` to the segment `a`..`b`.
+pub fn Vec2.dist_to_segment(p: Vec2, a: Vec2, b: Vec2) -> f32 {
+    let abx = b.x - a.x
+    let aby = b.y - a.y
+    let apx = p.x - a.x
+    let apy = p.y - a.y
+    let len2 = abx * abx + aby * aby
+    if !(len2 > 0.0001) { return Vec2.dist(p, a) }
+    let t = std.num.clamp<f32>((apx * abx + apy * aby) / len2, 0.0, 1.0)
+    let cx = a.x + abx * t
+    let cy = a.y + aby * t
+    let dx = p.x - cx
+    let dy = p.y - cy
+    std.f32.sqrt(dx * dx + dy * dy)
+}
+
+
+/// A world point transformed by the camera (pan, zoom, rotation) into viewport points.
+pub fn Transform.to_screen(t: Transform, world: Vec2) -> Vec2 {
+    // Scale, rotate, then translate.
+    let sx = world.x * t.zoom
+    let sy = world.y * t.zoom
+    let c = std.f32.cos(t.rotation)
+    let s = std.f32.sin(t.rotation)
+    Vec2 {
+        x: sx * c - sy * s + t.pan_x
+        y: sx * s + sy * c + t.pan_y
+    }
+}
+
+/// A viewport point transformed back into world coordinates.
+pub fn Transform.to_world(t: Transform, screen: Vec2) -> Vec2 {
+    let dx = screen.x - t.pan_x
+    let dy = screen.y - t.pan_y
+    let c = std.f32.cos(t.rotation)
+    let s = std.f32.sin(t.rotation)
+    // Inverse rotation (transpose) then inverse scale.
+    let rx = dx * c + dy * s
+    let ry = -dx * s + dy * c
+    Vec2 { x: rx / t.zoom, y: ry / t.zoom }
+}
+
+/// The camera state: pan in viewport points, zoom factor (1 = 100%), rotation in radians.
+@derive(Eq, Copy, Show)
+pub struct Transform {
+    pub pan_x: f32 = 0.0
+    pub pan_y: f32 = 0.0
+    pub zoom: f32 = 1.0
+    pub rotation: f32 = 0.0
+}
+
+pub fn Transform.identity() -> Transform { Transform {} }
+
+pub const ZOOM_MIN: f32 = 0.05
+pub const ZOOM_MAX: f32 = 20.0
+
+pub fn Transform.clamp_zoom(z: f32) -> f32 {
+    if !std.f32.is_finite(z) { return 1.0 }
+    std.num.clamp<f32>(z, ZOOM_MIN, ZOOM_MAX)
+}
+
+/// Pans by a viewport-space delta.
+pub fn Transform.pan(t: Transform, dx: f32, dy: f32) -> Transform {
+    Transform { pan_x: t.pan_x + dx, pan_y: t.pan_y + dy, ..t }
+}
+
+/// Zooms about the viewport point `anchor` (keeping the world point under it fixed).
+pub fn Transform.zoom_at(t: Transform, anchor: Vec2, factor: f32) -> Transform {
+    let next_zoom = Transform.clamp_zoom(t.zoom * factor)
+    if next_zoom == t.zoom { return t }
+    let world_under = t.to_world(anchor)
+    // Choose pan so to_screen(world_under) == anchor at the new zoom.
+    let sx = world_under.x * next_zoom
+    let sy = world_under.y * next_zoom
+    let c = std.f32.cos(t.rotation)
+    let s = std.f32.sin(t.rotation)
+    Transform {
+        pan_x: anchor.x - (sx * c - sy * s)
+        pan_y: anchor.y - (sx * s + sy * c)
+        zoom: next_zoom
+        rotation: t.rotation
+    }
+}
+
+/// Rotates about the viewport point `anchor` (keeping the world point under it fixed).
+pub fn Transform.rotate_at(t: Transform, anchor: Vec2, delta_rad: f32) -> Transform {
+    let world_under = t.to_world(anchor)
+    let next = Transform { rotation: t.rotation + delta_rad, ..t }
+    let sx = world_under.x * next.zoom
+    let sy = world_under.y * next.zoom
+    let c = std.f32.cos(next.rotation)
+    let s = std.f32.sin(next.rotation)
+    Transform {
+        pan_x: anchor.x - (sx * c - sy * s)
+        pan_y: anchor.y - (sx * s + sy * c)
+        ..next
+    }
+}
+
+/// Fits the net's bounds into a viewport of `w` x `h` with `padding` points of margin.
+pub fn Transform.fit(bounds: Aabb, w: f32, h: f32, padding: f32) -> Transform {
+    let bw = Aabb.width(bounds)
+    let bh = Aabb.height(bounds)
+    let avail_w = std.num.max<f32>(w - padding * 2.0, 1.0)
+    let avail_h = std.num.max<f32>(h - padding * 2.0, 1.0)
+    let zx = if bw > 0.0 { avail_w / bw } else { 1.0 }
+    let zy = if bh > 0.0 { avail_h / bh } else { 1.0 }
+    let zoom = Transform.clamp_zoom(std.num.min<f32>(zx, zy))
+    let cx = Aabb.center_x(bounds)
+    let cy = Aabb.center_y(bounds)
+    // Translate so the bounds center lands at the viewport center.
+    Transform {
+        pan_x: w * 0.5 - cx * zoom
+        pan_y: h * 0.5 - cy * zoom
+        zoom
+        rotation: 0.0
+    }
+}
+
+/// Zooms and recenters the camera so a screen-space box fills the viewport, preserving rotation.
+pub fn Transform.zoom_to_rect(t: Transform, x: f32, y: f32, w: f32, h: f32, vw: f32, vh: f32) -> Transform {
+    if !(w > 0.0 && h > 0.0 && vw > 0.0 && vh > 0.0) { return t }
+    let factor = std.num.min<f32>(vw / w, vh / h)
+    let zoom = Transform.clamp_zoom(t.zoom * factor)
+    let center = Vec2.new(x + w * 0.5, y + h * 0.5)
+    let world = t.to_world(center)
+    let c = std.f32.cos(t.rotation)
+    let s = std.f32.sin(t.rotation)
+    let rx = (world.x * zoom) * c - (world.y * zoom) * s
+    let ry = (world.x * zoom) * s + (world.y * zoom) * c
+    Transform { pan_x: vw * 0.5 - rx, pan_y: vh * 0.5 - ry, zoom, rotation: t.rotation }
+}
+
+/// Deep copy of a net (used for undo/redo snapshots).
+pub fn Net.clone_net(n: Net) -> Net {
+    Net {
+        places: n.places.clone()
+        transitions: n.transitions.clone()
+        arcs: n.arcs.clone()
+        z_order: n.z_order.clone()
+        next_id: n.next_id
+    }
+}
+
+
+/// The inscription of a node, or "" when absent.
+pub fn Net.label_of(n: Net, id: NodeId) -> str {
+    if n.find_place(id) is .Some(p) { return p.label }
+    if n.find_transition(id) is .Some(t) { return t.label }
+    ""
+}

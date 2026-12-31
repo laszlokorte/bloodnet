@@ -1,0 +1,2036 @@
+namespace bloodnet.app_tests
+
+fn mods(shift: bool) -> ui.Mods { ui.Mods { shift } }
+fn nmods() -> ui.Mods { ui.Mods {} }
+
+fn send(mut s: bloodnet.app.State, move msg: bloodnet.app.Msg) {
+    let _ = bloodnet.app.on(mut s, move msg, ui.Cmds.new<bloodnet.app.Msg>())
+}
+
+fn down(mut s: bloodnet.app.State, x: f32, y: f32, ctrl: bool) {
+    send(mut s, .PointerDown { x, y, button: ui.Button.Left, clicks: 1u32, mods: ui.Mods { ctrl }, vp_w: 800.0, vp_h: 600.0 })
+}
+
+fn up(mut s: bloodnet.app.State, x: f32, y: f32) {
+    send(mut s, .PointerUp { x, y, button: ui.Button.Left })
+}
+
+fn right(mut s: bloodnet.app.State, x: f32, y: f32) {
+    send(mut s, .PointerDown { x, y, button: ui.Button.Right, clicks: 1u32, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+}
+
+test "reverse marquee and ctrl box toggle node centers once" {
+    let s = bloodnet.app.State.new()
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(200.0, 100.0))
+    s.cam = s.cam.pan(100.0, 50.0)
+    down(mut s, 340.0, 190.0, false)
+    bloodnet.app.on_move(mut s, 160.0, 110.0)
+    assert s.marquee() == .Some((160.0, 110.0, 180.0, 80.0))
+    up(mut s, 160.0, 110.0)
+    assert s.marquee().is_none()
+    assert s.selected_ids().len() == 2
+    down(mut s, 150.0, 100.0, true)
+    bloodnet.app.on_move(mut s, 330.0, 180.0)
+    up(mut s, 240.0, 190.0)
+    assert s.selection == .Some(t)
+    assert s.selected_ids().len() == 1
+    down(mut s, 200.0, 150.0, true)
+    up(mut s, 200.0, 150.0)
+    assert s.selection == .Some(p)
+    down(mut s, 200.0, 150.0, true)
+    assert s.selection == .Some(t)
+    assert s.undo.is_empty()
+}
+
+test "group drag translates a selected arc's waypoints when both endpoints move" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(300.0, 100.0))
+    let a = (s.net.add_arc(p, t) ?? bloodnet.model.NodeId.new(0u64))
+    let _ = s.net.insert_waypoint(a, 0u64, bloodnet.model.Vec2.new(200.0, 150.0))
+    s.select_all()
+    down(mut s, 100.0, 100.0, false)
+    bloodnet.app.on_move(mut s, 140.0, 120.0)
+    up(mut s, 140.0, 120.0)
+    assert s.net.node_pos(p) == .Some(bloodnet.model.Vec2.new(140.0, 120.0))
+    assert s.net.node_pos(t) == .Some(bloodnet.model.Vec2.new(340.0, 120.0))
+    let .Some(arc) = s.net.find_arc(a) else { assert false; return }
+    assert arc.waypoints[0] == bloodnet.model.Vec2.new(240.0, 170.0)
+    assert s.undo.len() == 1
+}
+
+test "snapped group drag and delete each own one checkpoint" {
+    let s = bloodnet.app.State.new()
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(213.0, 100.0))
+    let _ = s.net.add_arc(p, t)
+    down(mut s, 70.0, 70.0, false)
+    up(mut s, 260.0, 160.0)
+    send(mut s, .ToggleSnap)
+    down(mut s, 104.0, 100.0, false)
+    bloodnet.app.on_move(mut s, 108.0, 101.0)
+    assert s.undo.is_empty()
+    bloodnet.app.on_move(mut s, 125.0, 120.0)
+    bloodnet.app.on_move(mut s, 142.0, 127.0)
+    up(mut s, 142.0, 127.0)
+    assert s.net.node_pos(p) == .Some(bloodnet.model.Vec2.new(140.0, 120.0))
+    assert s.net.node_pos(t) == .Some(bloodnet.model.Vec2.new(253.0, 120.0))
+    assert s.undo.len() == 1
+    send(mut s, .DeleteSelection)
+    assert s.undo.len() == 2
+    assert s.net.places.is_empty() && s.net.transitions.is_empty() && s.net.arcs.is_empty()
+    s.undo_step()
+    assert s.selected_ids().len() == 2 && s.net.arcs.len() == 1
+    s.undo_step()
+    assert s.net.node_pos(t) == .Some(bloodnet.model.Vec2.new(213.0, 100.0))
+    s.redo_step()
+    assert s.selected_ids().len() == 2
+}
+
+test "snap placement uses world coordinates and defaults off" {
+    let s = bloodnet.app.State.new()
+    assert !s.snap
+    send(mut s, .ToggleSnap)
+    s.cam = s.cam.pan(200.0, 0.0)
+    s.tool = .Place
+    down(mut s, 163.0, 108.0, false)
+    up(mut s, 163.0, 108.0)
+    assert s.net.places[0u64].pos == bloodnet.model.Vec2.new(-40.0, 100.0)
+    s.tool = .Transition
+    down(mut s, 312.0, 133.0, false)
+    up(mut s, 312.0, 133.0)
+    assert s.net.transitions[0u64].pos == bloodnet.model.Vec2.new(120.0, 140.0)
+}
+
+test "placing a node adds it and selects it, undo removes it" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    s.tool = bloodnet.app.Tool.Place
+    let cmds = ui.Cmds.new<bloodnet.app.Msg>()
+    let cmds = bloodnet.app.on(mut s, bloodnet.app.Msg.PointerDown { x: 100.0, y: 100.0, button: ui.Button.Left, clicks: 1u32, mods: nmods(), vp_w: 800.0, vp_h: 600.0 }, cmds)
+    let _ = cmds
+    up(mut s, 100.0, 100.0)
+    assert s.net.places.len() == 1
+    assert s.selection is .Some(_)
+    let cmds2 = ui.Cmds.new<bloodnet.app.Msg>()
+    let cmds2 = bloodnet.app.on(mut s, bloodnet.app.Msg.Undo, cmds2)
+    let _ = cmds2
+    assert s.net.places.len() == 0
+    assert s.selection is .None
+}
+
+test "undo then redo restores the placed node" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    s.tool = bloodnet.app.Tool.Place
+    let c0 = ui.Cmds.new<bloodnet.app.Msg>()
+    let c0 = bloodnet.app.on(mut s, bloodnet.app.Msg.PointerDown { x: 120.0, y: 80.0, button: ui.Button.Left, clicks: 1u32, mods: nmods(), vp_w: 800.0, vp_h: 600.0 }, c0)
+    let _ = c0
+    up(mut s, 120.0, 80.0)
+    assert s.net.places.len() == 1
+    let c1 = ui.Cmds.new<bloodnet.app.Msg>()
+    let c1 = bloodnet.app.on(mut s, bloodnet.app.Msg.Undo, c1)
+    let _ = c1
+    assert s.net.places.len() == 0
+    let c2 = ui.Cmds.new<bloodnet.app.Msg>()
+    let c2 = bloodnet.app.on(mut s, bloodnet.app.Msg.Redo, c2)
+    let _ = c2
+    assert s.net.places.len() == 1
+}
+
+test "connecting two nodes with the arc tool adds an arc" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(300.0, 100.0))
+    s.tool = bloodnet.app.Tool.Arc
+    down(mut s, 100.0, 100.0, false)
+    bloodnet.app.on_move(mut s, 330.0, 100.0)
+    assert s.net.arcs.is_empty() && s.undo.is_empty()
+    assert s.connection() is .Some(plan) && plan.target == .Some(t)
+    up(mut s, 330.0, 100.0)
+    assert s.net.arcs.len() == 1 && s.net.transitions.len() == 1
+    assert s.net.arcs[0].from == p && s.net.arcs[0].to == t
+    down(mut s, 100.0, 100.0, false)
+    up(mut s, 300.0, 100.0)
+    assert s.net.arcs.len() == 2u64 && s.undo.len() == 2
+    assert s.net.arcs[1].style == .Smooth && s.net.arcs[1].waypoints.len() == 1u64
+    assert s.net.arcs[1].waypoints[0] == bloodnet.model.Vec2.new(200.0, 100.0 + bloodnet.model.PARALLEL_ARC_OFFSET)
+    down(mut s, 300.0, 100.0, false)
+    up(mut s, 100.0, 100.0)
+    assert s.net.arcs.len() == 3u64 && s.undo.len() == 3
+    assert s.net.arcs[2].from == t && s.net.arcs[2].to == p
+    assert s.net.arcs[2].style == .Smooth && s.net.arcs[2].waypoints.len() == 1u64
+    assert s.net.arcs[2].waypoints[0] == bloodnet.model.Vec2.new(200.0, 100.0 - bloodnet.model.PARALLEL_ARC_OFFSET)
+}
+
+test "arc drag creates a snapped opposite node and reverses with Alt in one undo" {
+    let s = bloodnet.app.State.new()
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    s.tool = .Arc
+    s.snap = true
+    down(mut s, 100.0, 100.0, false)
+    send(mut s, .PointerMove { x: 305.0, y: 138.0, alt: true, vp_w: 800.0, vp_h: 600.0 })
+    assert s.connection() is .Some(plan) && plan.reverse && plan.target.is_none()
+    assert s.net.transitions.is_empty()
+    send(mut s, .PointerUp { x: 305.0, y: 138.0, alt: true, button: ui.Button.Left })
+    let t = s.net.transitions[0].id
+    assert s.net.transitions[0].pos == bloodnet.model.Vec2.new(300.0, 140.0)
+    assert s.net.arcs[0].from == t && s.net.arcs[0].to == p
+    assert s.selected_ids().len() == 2u64
+    assert s.selected_ids().contains(t) && s.selected_ids().contains(s.net.arcs[0].id)
+    assert s.selection == .Some(t)
+    s.undo_step()
+    assert s.net.transitions.is_empty() && s.net.arcs.is_empty()
+    s.redo_step()
+    down(mut s, 300.0, 140.0, false)
+    up(mut s, 500.0, 140.0)
+    assert s.net.places.len() == 2 && s.net.arcs[1].to == s.net.places[1].id
+}
+
+test "arc drag into empty space proposes the source size for the new target" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let _ = s.net.add_sized_place(bloodnet.model.Vec2.new(100.0, 100.0), 48.0, 30.0)
+    s.tool = .Arc
+    down(mut s, 100.0, 100.0, false)
+    bloodnet.app.on_move(mut s, 350.0, 100.0)
+    let .Some(plan) = s.connection() else { assert false; return }
+    assert plan.target.is_none()
+    up(mut s, 350.0, 100.0)
+    assert s.net.transitions.len() == 1u64
+    assert s.net.transitions[0].half_w == 48.0 && s.net.transitions[0].half_h == 30.0
+
+    let s2 = bloodnet.app.State.new()
+    s2.vp_w = 800.0
+    s2.vp_h = 600.0
+    let _ = s2.net.add_sized_transition(bloodnet.model.Vec2.new(100.0, 100.0), 40.0, 15.0)
+    s2.tool = .Arc
+    down(mut s2, 100.0, 100.0, false)
+    up(mut s2, 350.0, 100.0)
+    assert s2.net.places.len() == 1u64
+    assert s2.net.places[0].half_w == 40.0 && s2.net.places[0].half_h == 15.0
+}
+
+test "Tab during an arc drag toggles source fan-out across selected same-kind nodes" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p1 = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let p2 = s.net.add_place(bloodnet.model.Vec2.new(100.0, 200.0))
+    s.select_all()
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(300.0, 150.0))
+    s.tool = .Arc
+    down(mut s, 100.0, 100.0, false)
+    bloodnet.app.on_move(mut s, 450.0, 350.0)
+    let .Some(plan) = s.connection() else { assert false; return }
+    assert plan.target.is_none() && !plan.all_sources && !plan.all_targets
+    send(mut s, .Key { key: ui.KeyIn.Tab, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    let .Some(plan) = s.connection() else { assert false; return }
+    assert plan.all_sources && !plan.all_targets
+    let sources = s.connection_sources(plan)
+    assert sources.len() == 2u64 && sources.contains(p1) && sources.contains(p2)
+    send(mut s, .Key { key: ui.KeyIn.Tab, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    let .Some(plan) = s.connection() else { assert false; return }
+    assert !plan.all_sources
+    send(mut s, .Key { key: ui.KeyIn.Tab, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    bloodnet.app.on_move(mut s, 300.0, 150.0)
+    let .Some(plan) = s.connection() else { assert false; return }
+    assert plan.target == .Some(t) && plan.all_sources
+    up(mut s, 300.0, 150.0)
+    assert s.net.arcs.len() == 2u64
+    for arc in s.net.arcs {
+        assert arc.to == t && (arc.from == p1 || arc.from == p2)
+        assert s.selected_ids().contains(arc.id)
+    }
+    assert s.selected_ids().len() == 2u64
+    assert s.undo.len() == 1
+}
+
+test "Tab while snapped to a target toggles target fan-out across selected matching targets" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let t1 = s.net.add_transition(bloodnet.model.Vec2.new(300.0, 100.0))
+    let t2 = s.net.add_transition(bloodnet.model.Vec2.new(300.0, 200.0))
+    s.select_all()
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 150.0))
+    s.tool = .Arc
+    down(mut s, 100.0, 150.0, false)
+    bloodnet.app.on_move(mut s, 300.0, 100.0)
+    let .Some(plan) = s.connection() else { assert false; return }
+    assert plan.target == .Some(t1) && !plan.all_targets && !plan.all_sources
+    send(mut s, .Key { key: ui.KeyIn.Tab, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    let .Some(plan) = s.connection() else { assert false; return }
+    assert plan.target == .Some(t1) && plan.all_targets && !plan.all_sources
+    let targets = s.connection_targets(plan)
+    assert targets.len() == 2u64 && targets.contains(t1) && targets.contains(t2)
+    send(mut s, .Key { key: ui.KeyIn.Tab, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    let .Some(plan) = s.connection() else { assert false; return }
+    assert !plan.all_targets
+    send(mut s, .Key { key: ui.KeyIn.Tab, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    up(mut s, 300.0, 100.0)
+    assert s.net.arcs.len() == 2u64
+    for arc in s.net.arcs {
+        assert arc.from == p && (arc.to == t1 || arc.to == t2)
+        assert s.selected_ids().contains(arc.id)
+    }
+    assert s.selected_ids().len() == 2u64
+    assert s.undo.len() == 1
+}
+
+test "source and target fan-out combine while dragging an arc" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p1 = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let p2 = s.net.add_place(bloodnet.model.Vec2.new(100.0, 200.0))
+    let t1 = s.net.add_transition(bloodnet.model.Vec2.new(300.0, 100.0))
+    let t2 = s.net.add_transition(bloodnet.model.Vec2.new(300.0, 200.0))
+    s.select_all()
+    s.tool = .Arc
+    down(mut s, 100.0, 100.0, false)
+    bloodnet.app.on_move(mut s, 450.0, 350.0)
+    send(mut s, .Key { key: ui.KeyIn.Tab, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    bloodnet.app.on_move(mut s, 300.0, 100.0)
+    send(mut s, .Key { key: ui.KeyIn.Tab, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    let .Some(plan) = s.connection() else { assert false; return }
+    assert plan.all_sources && plan.all_targets
+    assert s.connection_sources(plan).len() == 2u64
+    assert s.connection_targets(plan).len() == 2u64
+    up(mut s, 300.0, 100.0)
+    assert s.net.arcs.len() == 4u64
+    for arc in s.net.arcs {
+        assert (arc.from == p1 || arc.from == p2) && (arc.to == t1 || arc.to == t2)
+        assert s.selected_ids().contains(arc.id)
+    }
+    assert s.selected_ids().len() == 4u64
+    assert s.undo.len() == 1
+}
+
+test "right-clicking during a single-target arc drag places draft waypoints in order" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(400.0, 100.0))
+    s.tool = .Arc
+    down(mut s, 100.0, 100.0, false)
+    send(mut s, .PointerMove { x: 410.0, y: 100.0, vp_w: 800.0, vp_h: 600.0 })
+    right(mut s, 200.0, 180.0)
+    right(mut s, 300.0, 200.0)
+    assert s.connect_waypoints.len() == 2u64
+    assert s.connect_waypoints[0] == bloodnet.model.Vec2.new(200.0, 180.0)
+    assert s.connect_waypoints[1] == bloodnet.model.Vec2.new(300.0, 200.0)
+    up(mut s, 410.0, 100.0)
+    assert s.net.arcs.len() == 1u64
+    let arc = s.net.arcs[0]
+    assert arc.from == p && arc.to == t
+    assert arc.waypoints.len() == 2u64
+    assert arc.waypoints[0] == bloodnet.model.Vec2.new(200.0, 180.0)
+    assert arc.waypoints[1] == bloodnet.model.Vec2.new(300.0, 200.0)
+    assert s.connect_waypoints.is_empty()
+}
+
+test "right-clicked draft waypoints reverse with Alt and create the new target node" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    s.tool = .Arc
+    down(mut s, 100.0, 100.0, false)
+    send(mut s, .PointerMove { x: 430.0, y: 100.0, alt: true, vp_w: 800.0, vp_h: 600.0 })
+    right(mut s, 200.0, 180.0)
+    right(mut s, 300.0, 200.0)
+    send(mut s, .PointerUp { x: 430.0, y: 100.0, alt: true, button: ui.Button.Left })
+    assert s.net.transitions.len() == 1u64 && s.net.arcs.len() == 1u64
+    let t = s.net.transitions[0].id
+    let arc = s.net.arcs[0]
+    assert arc.from == t && arc.to == p
+    assert arc.waypoints.len() == 2u64
+    assert arc.waypoints[0] == bloodnet.model.Vec2.new(300.0, 200.0)
+    assert arc.waypoints[1] == bloodnet.model.Vec2.new(200.0, 180.0)
+    let ids = s.selected_ids()
+    assert ids.contains(t) && ids.contains(arc.id)
+    assert s.connect_waypoints.is_empty()
+}
+
+test "right-clicked draft waypoints are ignored in fan-out mode" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p1 = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let p2 = s.net.add_place(bloodnet.model.Vec2.new(100.0, 200.0))
+    s.select_all()
+    s.tool = .Arc
+    down(mut s, 100.0, 100.0, false)
+    bloodnet.app.on_move(mut s, 450.0, 350.0)
+    send(mut s, .Key { key: ui.KeyIn.Tab, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    let .Some(plan) = s.connection() else { assert false; return }
+    assert plan.all_sources
+    right(mut s, 250.0, 250.0)
+    assert s.connect_waypoints.is_empty()
+    up(mut s, 450.0, 350.0)
+    assert s.net.transitions.len() == 1u64 && s.net.arcs.len() == 2u64
+    for arc in s.net.arcs {
+        assert arc.waypoints.is_empty()
+        assert arc.from == p1 || arc.from == p2
+    }
+}
+
+test "cancelled or failed edge drafts drop their draft waypoints" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(300.0, 100.0))
+    s.tool = .Arc
+    down(mut s, 100.0, 100.0, false)
+    bloodnet.app.on_move(mut s, 430.0, 100.0)
+    right(mut s, 200.0, 180.0)
+    assert s.connect_waypoints.len() == 1u64
+    send(mut s, .PointerCancel)
+    assert s.drag is .None && s.connect_waypoints.is_empty()
+    // A failed drop (too close to the source) also clears the waypoints.
+    down(mut s, 100.0, 100.0, false)
+    bloodnet.app.on_move(mut s, 430.0, 100.0)
+    right(mut s, 220.0, 190.0)
+    up(mut s, 102.0, 100.0)
+    assert s.net.arcs.is_empty() && s.connect_waypoints.is_empty()
+    // The next valid edge must not inherit waypoints from the cancelled draft.
+    down(mut s, 100.0, 100.0, false)
+    up(mut s, 310.0, 100.0)
+    assert s.net.arcs.len() == 1u64
+    assert s.net.arcs[0].from == p && s.net.arcs[0].to == t
+    assert s.net.arcs[0].waypoints.is_empty()
+}
+
+test "multiple arcs into a newly created target select every edge and the target" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p1 = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let p2 = s.net.add_place(bloodnet.model.Vec2.new(100.0, 200.0))
+    s.select_all()
+    s.tool = .Arc
+    down(mut s, 100.0, 100.0, false)
+    bloodnet.app.on_move(mut s, 450.0, 350.0)
+    send(mut s, .Key { key: ui.KeyIn.Tab, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    up(mut s, 450.0, 350.0)
+    assert s.net.transitions.len() == 1u64 && s.net.arcs.len() == 2u64
+    let t = s.net.transitions[0].id
+    let ids = s.selected_ids()
+    assert ids.len() == 3u64 && ids.contains(t)
+    for arc in s.net.arcs {
+        assert ids.contains(arc.id) && arc.to == t && (arc.from == p1 || arc.from == p2)
+    }
+    assert s.selection == .Some(t)
+    assert s.undo.len() == 1
+}
+
+test "same-kind nodes are transparent to arc previews, drops and snapping" {
+    let s = bloodnet.app.State.new()
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let _ = s.net.add_place(bloodnet.model.Vec2.new(300.0, 100.0))
+    s.tool = .Arc
+    s.snap = true
+    down(mut s, 100.0, 100.0, false)
+    bloodnet.app.on_move(mut s, 303.0, 102.0)
+    assert s.connection() is .Some(plan) && plan.target.is_none() && plan.kind == .Transition
+    up(mut s, 303.0, 102.0)
+    assert s.net.transitions[0].pos == bloodnet.model.Vec2.new(300.0, 100.0)
+    assert s.net.arcs[0].from == p && s.net.arcs[0].to == s.net.transitions[0].id
+    assert s.selected_ids().len() == 2u64
+    assert s.selected_ids().contains(s.net.transitions[0].id) && s.selected_ids().contains(s.net.arcs[0].id)
+    s.undo_step()
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(330.0, 100.0))
+    down(mut s, 100.0, 100.0, false)
+    up(mut s, 300.0, 100.0)
+    assert s.net.arcs[0].to == t && s.net.transitions.len() == 1
+}
+
+test "cancel, click and outside drop do not edit the net" {
+    let s = bloodnet.app.State.new()
+    let _ = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    s.tool = .Arc
+    down(mut s, 100.0, 100.0, false)
+    up(mut s, 100.0, 100.0)
+    down(mut s, 100.0, 100.0, false)
+    up(mut s, 900.0, 100.0)
+    down(mut s, 100.0, 100.0, false)
+    send(mut s, .PointerCancel)
+    up(mut s, 500.0, 100.0)
+    assert s.net.transitions.is_empty() && s.net.arcs.is_empty() && s.undo.is_empty()
+}
+
+test "pressing an unselected node selects and drags it in one gesture" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    s.tool = bloodnet.app.Tool.Select
+    down(mut s, 100.0, 100.0, false)
+    assert s.selection == .Some(p) && s.drag is .Node { .. }
+    bloodnet.app.on_move(mut s, 150.0, 130.0)
+    assert s.net.node_pos(p) == .Some(bloodnet.model.Vec2.new(150.0, 130.0))
+    assert s.undo.len() == 1
+    up(mut s, 150.0, 130.0)
+
+    // Shift/Ctrl adding a node to an existing selection must not start a drag.
+    let s2 = bloodnet.app.State.new()
+    s2.vp_w = 800.0
+    s2.vp_h = 600.0
+    let p1 = s2.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let p2 = s2.net.add_place(bloodnet.model.Vec2.new(200.0, 100.0))
+    s2.select(.Some(p1))
+    down(mut s2, 200.0, 100.0, true)
+    assert s2.drag is .None
+    assert s2.selected_ids().len() == 2u64 && s2.selected_ids().contains(p2)
+    bloodnet.app.on_move(mut s2, 250.0, 130.0)
+    assert s2.net.node_pos(p2) == .Some(bloodnet.model.Vec2.new(200.0, 100.0))
+    assert s2.undo.is_empty()
+    up(mut s2, 250.0, 130.0)
+
+    let s3 = bloodnet.app.State.new()
+    s3.vp_w = 800.0
+    s3.vp_h = 600.0
+    let q1 = s3.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let q2 = s3.net.add_place(bloodnet.model.Vec2.new(200.0, 100.0))
+    s3.select(.Some(q1))
+    send(mut s3, .PointerDown { x: 200.0, y: 100.0, button: ui.Button.Left, clicks: 1u32, mods: mods(true), vp_w: 800.0, vp_h: 600.0 })
+    assert s3.drag is .None
+    assert s3.selected_ids().len() == 2u64 && s3.selected_ids().contains(q2)
+    bloodnet.app.on_move(mut s3, 250.0, 130.0)
+    assert s3.net.node_pos(q2) == .Some(bloodnet.model.Vec2.new(200.0, 100.0))
+    assert s3.undo.is_empty()
+    up(mut s3, 250.0, 130.0)
+}
+
+test "shift-click toggles selection and shift-drag box-selects without panning" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    s.tool = bloodnet.app.Tool.Select
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(200.0, 100.0))
+    down(mut s, 100.0, 100.0, false)
+    up(mut s, 100.0, 100.0)
+    assert s.selection == .Some(p)
+    send(mut s, .PointerDown { x: 200.0, y: 100.0, button: ui.Button.Left, clicks: 1u32, mods: mods(true), vp_w: 800.0, vp_h: 600.0 })
+    send(mut s, .PointerUp { x: 200.0, y: 100.0, shift: true, button: ui.Button.Left })
+    assert s.selection == .Some(t)
+    assert s.selected_ids().len() == 2u64 && s.selected_ids().contains(p)
+    s.select(.Some(p))
+    send(mut s, .PointerDown { x: 240.0, y: 80.0, button: ui.Button.Left, clicks: 1u32, mods: mods(true), vp_w: 800.0, vp_h: 600.0 })
+    send(mut s, .PointerMove { x: 160.0, y: 130.0, shift: true, vp_w: 800.0, vp_h: 600.0 })
+    assert s.marquee() == .Some((160.0, 80.0, 80.0, 50.0))
+    send(mut s, .PointerUp { x: 160.0, y: 130.0, shift: true, button: ui.Button.Left })
+    assert s.selected_ids().len() == 2u64 && s.selected_ids().contains(p) && s.selected_ids().contains(t)
+    assert s.cam == bloodnet.model.Transform.identity()
+}
+
+test "ctrl-wheel zooms about the pointer and keeps it anchored" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let anchor = bloodnet.model.Vec2.new(200.0, 150.0)
+    let w = s.cam.to_world(anchor)
+    let c0 = ui.Cmds.new<bloodnet.app.Msg>()
+    let c0 = bloodnet.app.on(mut s, bloodnet.app.Msg.Wheel { x: 200.0, y: 150.0, dx: 0.0, dy: -10.0, precise: true, mods: ui.Mods { cmd: true }, vp_w: 800.0, vp_h: 600.0 }, c0)
+    let _ = c0
+    assert s.cam.zoom > 1.0
+    let back = s.cam.to_screen(w)
+    assert (back.x - anchor.x).abs() < 0.01
+    assert (back.y - anchor.y).abs() < 0.01
+}
+
+test "delete removes the selected node and is undoable" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    s.selection = .Some(p)
+    let c0 = ui.Cmds.new<bloodnet.app.Msg>()
+    let c0 = bloodnet.app.on(mut s, bloodnet.app.Msg.DeleteSelection, c0)
+    let _ = c0
+    assert s.net.places.len() == 0
+    let c1 = ui.Cmds.new<bloodnet.app.Msg>()
+    let c1 = bloodnet.app.on(mut s, bloodnet.app.Msg.Undo, c1)
+    let _ = c1
+    assert s.net.places.len() == 1
+}
+
+test "selecting an arc and deleting it removes the edge" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(300.0, 100.0))
+    let a = s.net.add_arc(p, t)
+    assert a is .Some(_)
+    s.tool = bloodnet.app.Tool.Select
+    // Click on the arc's midpoint (world 200,100 -> screen same with identity camera).
+    let c0 = ui.Cmds.new<bloodnet.app.Msg>()
+    let c0 = bloodnet.app.on(mut s, bloodnet.app.Msg.PointerDown { x: 200.0, y: 100.0, button: ui.Button.Left, clicks: 1u32, mods: nmods(), vp_w: 800.0, vp_h: 600.0 }, c0)
+    let _ = c0
+    assert s.selection is .Some(_)
+    let c1 = ui.Cmds.new<bloodnet.app.Msg>()
+    let c1 = bloodnet.app.on(mut s, bloodnet.app.Msg.DeleteSelection, c1)
+    let _ = c1
+    assert s.net.arcs.len() == 0
+    assert s.net.places.len() == 1 && s.net.transitions.len() == 1
+}
+
+test "shift-drag box-selects instead of creating or panning in the Place tool" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    s.tool = bloodnet.app.Tool.Place
+    let p = s.net.add_place(bloodnet.model.Vec2.new(200.0, 100.0))
+    send(mut s, .PointerDown { x: 80.0, y: 80.0, button: ui.Button.Left, clicks: 1u32, mods: mods(true), vp_w: 800.0, vp_h: 600.0 })
+    assert s.drag is .BoxSelect { .. }
+    assert s.net.places.len() == 1u64
+    send(mut s, .PointerMove { x: 260.0, y: 160.0, shift: true, vp_w: 800.0, vp_h: 600.0 })
+    send(mut s, .PointerUp { x: 260.0, y: 160.0, shift: true, button: ui.Button.Left })
+    assert s.selection == .Some(p)
+    assert s.cam == bloodnet.model.Transform.identity()
+}
+
+test "box selection only starts after a drag threshold" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(200.0, 100.0))
+    down(mut s, 80.0, 80.0, false)
+    assert s.drag is .BoxSelect { .. } && s.marquee().is_none()
+    bloodnet.app.on_move(mut s, 82.0, 81.0)
+    assert s.marquee().is_none()
+    up(mut s, 82.0, 81.0)
+    assert s.selection.is_none() && s.net.find_place(p).is_some()
+    // A release far from the press point still completes a box selection without move events.
+    down(mut s, 70.0, 70.0, false)
+    up(mut s, 260.0, 160.0)
+    assert s.selection == .Some(p)
+}
+
+test "alt-wheel rotates about the pointer and keeps it anchored" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let anchor = bloodnet.model.Vec2.new(200.0, 150.0)
+    let w = s.cam.to_world(anchor)
+    let c0 = ui.Cmds.new<bloodnet.app.Msg>()
+    let c0 = bloodnet.app.on(mut s, bloodnet.app.Msg.Wheel { x: 200.0, y: 150.0, dx: 0.0, dy: -5.0, precise: true, mods: ui.Mods { opt: true }, vp_w: 800.0, vp_h: 600.0 }, c0)
+    let _ = c0
+    assert s.cam.rotation != 0.0
+    let back = s.cam.to_screen(w)
+    assert (back.x - anchor.x).abs() < 0.01
+    assert (back.y - anchor.y).abs() < 0.01
+}
+
+test "editing the label updates the net and is undoable" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    s.select(.Some(p))
+    let c0 = ui.Cmds.new<bloodnet.app.Msg>()
+    let c0 = bloodnet.app.on(mut s, bloodnet.app.Msg.LabelEdit { text: "customer" }, c0)
+    let _ = c0
+    assert s.net.label_of(p) == "customer"
+    assert s.label_draft == "customer"
+    let c1 = ui.Cmds.new<bloodnet.app.Msg>()
+    let c1 = bloodnet.app.on(mut s, bloodnet.app.Msg.Undo, c1)
+    let _ = c1
+    assert s.net.label_of(p) == ""
+    assert s.label_draft == ""
+}
+
+test "Enter confirms a label edit and Escape restores the original label" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    s.net.set_label(p, "p1")
+    s.select(.Some(p))
+    s.label_editing = true
+    s.label_draft = "p1"
+    s.label_for = .Some(p)
+    send(mut s, .LabelEdit { text: "renamed" })
+    assert s.net.label_of(p) == "renamed" && s.undo.len() == 1
+    send(mut s, .Key { key: ui.KeyIn.Enter, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    assert !s.label_editing && s.net.label_of(p) == "renamed" && s.undo.len() == 1
+    send(mut s, .LabelEdit { text: "discard" })
+    assert s.net.label_of(p) == "discard" && s.undo.len() == 2
+    send(mut s, .Key { key: ui.KeyIn.Escape, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    assert !s.label_editing && s.net.label_of(p) == "renamed" && s.label_draft == "renamed"
+    assert s.undo.len() == 1
+    // Escape with no edits also leaves history untouched.
+    s.label_editing = true
+    s.label_draft = "renamed"
+    s.label_for = .Some(p)
+    send(mut s, .Key { key: ui.KeyIn.Escape, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    assert !s.label_editing && s.net.label_of(p) == "renamed" && s.undo.len() == 1
+}
+
+test "double-click selects a node and opens its label for editing" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    s.net.set_label(p, "p1")
+    s.tool = bloodnet.app.Tool.Select
+    let c0 = ui.Cmds.new<bloodnet.app.Msg>()
+    let c0 = bloodnet.app.on(mut s, bloodnet.app.Msg.PointerDown { x: 100.0, y: 100.0, button: ui.Button.Left, clicks: 2u32, mods: nmods(), vp_w: 800.0, vp_h: 600.0 }, c0)
+    assert c0.len() == 1
+    if c0.pop() is .Some(effect) {
+        match effect {
+            ui.Effect.Focus { key } => { assert key == ui.key("root").child("canvas").child("labels").child("lbl${p.raw}").child("editor") }
+            _ => { assert false }
+        }
+    }
+    assert s.selection == .Some(p)
+    assert s.label_editing
+    assert s.label_draft == "p1"
+    assert s.label_field.selected() == "p1"
+    // No drag started: the node stays put on move.
+    let c1 = ui.Cmds.new<bloodnet.app.Msg>()
+    let c1 = bloodnet.app.on(mut s, bloodnet.app.Msg.PointerMove { x: 140.0, y: 130.0, vp_w: 800.0, vp_h: 600.0 }, c1)
+    let _ = c1
+    if s.net.node_pos(p) is .Some(v) {
+        assert (v.x - 100.0).abs() < 0.01 && (v.y - 100.0).abs() < 0.01
+    }
+    send(mut s, .LabelEdit { text: "p1" })
+    assert s.undo.is_empty()
+    send(mut s, .LabelEdit { text: "a" })
+    send(mut s, .LabelEdit { text: "ab" })
+    send(mut s, .LabelCommit)
+    send(mut s, .LabelEdit { text: "abc" })
+    assert s.undo.len() == 2
+    s.undo_step()
+    assert s.label_draft == "ab"
+    s.undo_step()
+    assert s.label_draft == "p1"
+    s.redo_step()
+    assert s.net.label_of(p) == "ab"
+}
+
+test "history retains the latest 128 changes in order" {
+    let s = bloodnet.app.State.new()
+    let p = s.net.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(200.0, 0.0))
+    let id = (s.net.add_arc(p, t) ?? bloodnet.model.NodeId.new(0u64))
+    s.select(.Some(id))
+    for _ in 0..130 { send(mut s, .ReverseArc) }
+    assert s.undo.len() == 128
+    for i in 0..128 {
+        s.undo_step()
+        let .Some(arc) = s.net.find_arc(id) else { assert false; return }
+        // After i undos the arc has been reversed 129 - i times.
+        if (129u64 - i) % 2u64 == 1u64 {
+            assert arc.from == t && arc.to == p
+        } else {
+            assert arc.from == p && arc.to == t
+        }
+    }
+    assert s.undo.is_empty()
+}
+
+test "reversing the selected arc flips its endpoints and undoes" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(300.0, 100.0))
+    let a = s.net.add_arc(p, t)
+    assert a is .Some(_)
+    if a is .Some(arc_id) {
+        s.select(.Some(arc_id))
+        let c0 = ui.Cmds.new<bloodnet.app.Msg>()
+        let c0 = bloodnet.app.on(mut s, bloodnet.app.Msg.ReverseArc, c0)
+        let _ = c0
+        let rev = s.net.arcs[0u64]
+        assert rev.from == t && rev.to == p
+        let c1 = ui.Cmds.new<bloodnet.app.Msg>()
+        let c1 = bloodnet.app.on(mut s, bloodnet.app.Msg.Undo, c1)
+        let _ = c1
+        let back = s.net.arcs[0u64]
+        assert back.from == p && back.to == t
+    }
+}
+
+test "scroll thumbs follow camera axes and stop at padded bounds" {
+    let s = bloodnet.app.State.new()
+    let _ = s.net.add_place(bloodnet.model.Vec2.new(-600.0, 0.0))
+    let _ = s.net.add_place(bloodnet.model.Vec2.new(600.0, 0.0))
+    s.cam = bloodnet.model.Transform { pan_x: 400.0, pan_y: 300.0 }
+    let b = bloodnet.scroll.bars(s.net, s.cam, 800.0, 600.0)
+    assert b.horizontal.is_some() && b.vertical.is_some()
+    down(mut s, 400.0, 593.0, false)
+    up(mut s, 950.0, 593.0)
+    assert (s.cam.pan_x + 628.0 - 400.0).abs() < 0.01
+    assert s.cam.pan_y == 300.0 && s.undo.is_empty()
+    s.cam = bloodnet.model.Transform { pan_x: 400.0, pan_y: 300.0, rotation: 1.5707963 }
+    let rotated = bloodnet.scroll.bars(s.net, s.cam, 800.0, 600.0)
+    assert rotated.horizontal.is_some() && rotated.vertical.is_some()
+    down(mut s, 793.0, 300.0, false)
+    up(mut s, 793.0, -50.0)
+    assert (s.cam.pan_y - 628.0 - 300.0).abs() < 0.01
+}
+
+test "overscrolling a small document leaves a way back" {
+    let s = bloodnet.app.State.new()
+    let _ = s.net.add_place(bloodnet.model.Vec2.new(400.0, 300.0))
+    send(mut s, .PointerDown { x: 200.0, y: 100.0, button: ui.Button.Middle, clicks: 1u32, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    bloodnet.app.on_move(mut s, 2200.0, 100.0)
+    send(mut s, .PointerUp { x: 2200.0, y: 100.0, button: ui.Button.Middle })
+    assert s.cam.pan_x == 2000.0
+    down(mut s, 30.0, 593.0, false)
+    up(mut s, 800.0, 593.0)
+    assert s.cam.pan_x == -28.0
+}
+
+test "minimap press does not jump and dragging pans relative to the current camera" {
+    let s = bloodnet.app.State.new()
+    let p = s.net.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    s.cam = bloodnet.model.Transform { pan_x: 400.0, pan_y: 300.0, zoom: 2.0, rotation: 0.7 }
+    s.select(.Some(p))
+    s.tool = .Transition
+    let before = s.cam
+    down(mut s, 700.0, 520.0, false)
+    assert s.drag is .Overview { .. }
+    assert s.cam == before
+    up(mut s, 700.0, 520.0)
+    assert s.cam == before
+    down(mut s, 700.0, 520.0, false)
+    bloodnet.app.on_move(mut s, 676.0, 496.0)
+    let moved = s.cam
+    let .Some(map) = bloodnet.minimap.layout(s.net, 800.0, 600.0) else { assert false; return }
+    let sx = -24.0 / map.projection.zoom * before.zoom
+    let sy = -24.0 / map.projection.zoom * before.zoom
+    let c = std.f32.cos(before.rotation)
+    let sn = std.f32.sin(before.rotation)
+    let expected = before.pan(-(sx * c - sy * sn), -(sx * sn + sy * c))
+    assert moved == expected && moved.zoom == 2.0 && moved.rotation == 0.7
+    up(mut s, 676.0, 496.0)
+    assert s.cam == moved
+    assert s.selection == .Some(p) && s.tool == .Transition
+    assert s.undo.is_empty() && s.net.transitions.is_empty()
+}
+
+test "empty canvas does not intercept drawing under the minimap" {
+    let s = bloodnet.app.State.new()
+    s.tool = .Place
+    down(mut s, 684.0, 520.0, false)
+    up(mut s, 684.0, 520.0)
+    assert s.net.places.len() == 1
+    assert bloodnet.minimap.layout(s.net, 300.0, 200.0).is_none()
+}
+
+test "arc tool selects on click and toggles without creating history" {
+    let s = bloodnet.app.State.new()
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(300.0, 100.0))
+    let edge = s.net.add_arc(p, t)
+    s.tool = .Arc
+    down(mut s, 100.0, 100.0, false)
+    up(mut s, 102.0, 101.0)
+    assert s.selection == .Some(p)
+    down(mut s, 300.0, 100.0, true)
+    up(mut s, 300.0, 100.0)
+    assert s.selected_ids().len() == 2
+    down(mut s, 200.0, 100.0, false)
+    up(mut s, 200.0, 100.0)
+    assert s.selection == edge && s.selected_ids().len() == 1
+    down(mut s, 100.0, 100.0, false)
+    bloodnet.app.on_move(mut s, 100.0, 220.0)
+    up(mut s, 100.0, 100.0)
+    assert s.selection == edge && s.tool == .Arc && s.undo.is_empty()
+}
+
+
+test "wheel down moves content up and wheel up moves it back" {
+    let s = bloodnet.app.State.new()
+    bloodnet.app.on_wheel(mut s, 100.0, 100.0, 0.0, 30.0, nmods())
+    assert s.cam.pan_y == -30.0
+    bloodnet.app.on_wheel(mut s, 100.0, 100.0, 0.0, -30.0, nmods())
+    assert s.cam.pan_y == 0.0
+}
+
+test "shift wheel pans horizontally with either host axis" {
+    let s = bloodnet.app.State.new()
+    bloodnet.app.on_wheel(mut s, 100.0, 100.0, 0.0, 30.0, mods(true))
+    assert s.cam.pan_x == 30.0 && s.cam.pan_y == 0.0
+    bloodnet.app.on_wheel(mut s, 100.0, 100.0, -20.0, 0.0, mods(true))
+    assert s.cam.pan_x == 10.0 && s.cam.pan_y == 0.0
+}
+
+test "minimap projection and size are independent of canvas size" {
+    let s = bloodnet.app.State.with_example()
+    let small = bloodnet.minimap.layout(s.net, 480.0, 360.0)
+    let large = bloodnet.minimap.layout(s.net, 1600.0, 900.0)
+    assert small is .Some(a) && large is .Some(b) && a.w == b.w && a.h == b.h && a.projection == b.projection
+}
+
+test "Ctrl during arc drag bypasses both snap modes and combines with Alt" {
+    let s = bloodnet.app.State.new()
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(300.0, 100.0))
+    s.tool = .Arc
+    s.snap = true
+    down(mut s, 100.0, 100.0, false)
+    send(mut s, .PointerMove { x: 307.0, y: 103.0, ctrl: true, vp_w: 800.0, vp_h: 600.0 })
+    assert s.connection() is .Some(plan) && plan.target.is_none() && plan.pos == bloodnet.model.Vec2.new(307.0, 103.0)
+    send(mut s, .PointerMove { x: 307.0, y: 103.0, vp_w: 800.0, vp_h: 600.0 })
+    assert s.connection() is .Some(plan) && plan.target == .Some(t)
+    send(mut s, .PointerUp { x: 307.0, y: 103.0, ctrl: true, alt: true, button: ui.Button.Left })
+    assert s.net.transitions.len() == 2 && s.snap
+    assert s.net.transitions[1].pos == bloodnet.model.Vec2.new(307.0, 103.0)
+    assert s.net.arcs[0].from == s.net.transitions[1].id && s.net.arcs[0].to == p
+    s.undo_step()
+    assert s.net.transitions.len() == 1 && s.net.arcs.is_empty()
+}
+
+
+test "place drag sizes an ellipse from the corner outside the initial footprint" {
+    let s = bloodnet.app.State.new()
+    s.tool = .Place
+    s.cam = bloodnet.model.Transform { zoom: 2.0 }
+    down(mut s, 200.0, 200.0, false)
+    bloodnet.app.on_move(mut s, 220.0, 210.0)
+    assert s.creation() is .Some(plan) && plan.half_w == bloodnet.model.PLACE_RADIUS && plan.half_h == bloodnet.model.PLACE_RADIUS && plan.pos == bloodnet.model.Vec2.new(100.0, 100.0)
+    bloodnet.app.on_move(mut s, 260.0, 280.0)
+    assert s.creation() is .Some(plan) && plan.half_w == 15.0 && plan.half_h == 20.0 && plan.pos == bloodnet.model.Vec2.new(115.0, 120.0)
+    assert s.net.places.is_empty() && s.undo.is_empty()
+    up(mut s, 260.0, 280.0)
+    assert s.net.places[0].half_w == 15.0 && s.net.places[0].half_h == 20.0 && s.net.places[0].pos == bloodnet.model.Vec2.new(115.0, 120.0)
+    s.undo_step()
+    assert s.net.places.is_empty()
+    s.redo_step()
+    assert s.net.places[0].half_w == 15.0 && s.net.places[0].half_h == 20.0
+}
+
+test "creation drags keep the proposed default node until leaving its footprint" {
+    let s = bloodnet.app.State.new()
+    s.tool = .Place
+    down(mut s, 100.0, 100.0, false)
+    bloodnet.app.on_move(mut s, 120.0, 115.0)
+    assert s.creation() is .Some(plan) && plan.half_w == bloodnet.model.PLACE_RADIUS && plan.half_h == bloodnet.model.PLACE_RADIUS
+    up(mut s, 120.0, 115.0)
+    assert s.net.places[0].pos == bloodnet.model.Vec2.new(100.0, 100.0)
+    let s2 = bloodnet.app.State.new()
+    s2.tool = .Transition
+    down(mut s2, 100.0, 100.0, false)
+    bloodnet.app.on_move(mut s2, 120.0, 115.0)
+    assert s2.creation() is .Some(plan) && plan.half_w == bloodnet.model.TRANS_HALF_W && plan.half_h == bloodnet.model.TRANS_HALF_H
+    bloodnet.app.on_move(mut s2, 130.0, 140.0)
+    assert s2.creation() is .Some(plan) && plan.half_w == 15.0 && plan.half_h == 20.0 && plan.pos == bloodnet.model.Vec2.new(115.0, 120.0)
+}
+
+test "transition drag snaps both corners in reverse and cancellation leaves no edit" {
+    let s = bloodnet.app.State.new()
+    s.tool = .Transition
+    s.snap = true
+    down(mut s, 301.0, 219.0, false)
+    bloodnet.app.on_move(mut s, 175.0, 143.0)
+    send(mut s, .PointerCancel)
+    assert s.net.transitions.is_empty() && s.undo.is_empty()
+    down(mut s, 301.0, 219.0, false)
+    up(mut s, 175.0, 143.0)
+    let t = s.net.transitions[0]
+    assert t.pos == bloodnet.model.Vec2.new(240.0, 180.0)
+    assert t.half_w == 60.0 && t.half_h == 40.0
+}
+
+test "toolbar drag creates a snapped node and toolbar press without movement selects the tool" {
+    let s = bloodnet.app.State.new()
+    s.snap = true
+    s.tool = .Select
+    send(mut s, .ToolbarDown { kind: .Place, x: 220.0, y: 20.0, vp_w: 800.0, vp_h: 600.0 })
+    assert s.creation().is_none() && s.net.places.is_empty() && s.tool == .Select
+    send(mut s, .ToolbarMove { x: 303.0, y: 160.0 })
+    assert s.creation() is .Some(plan) && plan.pos == bloodnet.model.Vec2.new(300.0, 160.0)
+    assert s.net.places.is_empty() && s.undo.is_empty()
+    send(mut s, .ToolbarUp { x: 303.0, y: 160.0 })
+    assert s.net.places.len() == 1 && s.net.places[0].pos == bloodnet.model.Vec2.new(300.0, 160.0)
+    assert s.net.places[0].half_w == bloodnet.model.PLACE_RADIUS && s.net.places[0].half_h == bloodnet.model.PLACE_RADIUS
+    assert s.tool == .Place && s.undo.len() == 1
+    s.undo_step()
+    assert s.net.places.is_empty()
+    s.redo_step()
+    send(mut s, .ToolbarDown { kind: .Transition, x: 260.0, y: 20.0, vp_w: 800.0, vp_h: 600.0 })
+    send(mut s, .ToolbarUp { x: 261.0, y: 21.0 })
+    assert s.tool == .Transition && s.net.transitions.is_empty() && s.undo.len() == 1
+}
+
+test "toolbar drag outside canvas, over minimap, or cancelled creates nothing" {
+    let s = bloodnet.app.State.new()
+    s.tool = .Arc
+    for target in [(900.0f32, 200.0f32), (200.0, 620.0), (700.0, 580.0)] {
+        send(mut s, .ToolbarDown { kind: .Transition, x: 220.0, y: 20.0, vp_w: 800.0, vp_h: 600.0 })
+        send(mut s, .ToolbarMove { x: target.0, y: target.1 })
+        assert s.creation().is_none()
+        send(mut s, .ToolbarUp { x: target.0, y: target.1 })
+    }
+    send(mut s, .ToolbarDown { kind: .Place, x: 220.0, y: 20.0, vp_w: 800.0, vp_h: 600.0 })
+    send(mut s, .ToolbarMove { x: 300.0, y: 200.0 })
+    send(mut s, .ToolbarCancel)
+    send(mut s, .ToolbarUp { x: 300.0, y: 200.0 })
+    assert s.net.places.is_empty() && s.net.transitions.is_empty() && s.undo.is_empty()
+}
+
+test "midpoint prototype creates a waypoint, drags it, and double-click removes it" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(0.0, 100.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(200.0, 100.0))
+    let edge = (s.net.add_arc(p, t) ?? bloodnet.model.NodeId.new(0u64))
+    s.select(.Some(edge))
+    // Midpoint between the two node boundaries is (103, 100).
+    down(mut s, 103.0, 100.0, false)
+    bloodnet.app.on_move(mut s, 125.0, 145.0)
+    if s.net.find_arc(edge) is .Some(arc) {
+        assert arc.waypoints.len() == 1u64
+        assert arc.waypoints[0] == bloodnet.model.Vec2.new(125.0, 145.0)
+    } else { assert false }
+    up(mut s, 125.0, 145.0)
+    assert s.undo.len() == 1
+    down(mut s, 125.0, 145.0, false)
+    bloodnet.app.on_move(mut s, 150.0, 160.0)
+    up(mut s, 150.0, 160.0)
+    assert s.net.find_arc(edge) is .Some(arc) && arc.waypoints[0] == bloodnet.model.Vec2.new(150.0, 160.0)
+    assert s.undo.len() == 2
+    s.undo_step()
+    assert s.net.find_arc(edge) is .Some(arc) && arc.waypoints[0] == bloodnet.model.Vec2.new(125.0, 145.0)
+    send(mut s, .PointerDown { x: 125.0, y: 145.0, button: ui.Button.Left, clicks: 2u32, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    assert s.net.find_arc(edge) is .Some(arc) && arc.waypoints.is_empty()
+    assert s.undo.len() == 2
+    s.undo_step()
+    assert s.net.find_arc(edge) is .Some(arc) && arc.waypoints.len() == 1u64
+}
+
+test "arc style changes are undoable and prototype drag needs movement" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(200.0, 0.0))
+    let edge = (s.net.add_arc(p, t) ?? bloodnet.model.NodeId.new(0u64))
+    s.select(.Some(edge))
+    down(mut s, 103.0, 0.0, false)
+    up(mut s, 104.0, 1.0)
+    assert s.net.find_arc(edge) is .Some(arc) && arc.waypoints.is_empty() && s.undo.is_empty()
+    send(mut s, .SetArcStyle { style: .Step })
+    assert s.net.find_arc(edge) is .Some(arc) && arc.style == .Step && s.undo.len() == 1
+    send(mut s, .SetArcStyle { style: .Step })
+    assert s.undo.len() == 1
+    s.undo_step()
+    assert s.net.find_arc(edge) is .Some(arc) && arc.style == .Linear
+}
+
+test "grid visibility toggles without changing snapping or undo history" {
+    let s = bloodnet.app.State.new()
+    assert s.show_grid && !s.snap
+    send(mut s, .ToggleGrid)
+    assert !s.show_grid && !s.snap && s.undo.is_empty()
+    send(mut s, .ToggleSnap)
+    send(mut s, .ToggleGrid)
+    assert s.show_grid && s.snap && s.undo.is_empty()
+}
+
+test "large zoomed ellipse fills split into multiple stroke batches" {
+    let n = bloodnet.model.Net.new()
+    let _ = n.add_sized_place(bloodnet.model.Vec2.new(0.0, 0.0), 50.0, 40.0)
+    assert bloodnet.draw.element_layers(n, 10.0) > 1u64
+}
+
+test "large nets split into multiple stroke batches" {
+    let n = bloodnet.model.Net.new()
+    let t = n.add_transition(bloodnet.model.Vec2.new(0.0, 0.0))
+    for i in 0..130u64 {
+        let p = n.add_place(bloodnet.model.Vec2.new(i.to_f32() * 30.0, 80.0))
+        let _ = n.add_arc(p, t)
+    }
+    assert n.places.len() == 130u64
+    assert bloodnet.draw.element_layers(n, 1.0) > 1u64
+    let empty = bloodnet.model.Net.new()
+    assert bloodnet.draw.element_layers(empty, 1.0) == 1u64
+}
+
+test "only canvas clicks clear selection, floating panels do not" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    s.select(.Some(p))
+    // Top bar, left rail and right inspector backgrounds all belong to the floating UI.
+    send(mut s, .PointerDown { x: 400.0, y: 30.0, button: ui.Button.Left, clicks: 1u32, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    send(mut s, .PointerUp { x: 400.0, y: 30.0, button: ui.Button.Left })
+    assert s.selection == .Some(p)
+    send(mut s, .PointerDown { x: 30.0, y: 200.0, button: ui.Button.Left, clicks: 1u32, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    send(mut s, .PointerUp { x: 30.0, y: 200.0, button: ui.Button.Left })
+    assert s.selection == .Some(p)
+    send(mut s, .PointerDown { x: 700.0, y: 300.0, button: ui.Button.Left, clicks: 1u32, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    send(mut s, .PointerUp { x: 700.0, y: 300.0, button: ui.Button.Left })
+    assert s.selection == .Some(p)
+    // Clicking empty canvas still clears the selection.
+    send(mut s, .PointerDown { x: 400.0, y: 500.0, button: ui.Button.Left, clicks: 1u32, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    send(mut s, .PointerUp { x: 400.0, y: 500.0, button: ui.Button.Left })
+    assert s.selection.is_none()
+    // Compact dock also blocks canvas clicks while selection is retained.
+    let c = bloodnet.app.State.new()
+    c.vp_w = 600.0
+    c.vp_h = 500.0
+    let p2 = c.net.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    c.select(.Some(p2))
+    send(mut c, .PointerDown { x: 300.0, y: 300.0, button: ui.Button.Left, clicks: 1u32, mods: nmods(), vp_w: 600.0, vp_h: 500.0 })
+    send(mut c, .PointerUp { x: 300.0, y: 300.0, button: ui.Button.Left })
+    assert c.selection == .Some(p2)
+}
+
+test "minimap toggle hides the minimap and its hit area" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let _ = s.net.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    assert s.show_minimap
+    down(mut s, 700.0, 520.0, false)
+    assert s.drag is .Overview { .. }
+    up(mut s, 700.0, 520.0)
+    send(mut s, .ToggleMinimap)
+    assert !s.show_minimap && !s.hover_minimap
+    send(mut s, .PointerMove { x: 400.0, y: 500.0, vp_w: 800.0, vp_h: 600.0 })
+    assert !s.hover_minimap
+    down(mut s, 400.0, 500.0, false)
+    assert s.drag is .BoxSelect { .. }
+    up(mut s, 400.0, 500.0)
+    s.tool = .Place
+    down(mut s, 400.0, 500.0, false)
+    up(mut s, 400.0, 500.0)
+    assert s.net.places.len() == 2u64
+    send(mut s, .ToggleMinimap)
+    assert s.show_minimap
+    send(mut s, .PointerMove { x: 700.0, y: 520.0, vp_w: 800.0, vp_h: 600.0 })
+    assert s.hover_minimap
+}
+
+test "minimap hover fades and double-click refits the camera" {
+    let s = bloodnet.app.State.with_example()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    s.apply_fit_if_pending()
+    let fitted = s.cam
+    send(mut s, .PointerMove { x: 700.0, y: 580.0, vp_w: 800.0, vp_h: 600.0 })
+    assert s.hover_minimap
+    send(mut s, .PointerMove { x: 100.0, y: 100.0, vp_w: 800.0, vp_h: 600.0 })
+    assert !s.hover_minimap
+    s.cam = bloodnet.model.Transform.identity().pan(300.0, 200.0).zoom_at(bloodnet.model.Vec2.new(100.0, 100.0), 2.0)
+    s.tool = .Place
+    send(mut s, .PointerDown { x: 700.0, y: 580.0, button: ui.Button.Left, clicks: 2u32, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    assert s.drag is .None
+    assert s.cam == fitted
+    assert s.net.places.len() == 2 && s.tool == .Place && s.undo.is_empty()
+}
+
+test "selection hull and neighbor expansions follow the graph" {
+    let s = bloodnet.app.State.new()
+    let p1 = s.net.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let t1 = s.net.add_transition(bloodnet.model.Vec2.new(100.0, 0.0))
+    let p2 = s.net.add_place(bloodnet.model.Vec2.new(200.0, 0.0))
+    let t2 = s.net.add_transition(bloodnet.model.Vec2.new(300.0, 0.0))
+    let a1 = (s.net.add_arc(p1, t1) ?? bloodnet.model.NodeId.new(0u64))
+    let a2 = (s.net.add_arc(t1, p2) ?? bloodnet.model.NodeId.new(0u64))
+    let a3 = (s.net.add_arc(p2, t2) ?? bloodnet.model.NodeId.new(0u64))
+    // Hull replaces the selection with the whole connected component.
+    s.select(.Some(p1))
+    send(mut s, .SelectHull)
+    let hull = s.selected_ids()
+    assert hull.len() == 7u64
+    assert hull.contains(p1) && hull.contains(t1) && hull.contains(p2) && hull.contains(t2)
+    assert hull.contains(a1) && hull.contains(a2) && hull.contains(a3)
+    // One-step neighbors of a node are its incident edges.
+    s.select(.Some(t1))
+    send(mut s, .GrowSelection { kind: .All, replace: false })
+    let all = s.selected_ids()
+    assert all.len() == 3u64 && all.contains(t1) && all.contains(a1) && all.contains(a2)
+    s.select(.Some(t1))
+    send(mut s, .GrowSelection { kind: .Forward, replace: false })
+    let fwd = s.selected_ids()
+    assert fwd.len() == 2u64 && fwd.contains(t1) && fwd.contains(a2) && !fwd.contains(a1)
+    s.select(.Some(t1))
+    send(mut s, .GrowSelection { kind: .Backward, replace: false })
+    let bwd = s.selected_ids()
+    assert bwd.len() == 2u64 && bwd.contains(t1) && bwd.contains(a1) && !bwd.contains(a2)
+    // One-step neighbors of an edge are its endpoint nodes by direction.
+    s.select(.Some(a1))
+    send(mut s, .GrowSelection { kind: .Forward, replace: true })
+    assert s.selected_ids().len() == 1u64 && s.selected_ids().contains(t1)
+    s.select(.Some(a1))
+    send(mut s, .GrowSelection { kind: .Backward, replace: true })
+    assert s.selected_ids().len() == 1u64 && s.selected_ids().contains(p1)
+    s.select(.Some(a1))
+    send(mut s, .GrowSelection { kind: .All, replace: true })
+    let ends = s.selected_ids()
+    assert ends.len() == 2u64 && ends.contains(p1) && ends.contains(t1)
+    // Replace drops the previously selected element itself.
+    s.select(.Some(p1))
+    send(mut s, .GrowSelection { kind: .All, replace: true })
+    assert s.selected_ids().len() == 1u64 && s.selected_ids().contains(a1) && s.selection == .Some(a1)
+}
+
+test "ctrl+a selects all nodes and arcs and undo restores after one delete" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(100.0, 0.0))
+    let p2 = s.net.add_place(bloodnet.model.Vec2.new(200.0, 0.0))
+    let a = (s.net.add_arc(p, t) ?? bloodnet.model.NodeId.new(0u64))
+    let _ = s.net.add_arc(t, p2)
+    s.select(.Some(p))
+    send(mut s, .Key { key: .Char { ch: bloodnet.keys.K_A }, mods: ui.Mods { ctrl: true }, vp_w: 800.0, vp_h: 600.0 })
+    let ids = s.selected_ids()
+    assert ids.len() == 5u64 && ids.contains(p) && ids.contains(t) && ids.contains(p2) && ids.contains(a)
+    assert s.selection is .Some(_) && s.undo.is_empty()
+    assert s.delete_selected()
+    assert s.net.places.is_empty() && s.net.transitions.is_empty() && s.net.arcs.is_empty()
+    s.undo_step()
+    assert s.net.places.len() == 2u64 && s.net.transitions.len() == 1u64 && s.net.arcs.len() == 2u64
+    s.undo.clear()
+    s.select(.None)
+    let empty = bloodnet.app.State.new()
+    empty.select_all()
+    assert empty.selection.is_none() && empty.selected_ids().is_empty()
+}
+
+test "waypoint handles are editable on a non-primary selected edge" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p1 = s.net.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let t1 = s.net.add_transition(bloodnet.model.Vec2.new(200.0, 0.0))
+    let p2 = s.net.add_place(bloodnet.model.Vec2.new(0.0, 200.0))
+    let t2 = s.net.add_transition(bloodnet.model.Vec2.new(200.0, 200.0))
+    let e1 = (s.net.add_arc(p1, t1) ?? bloodnet.model.NodeId.new(0u64))
+    let e2 = (s.net.add_arc(p2, t2) ?? bloodnet.model.NodeId.new(0u64))
+    s.select(.Some(e2))
+    down(mut s, 103.0, 0.0, true)
+    up(mut s, 103.0, 0.0)
+    assert s.selection == .Some(e1) && s.selected_ids().len() == 2u64
+    down(mut s, 103.0, 200.0, false)
+    bloodnet.app.on_move(mut s, 120.0, 230.0)
+    up(mut s, 120.0, 230.0)
+    assert s.net.find_arc(e2) is .Some(arc) && arc.waypoints.len() == 1u64
+    assert s.net.find_arc(e1) is .Some(arc) && arc.waypoints.is_empty()
+    down(mut s, 120.0, 230.0, false)
+    bloodnet.app.on_move(mut s, 140.0, 240.0)
+    up(mut s, 140.0, 240.0)
+    assert s.net.find_arc(e2) is .Some(arc) && arc.waypoints[0] == bloodnet.model.Vec2.new(140.0, 240.0)
+    assert s.selected_ids().len() == 2u64 && s.undo.len() == 2
+}
+
+test "dragging a step segment moves it orthogonally without changing topology" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(0.0, 120.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(200.0, 200.0))
+    let edge = (s.net.add_arc(p, t) ?? bloodnet.model.NodeId.new(0u64))
+    s.select(.Some(edge))
+    send(mut s, .SetArcStyle { style: .Step })
+    s.undo.clear()
+    s.snap = true
+    // Initial vertical inner segment is at x=103, midpoint (103,160).
+    down(mut s, 103.0, 160.0, false)
+    bloodnet.app.on_move(mut s, 137.0, 175.0)
+    up(mut s, 137.0, 175.0)
+    if s.net.find_arc(edge) is .Some(arc) {
+        assert arc.waypoints.len() == 2u64
+        assert arc.waypoints[0] == bloodnet.model.Vec2.new(140.0, 120.0)
+        assert arc.waypoints[1] == bloodnet.model.Vec2.new(140.0, 200.0)
+        let route = (bloodnet.view.arc_route(s.net, arc) ?? bloodnet.view.Route { points: [], anchors: [] })
+        assert route.points.len() == 4u64
+        assert route.points[1] == bloodnet.model.Vec2.new(140.0, 120.0)
+        assert route.points[2] == bloodnet.model.Vec2.new(140.0, 200.0)
+    } else { assert false }
+    assert s.undo.len() == 1
+    s.undo_step()
+    assert s.net.find_arc(edge) is .Some(arc) && arc.waypoints.is_empty()
+}
+
+test "horizontal step segment drags vertically" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 0.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(180.0, 200.0))
+    let edge = (s.net.add_arc(p, t) ?? bloodnet.model.NodeId.new(0u64))
+    s.select(.Some(edge))
+    send(mut s, .SetArcStyle { style: .Step })
+    s.undo.clear()
+    // Vertical-dominant route has a horizontal inner segment at y=104, midpoint (140,104).
+    down(mut s, 140.0, 104.0, false)
+    bloodnet.app.on_move(mut s, 155.0, 130.0)
+    up(mut s, 155.0, 130.0)
+    if s.net.find_arc(edge) is .Some(arc) {
+        assert arc.waypoints.len() == 2u64
+        assert arc.waypoints[0] == bloodnet.model.Vec2.new(100.0, 130.0)
+        assert arc.waypoints[1] == bloodnet.model.Vec2.new(180.0, 130.0)
+    } else { assert false }
+    assert s.undo.len() == 1
+}
+
+test "selected transition resize handles apply free, proportional and center pivots with undo" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let t = s.net.add_sized_transition(bloodnet.model.Vec2.new(100.0, 100.0), 40.0, 20.0)
+    s.select(.Some(t))
+    // South-east handle is offset outward from (140, 120) to (152, 132).
+    down(mut s, 152.0, 132.0, false)
+    assert s.drag is .Resize { .. }
+    bloodnet.app.on_move(mut s, 212.0, 172.0)
+    up(mut s, 212.0, 172.0)
+    assert s.net.transitions[0].pos == bloodnet.model.Vec2.new(130.0, 120.0)
+    assert s.net.transitions[0].half_w == 70.0 && s.net.transitions[0].half_h == 40.0
+    assert s.undo.len() == 1
+    s.undo_step()
+    down(mut s, 152.0, 132.0, false)
+    send(mut s, .PointerMove { x: 212.0, y: 172.0, shift: true, vp_w: 800.0, vp_h: 600.0 })
+    send(mut s, .PointerUp { x: 212.0, y: 172.0, shift: true, button: ui.Button.Left })
+    assert s.net.transitions[0].pos == bloodnet.model.Vec2.new(140.0, 120.0)
+    assert s.net.transitions[0].half_w == 80.0 && s.net.transitions[0].half_h == 40.0
+    s.undo_step()
+    down(mut s, 152.0, 132.0, false)
+    send(mut s, .PointerMove { x: 212.0, y: 172.0, ctrl: true, vp_w: 800.0, vp_h: 600.0 })
+    send(mut s, .PointerUp { x: 212.0, y: 172.0, ctrl: true, button: ui.Button.Left })
+    assert s.net.transitions[0].pos == bloodnet.model.Vec2.new(100.0, 100.0)
+    assert s.net.transitions[0].half_w == 100.0 && s.net.transitions[0].half_h == 60.0
+}
+
+test "place resize allows ellipses and honors aspect lock and center pivot" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_sized_place(bloodnet.model.Vec2.new(100.0, 100.0), 30.0, 30.0)
+    s.select(.Some(p))
+    down(mut s, 142.0, 100.0, false)
+    bloodnet.app.on_move(mut s, 182.0, 100.0)
+    up(mut s, 182.0, 100.0)
+    assert s.net.places[0].pos == bloodnet.model.Vec2.new(120.0, 100.0)
+    assert s.net.places[0].half_w == 50.0 && s.net.places[0].half_h == 30.0
+    s.undo_step()
+    down(mut s, 100.0, 142.0, false)
+    bloodnet.app.on_move(mut s, 100.0, 192.0)
+    up(mut s, 100.0, 192.0)
+    assert s.net.places[0].pos == bloodnet.model.Vec2.new(100.0, 125.0)
+    assert s.net.places[0].half_w == 30.0 && s.net.places[0].half_h == 55.0
+    s.undo_step()
+    down(mut s, 142.0, 100.0, false)
+    send(mut s, .PointerMove { x: 182.0, y: 100.0, ctrl: true, vp_w: 800.0, vp_h: 600.0 })
+    send(mut s, .PointerUp { x: 182.0, y: 100.0, ctrl: true, button: ui.Button.Left })
+    assert s.net.places[0].pos == bloodnet.model.Vec2.new(100.0, 100.0)
+    assert s.net.places[0].half_w == 70.0 && s.net.places[0].half_h == 30.0
+}
+
+test "a single selected node can still be resized while multiple nodes are selected" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_sized_place(bloodnet.model.Vec2.new(100.0, 100.0), 30.0, 30.0)
+    let other = s.net.add_place(bloodnet.model.Vec2.new(300.0, 100.0))
+    s.select_all()
+    down(mut s, 142.0, 100.0, false)
+    assert s.drag is .Resize { id, .. } && id == p
+    bloodnet.app.on_move(mut s, 182.0, 100.0)
+    up(mut s, 182.0, 100.0)
+    assert s.net.places[0].pos == bloodnet.model.Vec2.new(120.0, 100.0)
+    assert s.net.places[0].half_w == 50.0 && s.net.places[0].half_h == 30.0
+    assert s.net.places[1].pos == bloodnet.model.Vec2.new(300.0, 100.0)
+    assert s.net.places[1].half_w == bloodnet.model.PLACE_RADIUS && s.net.places[1].half_h == bloodnet.model.PLACE_RADIUS
+    assert s.selected_ids().len() == 2u64 && s.selected_ids().contains(other)
+    assert s.undo.len() == 1
+}
+
+test "magnifier drag box zooms, left click zooms in, right and alt click zoom out" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    s.tool = .Magnifier
+    // Left click: zoom in around the click.
+    down(mut s, 200.0, 100.0, false)
+    assert s.drag is .ZoomBox { .. }
+    up(mut s, 200.0, 100.0)
+    assert (s.cam.zoom - 1.25).abs() < 0.001
+    let anchor = s.cam.to_screen(bloodnet.model.Vec2.new(200.0, 100.0))
+    assert (anchor.x - 200.0).abs() < 0.01 && (anchor.y - 100.0).abs() < 0.01
+    // Box drag: zoom the selected region to fill the viewport.
+    s.cam = bloodnet.model.Transform.identity()
+    down(mut s, 100.0, 100.0, false)
+    bloodnet.app.on_move(mut s, 300.0, 200.0)
+    assert s.zoom_box() == .Some((100.0, 100.0, 200.0, 100.0))
+    up(mut s, 300.0, 200.0)
+    assert (s.cam.zoom - 4.0).abs() < 0.01
+    let point = s.cam.to_screen(bloodnet.model.Vec2.new(200.0, 150.0))
+    assert (point.x - 400.0).abs() < 0.01 && (point.y - 300.0).abs() < 0.01
+    // Right click and Alt+left click zoom out; Alt+right click zooms in.
+    s.cam = bloodnet.model.Transform.identity()
+    send(mut s, .PointerDown { x: 200.0, y: 100.0, button: ui.Button.Right, clicks: 1u32, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    assert (s.cam.zoom - 0.8).abs() < 0.001
+    s.cam = bloodnet.model.Transform.identity()
+    send(mut s, .PointerDown { x: 200.0, y: 100.0, button: ui.Button.Left, clicks: 1u32, mods: ui.Mods { opt: true }, vp_w: 800.0, vp_h: 600.0 })
+    assert (s.cam.zoom - 0.8).abs() < 0.001
+    s.cam = bloodnet.model.Transform.identity()
+    send(mut s, .PointerDown { x: 200.0, y: 100.0, button: ui.Button.Right, clicks: 1u32, mods: ui.Mods { opt: true }, vp_w: 800.0, vp_h: 600.0 })
+    assert (s.cam.zoom - 1.25).abs() < 0.001
+    assert s.undo.is_empty() && s.net.places.is_empty()
+}
+
+test "polar zoom turns clockwise out, counterclockwise in, and ignores small radii" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    s.tool = .PolarZoom
+    let world_pivot = s.cam.to_world(bloodnet.model.Vec2.new(300.0, 300.0))
+    down(mut s, 300.0, 300.0, false)
+    assert s.drag is .PolarZoom { .. }
+    bloodnet.app.on_move(mut s, 400.0, 300.0)
+    assert s.cam.zoom == 1.0
+    bloodnet.app.on_move(mut s, 370.7107, 370.7107)
+    let clockwise = s.cam.zoom
+    assert clockwise < 1.0
+    bloodnet.app.on_move(mut s, 300.0, 400.0)
+    assert s.cam.zoom < clockwise
+    let pivot_screen = s.cam.to_screen(world_pivot)
+    assert (pivot_screen.x - 300.0).abs() < 0.01 && (pivot_screen.y - 300.0).abs() < 0.01
+    up(mut s, 300.0, 400.0)
+    s.cam = bloodnet.model.Transform.identity()
+    down(mut s, 300.0, 300.0, false)
+    bloodnet.app.on_move(mut s, 400.0, 300.0)
+    bloodnet.app.on_move(mut s, 370.7107, 229.2893)
+    assert s.cam.zoom > 1.0
+    up(mut s, 370.7107, 229.2893)
+    s.cam = bloodnet.model.Transform.identity()
+    down(mut s, 300.0, 300.0, false)
+    bloodnet.app.on_move(mut s, 312.0, 300.0)
+    bloodnet.app.on_move(mut s, 300.0, 312.0)
+    assert s.cam.zoom == 1.0
+    up(mut s, 300.0, 312.0)
+    assert s.undo.is_empty() && s.net.places.is_empty()
+}
+
+test "polar zoom sensitivity scales with drag radius" {
+    let small = bloodnet.app.State.new()
+    small.vp_w = 800.0
+    small.vp_h = 600.0
+    small.tool = .PolarZoom
+    down(mut small, 300.0, 300.0, false)
+    bloodnet.app.on_move(mut small, 350.0, 300.0)
+    bloodnet.app.on_move(mut small, 300.0, 350.0)
+    let small_zoom = small.cam.zoom
+    up(mut small, 300.0, 350.0)
+    let large = bloodnet.app.State.new()
+    large.vp_w = 800.0
+    large.vp_h = 600.0
+    large.tool = .PolarZoom
+    down(mut large, 300.0, 300.0, false)
+    bloodnet.app.on_move(mut large, 500.0, 300.0)
+    bloodnet.app.on_move(mut large, 300.0, 500.0)
+    let large_zoom = large.cam.zoom
+    up(mut large, 300.0, 500.0)
+    assert small_zoom < 1.0 && large_zoom < small_zoom
+    assert small.undo.is_empty() && large.undo.is_empty()
+}
+
+test "polar rotate engages after minimum radius and follows the polar drag angle" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    s.tool = .PolarRotate
+    let world_pivot = s.cam.to_world(bloodnet.model.Vec2.new(300.0, 300.0))
+    down(mut s, 300.0, 300.0, false)
+    assert s.drag is .PolarRotate { engaged: false, .. }
+    bloodnet.app.on_move(mut s, 350.0, 300.0)
+    assert s.drag is .PolarRotate { engaged: false, .. }
+    assert s.cam.rotation == 0.0
+    bloodnet.app.on_move(mut s, 370.0, 300.0)
+    assert s.drag is .PolarRotate { engaged: false, .. }
+    assert s.cam.rotation == 0.0
+    bloodnet.app.on_move(mut s, 400.0, 300.0)
+    assert s.drag is .PolarRotate { engaged: true, .. }
+    assert s.cam.rotation == 0.0
+    let .Some((_, _, _, _, engaged0, gear0)) = s.polar_rotate() else { assert false; return }
+    assert engaged0 && gear0 == 0.0
+    bloodnet.app.on_move(mut s, 370.7107, 370.7107)
+    assert (s.cam.rotation - 0.785398).abs() < 0.001
+    let .Some((_, _, _, _, engaged1, gear1)) = s.polar_rotate() else { assert false; return }
+    assert engaged1 && (gear1 - 0.785398).abs() < 0.001
+    bloodnet.app.on_move(mut s, 300.0, 400.0)
+    assert (s.cam.rotation - 1.570796).abs() < 0.01
+    let .Some((_, _, _, _, engaged2, gear2)) = s.polar_rotate() else { assert false; return }
+    assert engaged2 && (gear2 - 1.570796).abs() < 0.01
+    let pivot_screen = s.cam.to_screen(world_pivot)
+    assert (pivot_screen.x - 300.0).abs() < 0.01 && (pivot_screen.y - 300.0).abs() < 0.01
+    up(mut s, 300.0, 400.0)
+    s.cam = bloodnet.model.Transform.identity()
+    down(mut s, 300.0, 300.0, false)
+    bloodnet.app.on_move(mut s, 400.0, 300.0)
+    bloodnet.app.on_move(mut s, 370.7107, 229.2893)
+    assert (s.cam.rotation + 0.785398).abs() < 0.001
+    up(mut s, 370.7107, 229.2893)
+    assert s.undo.is_empty() && s.net.places.is_empty()
+}
+
+test "polar rotate disengages when the pointer returns inside the threshold" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    s.tool = .PolarRotate
+    down(mut s, 300.0, 300.0, false)
+    bloodnet.app.on_move(mut s, 400.0, 300.0)
+    assert s.drag is .PolarRotate { engaged: true, .. }
+    bloodnet.app.on_move(mut s, 370.7107, 370.7107)
+    assert (s.cam.rotation - 0.785398).abs() < 0.001
+    // Moving inside the threshold stops rotation even while changing angle.
+    bloodnet.app.on_move(mut s, 330.0, 300.0)
+    assert s.drag is .PolarRotate { engaged: false, .. }
+    assert (s.cam.rotation - 0.785398).abs() < 0.001
+    bloodnet.app.on_move(mut s, 350.0, 250.0)
+    assert s.drag is .PolarRotate { engaged: false, .. }
+    assert (s.cam.rotation - 0.785398).abs() < 0.001
+    // Re-entering the ring re-arms without applying an angle jump.
+    bloodnet.app.on_move(mut s, 300.0, 400.0)
+    assert s.drag is .PolarRotate { engaged: true, .. }
+    assert (s.cam.rotation - 0.785398).abs() < 0.001
+    bloodnet.app.on_move(mut s, 230.0, 370.0)
+    assert s.cam.rotation > 0.80
+    let .Some((_, _, _, _, engaged, _)) = s.polar_rotate() else { assert false; return }
+    assert engaged
+    up(mut s, 230.0, 370.0)
+}
+
+test "toolbar double-click reset restores zoom or rotation around the viewport center" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    s.cam = bloodnet.model.Transform { pan_x: 120.0, pan_y: 80.0, zoom: 2.5, rotation: 0.7 }
+    let center_world = s.cam.to_world(bloodnet.model.Vec2.new(400.0, 300.0))
+    send(mut s, .ResetCameraProperty { tool: .PolarZoom })
+    assert s.cam.zoom == 1.0 && s.cam.rotation == 0.7
+    let after_zoom = s.cam.to_screen(center_world)
+    assert (after_zoom.x - 400.0).abs() < 0.01 && (after_zoom.y - 300.0).abs() < 0.01
+    send(mut s, .ResetCameraProperty { tool: .PolarRotate })
+    assert s.cam.rotation == 0.0 && s.cam.zoom == 1.0
+    let after_rotation = s.cam.to_screen(center_world)
+    assert (after_rotation.x - 400.0).abs() < 0.01 && (after_rotation.y - 300.0).abs() < 0.01
+    s.cam.zoom = 3.0
+    send(mut s, .ResetCameraProperty { tool: .Magnifier })
+    assert s.cam.zoom == 1.0
+    send(mut s, .ResetCameraProperty { tool: .Select })
+    assert s.undo.is_empty()
+}
+
+test "toolbar tool double-click uses event time to reset despite redraw" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    s.cam = bloodnet.model.Transform { pan_x: 40.0, pan_y: 20.0, zoom: 2.0, rotation: 0.5 }
+    send(mut s, .ToolClick { tool: .PolarZoom, time_ns: 1_000_000_000u64 })
+    assert s.tool == .PolarZoom && s.cam.zoom == 2.0
+    send(mut s, .ToolClick { tool: .PolarZoom, time_ns: 1_100_000_000u64 })
+    assert s.tool == .PolarZoom && s.cam.zoom == 1.0 && s.cam.rotation == 0.5
+    send(mut s, .ToolClick { tool: .PolarRotate, time_ns: 1_200_000_000u64 })
+    assert s.tool == .PolarRotate && s.cam.rotation == 0.5
+    send(mut s, .ToolClick { tool: .PolarRotate, time_ns: 1_300_000_000u64 })
+    assert s.cam.rotation == 0.0
+    s.cam.zoom = 3.0
+    send(mut s, .ToolClick { tool: .PolarZoom, time_ns: 1_400_000_000u64 })
+    send(mut s, .ToolClick { tool: .PolarZoom, time_ns: 2_000_000_000u64 })
+    assert s.cam.zoom == 3.0
+    assert s.undo.is_empty()
+}
+
+test "empty new inscription committed is discarded without an undo step" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    s.select(.Some(p))
+    send(mut s, .AddInscription)
+    assert s.net.inscription_count(p) == 1u64 && s.label_editing && s.undo.len() == 1
+    send(mut s, .LabelCommit)
+    assert s.net.inscription_count(p) == 0u64
+    assert !s.label_editing && s.undo.is_empty()
+}
+
+test "copy includes selected edge endpoints and inscriptions; paste relabels or keeps labels" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    s.net.set_label(p, "p1")
+    let _ = s.net.add_inscription(p, 0.0, 80.0)
+    let _ = s.net.set_inscription_text(p, 0u64, "tok")
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(300.0, 100.0))
+    s.net.set_label(t, "t1")
+    let a = (s.net.add_arc(p, t) ?? bloodnet.model.NodeId.new(0u64))
+    let _ = s.net.set_arc_style(a, .Smooth)
+    let _ = s.net.insert_waypoint(a, 0u64, bloodnet.model.Vec2.new(200.0, 150.0))
+    let _ = s.net.add_inscription(a, 0.0, 20.0)
+    let _ = s.net.set_inscription_text(a, 0u64, "flow")
+    // Only the edge is selected, but copying must include both endpoints and all inscriptions.
+    s.select(.Some(a))
+    assert s.copy_selection() && s.can_paste()
+    assert s.paste(.Relabel)
+    assert s.net.places.len() == 2u64 && s.net.transitions.len() == 2u64 && s.net.arcs.len() == 2u64
+    assert s.selected_ids().len() == 3u64
+    // Relabeled paste gets fresh p/t labels rather than duplicating p1/t1.
+    let labels: Vec<str> = []
+    for pl in s.net.places { labels.push(pl.label.clone()) }
+    for tr in s.net.transitions { labels.push(tr.label.clone()) }
+    assert labels.contains("p1") && labels.contains("p2") && labels.contains("t1") && labels.contains("t2")
+    // Find the new place by label and confirm its inscription came along.
+    for pl in s.net.places {
+        if pl.label == "p2" {
+            assert pl.pos == bloodnet.model.Vec2.new(120.0, 120.0)
+            let .Some(ins) = s.net.inscription_at(pl.id, 0u64) else { assert false; return }
+            assert ins.text == "tok" && ins.dx == 0.0 && ins.dy == 80.0
+        }
+    }
+    let pasted_arc_ok = false
+    for arc in s.net.arcs {
+        if arc.waypoints.len() == 1u64 && arc.waypoints[0] == bloodnet.model.Vec2.new(220.0, 170.0) {
+            assert arc.style == .Smooth && arc.inscriptions.len() == 1u64
+            pasted_arc_ok = true
+        }
+    }
+    assert pasted_arc_ok
+    // Second paste keeps the original labels (duplicates allowed).
+    assert s.paste(.KeepLabels)
+    assert s.net.places.len() == 3u64 && s.net.transitions.len() == 3u64 && s.net.arcs.len() == 3u64
+    let p1_count = 0u64
+    for pl in s.net.places { if pl.label == "p1" { p1_count += 1u64 } }
+    assert p1_count == 2u64
+    assert s.undo.len() == 2u64
+    s.undo_step()
+    assert s.net.places.len() == 2u64
+    s.undo_step()
+    assert s.net.places.len() == 1u64
+}
+
+test "copy and paste keyboard shortcuts" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    s.net.set_label(p, "p1")
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(300.0, 100.0))
+    s.net.set_label(t, "t1")
+    s.select_all()
+    send(mut s, .Key { key: ui.KeyIn.Char { ch: bloodnet.keys.K_C }, mods: ui.Mods { ctrl: true }, vp_w: 800.0, vp_h: 600.0 })
+    assert s.can_paste()
+    send(mut s, .Key { key: ui.KeyIn.Char { ch: bloodnet.keys.K_V }, mods: ui.Mods { ctrl: true }, vp_w: 800.0, vp_h: 600.0 })
+    assert s.net.places.len() == 2u64 && s.net.transitions.len() == 2u64
+    assert s.undo.len() == 1u64
+    send(mut s, .Key { key: ui.KeyIn.Char { ch: bloodnet.keys.K_SHIFT_V }, mods: ui.Mods { ctrl: true, shift: true }, vp_w: 800.0, vp_h: 600.0 })
+    assert s.net.places.len() == 3u64 && s.net.transitions.len() == 3u64
+    let p1_count = 0u64
+    for pl in s.net.places { if pl.label == "p1" { p1_count += 1u64 } }
+    assert p1_count == 2u64
+}
+
+test "cut copies and removes the selection and can be pasted back" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    s.net.set_label(p, "p1")
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(300.0, 100.0))
+    s.net.set_label(t, "t1")
+    let _ = s.net.add_arc(p, t)
+    s.select_all()
+    send(mut s, .Key { key: ui.KeyIn.Char { ch: bloodnet.keys.K_X }, mods: ui.Mods { ctrl: true }, vp_w: 800.0, vp_h: 600.0 })
+    assert s.net.places.is_empty() && s.net.transitions.is_empty() && s.net.arcs.is_empty()
+    assert s.selection is .None && s.can_paste()
+    assert s.undo.len() == 1u64
+    send(mut s, .Key { key: ui.KeyIn.Char { ch: bloodnet.keys.K_V }, mods: ui.Mods { ctrl: true }, vp_w: 800.0, vp_h: 600.0 })
+    assert s.net.places.len() == 1u64 && s.net.transitions.len() == 1u64 && s.net.arcs.len() == 1u64
+    assert s.undo.len() == 2u64
+    s.undo_step()
+    assert s.net.places.is_empty() && s.can_paste()
+    s.undo_step()
+    assert s.net.places.len() == 1u64 && s.net.arcs.len() == 1u64
+}
+
+test "multiple inscriptions can be selected and dragged together" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p1 = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let _ = s.net.add_inscription(p1, 0.0, 80.0)
+    let _ = s.net.set_inscription_text(p1, 0u64, "one")
+    let p2 = s.net.add_place(bloodnet.model.Vec2.new(300.0, 100.0))
+    let _ = s.net.add_inscription(p2, 0.0, 80.0)
+    let _ = s.net.set_inscription_text(p2, 0u64, "two")
+    s.select_all()
+    // Select p1's inscription, then Ctrl-click p2's inscription to add it.
+    down(mut s, 110.0, 180.0, false)
+    up(mut s, 110.0, 180.0)
+    assert s.selected_inscriptions().len() == 1u64
+    down(mut s, 310.0, 180.0, true)
+    up(mut s, 310.0, 180.0)
+    assert s.selected_inscriptions().len() == 2u64
+    assert s.selected_ids().len() == 2u64
+    // Dragging either selected inscription moves the whole inscription selection.
+    down(mut s, 110.0, 180.0, false)
+    bloodnet.app.on_move(mut s, 140.0, 200.0)
+    up(mut s, 140.0, 200.0)
+    assert s.selected_inscriptions().len() == 2u64
+    let .Some(i1) = s.net.inscription_at(p1, 0u64) else { assert false; return }
+    let .Some(i2) = s.net.inscription_at(p2, 0u64) else { assert false; return }
+    assert i1.dx == 30.0 && i1.dy == 100.0
+    assert i2.dx == 30.0 && i2.dy == 100.0
+    assert s.undo.len() == 1
+}
+
+test "Tab while editing an inscription cycles highlighted inscriptions" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p1 = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let _ = s.net.add_inscription(p1, 0.0, 80.0)
+    let _ = s.net.set_inscription_text(p1, 0u64, "one")
+    let p2 = s.net.add_place(bloodnet.model.Vec2.new(300.0, 100.0))
+    let _ = s.net.add_inscription(p2, 0.0, 80.0)
+    let _ = s.net.set_inscription_text(p2, 0u64, "two")
+    s.select_all()
+    // Right-click p2's inscription (p2 is the primary selection) to edit it.
+    send(mut s, .PointerDown { x: 310.0, y: 180.0, button: ui.Button.Right, clicks: 1u32, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    assert s.label_editing && s.edit_inscription == .Some(bloodnet.app.InscriptionRef { owner: p2, index: 0u64 })
+    assert s.label_field.selected() == "two"
+    send(mut s, .InscriptionTab { backwards: false })
+    assert s.edit_inscription == .Some(bloodnet.app.InscriptionRef { owner: p1, index: 0u64 })
+    assert s.label_field.selected() == "one"
+    assert s.selected_ids().len() == 2u64 && s.selected_ids().contains(p1) && s.selected_ids().contains(p2)
+    send(mut s, .LabelEdit { text: "one!" })
+    send(mut s, .InscriptionTab { backwards: true })
+    assert s.net.inscription_at(p1, 0u64) is .Some(ins) && ins.text == "one!"
+    assert s.edit_inscription == .Some(bloodnet.app.InscriptionRef { owner: p2, index: 0u64 })
+    assert s.label_field.selected() == "two"
+    assert s.undo.len() == 1
+}
+
+test "inspector new-inscription field adds text and clears on submit" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    s.select(.Some(p))
+    send(mut s, .NewInscriptionEdit { owner: p, text: "rate" })
+    assert s.new_inscription_draft == "rate" && s.new_inscription_for == .Some(p)
+    send(mut s, .AddNewInscription { owner: p })
+    assert s.net.inscription_count(p) == 1u64 && s.undo.len() == 1
+    let .Some(ins) = s.net.inscription_at(p, 0u64) else { assert false; return }
+    assert ins.text == "rate" && ins.dx == -28.0 && ins.dy == 48.0
+    assert s.new_inscription_draft == "" && s.new_inscription_for.is_none()
+    s.undo_step()
+    assert s.net.inscription_count(p) == 0u64
+    // Empty drafts and stale owners do nothing.
+    send(mut s, .AddNewInscription { owner: p })
+    assert s.net.inscription_count(p) == 0u64 && s.undo.is_empty()
+    send(mut s, .NewInscriptionEdit { owner: p, text: "cut" })
+    s.select(.Some(p))
+    send(mut s, .NewInscriptionEdit { owner: p, text: "cut" })
+    send(mut s, .AddNewInscription { owner: p })
+    assert s.net.inscription_count(p) == 1u64 && s.undo.len() == 1
+}
+
+test "inscriptions edit inline, drag, delete and undo" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    s.select(.Some(p))
+    send(mut s, .AddInscription)
+    assert s.net.inscription_count(p) == 1u64 && s.undo.len() == 1
+    assert s.label_editing && s.edit_inscription is .Some(_)
+    send(mut s, .LabelEdit { text: "rate" })
+    assert s.net.inscription_at(p, 0u64) is .Some(ins) && ins.text == "rate"
+    send(mut s, .LabelCommit)
+    assert !s.label_editing && s.undo.len() == 1
+    // No label: the left edge sits at -half_w and the line sits below the node: (-28, 48),
+    // so the owner at (100, 100) puts the text anchor at (72, 148).
+    // Left double-click only selects/drags; editing is opened by right-click.
+    send(mut s, .PointerDown { x: 88.0, y: 148.0, button: ui.Button.Left, clicks: 2u32, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    assert !s.label_editing && s.inscription is .Some(_)
+    send(mut s, .PointerDown { x: 88.0, y: 148.0, button: ui.Button.Right, clicks: 1u32, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    assert s.label_editing && s.edit_inscription is .Some(_)
+    assert s.label_field.selected() == "rate"
+    send(mut s, .LabelEdit { text: "cut" })
+    send(mut s, .LabelCancel)
+    assert !s.label_editing
+    assert s.net.inscription_at(p, 0u64) is .Some(ins) && ins.text == "rate"
+    assert s.undo.len() == 1
+    down(mut s, 88.0, 148.0, false)
+    bloodnet.app.on_move(mut s, 108.0, 178.0)
+    up(mut s, 108.0, 178.0)
+    assert s.net.inscription_at(p, 0u64) is .Some(ins) && ins.dx == -8.0 && ins.dy == 78.0
+    assert s.undo.len() == 2
+    send(mut s, .DeleteSelection)
+    assert s.net.inscription_count(p) == 0u64 && s.net.find_place(p).is_some()
+    s.undo_step()
+    assert s.net.inscription_count(p) == 1u64
+}
+
+test "select tool hits labels of unselected nodes and drags from the label" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    s.net.set_label(p, "p1")
+    // Label hit area is centered below the node: x 84..116, y 138..158.
+    down(mut s, 100.0, 148.0, false)
+    up(mut s, 100.0, 148.0)
+    assert s.selection == .Some(p)
+    down(mut s, 100.0, 148.0, false)
+    bloodnet.app.on_move(mut s, 130.0, 168.0)
+    up(mut s, 130.0, 168.0)
+    assert s.net.node_pos(p) == .Some(bloodnet.model.Vec2.new(130.0, 120.0))
+    // Double-clicking the label opens its inline editor directly.
+    send(mut s, .PointerDown { x: 130.0, y: 168.0, button: ui.Button.Left, clicks: 2u32, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    assert s.label_editing && s.label_for == .Some(p) && s.net.label_of(p) == "p1"
+}
+
+test "select tool hits inscriptions of unselected nodes and arcs" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let _ = s.net.add_inscription(p, 0.0, 80.0)
+    let _ = s.net.set_inscription_text(p, 0u64, "rate")
+    // Left edge at (100, 180); click inside its text area.
+    down(mut s, 110.0, 180.0, false)
+    up(mut s, 110.0, 180.0)
+    assert s.selection == .Some(p)
+    // Ctrl-clicking now toggles the inscription selection while keeping the owner selected.
+    assert s.selected_inscriptions().is_empty()
+    down(mut s, 110.0, 180.0, true)
+    up(mut s, 110.0, 180.0)
+    assert s.selection == .Some(p) && s.selected_inscriptions().len() == 1u64
+    down(mut s, 110.0, 180.0, true)
+    up(mut s, 110.0, 180.0)
+    assert s.selection == .Some(p) && s.selected_inscriptions().is_empty()
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(300.0, 100.0))
+    let a = (s.net.add_arc(p, t) ?? bloodnet.model.NodeId.new(0u64))
+    let _ = s.net.add_inscription(a, 0.0, 20.0)
+    let _ = s.net.set_inscription_text(a, 0u64, "flow")
+    // Arc midpoint is at x 203; inscription sits one line below at y 120.
+    down(mut s, 210.0, 120.0, false)
+    up(mut s, 210.0, 120.0)
+    assert s.selection == .Some(a)
+}
+
+test "new inscriptions stack left-aligned below the label or lowest inscription" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    s.net.set_label(p, "p1")
+    // Centered label left edge: -len * 4.2 = -8.4. Label center sits half_h + 20 = 48 below
+    // the node, so the first inscription is one line (20) below that.
+    let .Some((dx, dy)) = bloodnet.app.default_inscription_offset(s.net, p) else { assert false; return }
+    assert (dx + 8.4).abs() < 0.01 && dy == 68.0
+    s.select(.Some(p))
+    send(mut s, .AddInscription)
+    send(mut s, .LabelEdit { text: "rate" })
+    send(mut s, .LabelCommit)
+    let .Some((dx2, dy2)) = bloodnet.app.default_inscription_offset(s.net, p) else { assert false; return }
+    assert dx2 == dx && dy2 == 88.0
+    // An existing inscription moved below becomes the new stack anchor.
+    let _ = s.net.set_inscription_offset(p, 0u64, 30.0, 120.0)
+    let .Some((dx3, dy3)) = bloodnet.app.default_inscription_offset(s.net, p) else { assert false; return }
+    assert dx3 == 30.0 && dy3 == 140.0
+    // Nodes without a label anchor at their left edge below the node.
+    let q = s.net.add_place(bloodnet.model.Vec2.new(300.0, 100.0))
+    let .Some((qx, qy)) = bloodnet.app.default_inscription_offset(s.net, q) else { assert false; return }
+    assert qx == -bloodnet.model.PLACE_RADIUS && qy == bloodnet.model.PLACE_RADIUS + 20.0
+}
+
+test "arc inscriptions use the edge midpoint as anchor and move with the route" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(200.0, 0.0))
+    let a = (s.net.add_arc(p, t) ?? bloodnet.model.NodeId.new(0u64))
+    s.select(.Some(a))
+    send(mut s, .AddInscription)
+    send(mut s, .LabelEdit { text: "flow" })
+    send(mut s, .LabelCommit)
+    assert s.net.inscription_count(a) == 1u64
+    let .Some(ins) = s.net.inscription_at(a, 0u64) else { assert false; return }
+    let .Some(world) = bloodnet.view.inscription_world(s.net, a, ins) else { assert false; return }
+    assert world.x == 103.0 && world.y == 20.0
+    send(mut s, .DeleteInscription { owner: a, index: 0u64 })
+    assert s.net.inscription_count(a) == 0u64 && s.net.find_arc(a).is_some()
+}
+
+test "properties panel edits labels and inscriptions with grouped undo" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    s.net.set_label(p, "p1")
+    let _ = s.net.add_inscription(p, 40.0, -20.0)
+    let _ = s.net.set_inscription_text(p, 0u64, "rate")
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(300.0, 100.0))
+    s.net.set_label(t, "t1")
+    let a = (s.net.add_arc(p, t) ?? bloodnet.model.NodeId.new(0u64))
+    let _ = s.net.add_inscription(a, 0.0, -18.0)
+    let _ = s.net.set_inscription_text(a, 0u64, "flow")
+    s.select(.Some(p))
+    send(mut s, .PanelEdit { target: .Label { owner: p }, text: "p2" })
+    send(mut s, .PanelEdit { target: .Label { owner: p }, text: "p3" })
+    assert s.net.label_of(p) == "p3" && s.undo.len() == 1
+    send(mut s, .PanelEdit { target: .Inscription { owner: p, index: 0u64 }, text: "rate2" })
+    send(mut s, .PanelEdit { target: .Inscription { owner: p, index: 0u64 }, text: "cut" })
+    assert s.net.inscription_at(p, 0u64) is .Some(ins) && ins.text == "cut" && s.undo.len() == 2
+    s.select(.Some(a))
+    send(mut s, .PanelEdit { target: .Inscription { owner: a, index: 0u64 }, text: "token" })
+    assert s.net.inscription_at(a, 0u64) is .Some(ins) && ins.text == "token" && s.undo.len() == 3
+    s.undo_step()
+    assert s.net.inscription_at(a, 0u64) is .Some(ins) && ins.text == "flow"
+    s.undo_step()
+    assert s.net.inscription_at(p, 0u64) is .Some(ins) && ins.text == "rate" && s.net.label_of(p) == "p3"
+    s.undo_step()
+    assert s.net.label_of(p) == "p1"
+}
+
+test "right-click edits a selected label or inscription on the canvas" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    s.net.set_label(p, "p1")
+    let _ = s.net.add_inscription(p, 40.0, 0.0)
+    let _ = s.net.set_inscription_text(p, 0u64, "rate")
+    s.select(.Some(p))
+    // Label anchor is below the node: top at 100 + 28 + 12 = 140, text center at 148.
+    send(mut s, .PointerDown { x: 100.0, y: 148.0, button: ui.Button.Right, clicks: 1u32, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    assert s.label_editing && s.edit_inscription.is_none() && s.label_for == .Some(p)
+    assert s.label_field.selected() == "p1"
+    send(mut s, .Key { key: ui.KeyIn.Escape, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    assert !s.label_editing
+    // Inscription at p.pos + (40, 0).
+    send(mut s, .PointerDown { x: 140.0, y: 100.0, button: ui.Button.Right, clicks: 1u32, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    assert s.label_editing && s.edit_inscription == .Some(bloodnet.app.InscriptionRef { owner: p, index: 0u64 })
+    assert s.label_field.selected() == "rate"
+    assert s.undo.is_empty()
+}
+
+test "right-click creates a new inscription and empty inscriptions vanish automatically" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    send(mut s, .PointerDown { x: 100.0, y: 100.0, button: ui.Button.Right, clicks: 1u32, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    assert s.net.inscription_count(p) == 1u64 && s.label_editing
+    assert s.selection == .Some(p) && s.edit_inscription is .Some(_)
+    send(mut s, .Key { key: ui.KeyIn.Enter, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    assert s.net.inscription_count(p) == 0u64 && s.undo.is_empty()
+    // Clicking away while a fresh inscription is still empty removes it too.
+    send(mut s, .PointerDown { x: 100.0, y: 100.0, button: ui.Button.Right, clicks: 1u32, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    assert s.net.inscription_count(p) == 1u64
+    send(mut s, .PointerDown { x: 500.0, y: 400.0, button: ui.Button.Left, clicks: 1u32, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    send(mut s, .PointerUp { x: 500.0, y: 400.0, button: ui.Button.Left })
+    assert s.net.inscription_count(p) == 0u64 && !s.label_editing && s.undo.is_empty()
+    // Right-clicking an arc creates an inscription on the arc.
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(300.0, 100.0))
+    let a = (s.net.add_arc(p, t) ?? bloodnet.model.NodeId.new(0u64))
+    send(mut s, .PointerDown { x: 200.0, y: 100.0, button: ui.Button.Right, clicks: 1u32, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    assert s.net.inscription_count(a) == 1u64 && s.selection == .Some(a) && s.label_editing
+}
+
+test "clearing an existing inscription and leaving removes it with undo" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let _ = s.net.add_inscription(p, 40.0, 0.0)
+    let _ = s.net.set_inscription_text(p, 0u64, "rate")
+    s.select(.Some(p))
+    send(mut s, .PointerDown { x: 140.0, y: 100.0, button: ui.Button.Right, clicks: 1u32, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    assert s.label_editing && s.edit_inscription is .Some(_)
+    send(mut s, .LabelEdit { text: "" })
+    assert s.net.inscription_at(p, 0u64) is .Some(ins) && ins.text == "" && s.undo.len() == 1
+    send(mut s, .PointerDown { x: 500.0, y: 400.0, button: ui.Button.Left, clicks: 1u32, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    send(mut s, .PointerUp { x: 500.0, y: 400.0, button: ui.Button.Left })
+    assert s.net.inscription_count(p) == 0u64 && s.undo.len() == 1
+    s.undo_step()
+    assert s.net.inscription_at(p, 0u64) is .Some(ins) && ins.text == "rate"
+}
+
+test "move selection layer actions are undoable and keep the selection" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p1 = s.net.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let p2 = s.net.add_place(bloodnet.model.Vec2.new(30.0, 0.0))
+    let p3 = s.net.add_place(bloodnet.model.Vec2.new(60.0, 0.0))
+    let p4 = s.net.add_place(bloodnet.model.Vec2.new(90.0, 0.0))
+    let sel: Vec<bloodnet.model.NodeId> = []
+    sel.push(p1)
+    sel.push(p3)
+    s.set_selection_ids(sel)
+    send(mut s, .MoveSelection { action: .Front })
+    let z = bloodnet.model.Net.z_ids(s.net)
+    assert z[0] == p2 && z[1] == p4 && z[2] == p1 && z[3] == p3
+    let ids = s.selected_ids()
+    assert ids.len() == 2u64 && ids.contains(p1) && ids.contains(p3)
+    assert s.undo.len() == 1
+    s.undo_step()
+    let back = bloodnet.model.Net.z_ids(s.net)
+    assert back[0] == p1 && back[1] == p2 && back[2] == p3 && back[3] == p4
+    assert s.selected_ids().len() == 2u64
+    s.redo_step()
+    let again = bloodnet.model.Net.z_ids(s.net)
+    assert again[2] == p1 && again[3] == p3
+
+    // A move that would not change the order records no undo step.
+    let s2 = bloodnet.app.State.new()
+    let q1 = s2.net.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let q2 = s2.net.add_place(bloodnet.model.Vec2.new(30.0, 0.0))
+    let q3 = s2.net.add_place(bloodnet.model.Vec2.new(60.0, 0.0))
+    let top: Vec<bloodnet.model.NodeId> = []
+    top.push(q2)
+    top.push(q3)
+    s2.set_selection_ids(top)
+    send(mut s2, .MoveSelection { action: .Forward })
+    assert s2.undo.is_empty()
+    let z2 = bloodnet.model.Net.z_ids(s2.net)
+    assert z2[0] == q1 && z2[1] == q2 && z2[2] == q3
+}
+
+test "clearing an inscription in the inspector removes it when the edit ends" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let _ = s.net.add_inscription(p, 40.0, 0.0)
+    let _ = s.net.set_inscription_text(p, 0u64, "rate")
+    s.select(.Some(p))
+    send(mut s, .PanelEdit { target: .Inscription { owner: p, index: 0u64 }, text: "" })
+    assert s.net.inscription_at(p, 0u64) is .Some(ins) && ins.text == "" && s.undo.len() == 1
+    send(mut s, .Key { key: ui.KeyIn.Enter, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    assert s.net.inscription_count(p) == 0u64 && s.undo.len() == 1
+    s.undo_step()
+    assert s.net.inscription_at(p, 0u64) is .Some(ins) && ins.text == "rate"
+}

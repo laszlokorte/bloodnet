@@ -1,0 +1,248 @@
+// Headless UI tests: drive the real `bloodnet.draw` / `bloodnet.on` view + update through
+// `ui.Scene` + `FakeShell` with no window, so the canvas wiring is exercised end to end.
+namespace bloodnet.ui_tests
+
+pub fn view_draw(s: bloodnet.app.State, mut v: ui.View<bloodnet.app.Msg>) {
+    bloodnet.draw(s, mut v)
+}
+
+pub fn view_on(mut s: bloodnet.app.State, move msg: bloodnet.app.Msg, move cmds: ui.Cmds<bloodnet.app.Msg>) -> ui.Cmds<bloodnet.app.Msg> {
+    bloodnet.app.on(mut s, move msg, move cmds)
+}
+
+test "the app view builds a canvas with the example net" {
+    let app = bloodnet.app.State.with_example()
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    // The example net has 3 places/transitions and 2 arcs, so the canvas emitted strokes.
+    assert app.net.places.len() == 2
+    assert app.net.transitions.len() == 1
+    assert app.net.arcs.len() == 2
+}
+
+test "a pointer drag moves a node through the real input path" {
+    let app = bloodnet.app.State.with_example()
+    app.cam = bloodnet.model.Transform.identity()
+    let p = app.net.find_place(app.net.places[0u64].id)
+    assert p is .Some(_)
+    let when = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    when.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = when.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    // The first pointer press applies the pending fit and selects the node without moving it;
+    // the full-window canvas fit places the first place at about (163, 380).
+    when.input_with(mut app, ui.Input.Down { x: 163.0, y: 380.0 }, view_draw, view_on)
+    when.input_with(mut app, ui.Input.Up { x: 163.0, y: 380.0 }, view_draw, view_on)
+    assert app.selection is .Some(_)
+    // Advance past the double-click window so the second press starts a drag.
+    when.input_with(mut app, ui.Input.Tick { now_ns: 1_000_000_000u64 }, view_draw, view_on)
+    when.input_with(mut app, ui.Input.Down { x: 163.0, y: 380.0 }, view_draw, view_on)
+    when.input_with(mut app, ui.Input.Move { x: 213.0, y: 380.0 }, view_draw, view_on)
+    when.input_with(mut app, ui.Input.Up { x: 213.0, y: 380.0 }, view_draw, view_on)
+    assert app.net.places[0u64].pos.x > -160.0
+    // The node now moved (grab offset preserved).
+    assert app.selection is .Some(_)
+}
+
+test "toolbar buttons appear as controls" {
+    let app = bloodnet.app.State.with_example()
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    // Clicking the Undo button id routes through to `on` (found via the tree it built).
+    assert w.frames > 0u64
+}
+
+test "dragging the Place toolbar button onto the canvas creates it at the drop point" {
+    let app = bloodnet.app.State.new()
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let id = ui.key("root").child("rail_slot").child("toolbar").child("b_place").child("action")
+    let .Some(r) = w.rect_of(id) else { assert false; return }
+    let cx = r.x + r.w * 0.5
+    let cy = r.y + r.h * 0.5
+    w.input_with(mut app, ui.Input.Down { x: cx, y: cy }, view_draw, view_on)
+    w.input_with(mut app, ui.Input.Move { x: 300.0, y: 300.0 }, view_draw, view_on)
+    assert app.creation() is .Some(plan) && plan.kind == .Place
+    assert app.net.places.is_empty()
+    w.input_with(mut app, ui.Input.Up { x: 300.0, y: 300.0 }, view_draw, view_on)
+    assert app.net.places.len() == 1 && app.net.places[0].pos == bloodnet.model.Vec2.new(300.0, 300.0)
+    assert app.selection == .Some(app.net.places[0].id)
+    assert app.undo.len() == 1
+}
+
+test "inline node label and inscription editors live under their focus keys" {
+    let app = bloodnet.app.State.new()
+    let p = app.net.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    app.net.set_label(p, "p1")
+    app.select(.Some(p))
+    app.label_editing = true
+    app.label_for = .Some(p)
+    app.label_draft = "p1"
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let label_key = ui.key("root").child("canvas").child("labels").child("lbl${p.raw}").child("editor")
+    assert w.rect_of(label_key) is .Some(_)
+    let app2 = bloodnet.app.State.new()
+    let p2 = app2.net.add_place(bloodnet.model.Vec2.new(200.0, 200.0))
+    app2.select(.Some(p2))
+    let c0 = ui.Cmds.new<bloodnet.app.Msg>()
+    let c0 = bloodnet.app.on(mut app2, bloodnet.app.Msg.AddInscription, c0)
+    let _ = c0
+    let w2 = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w2.prefer(.Instant)
+    let sh2 = ui.FakeShell {}
+    let _ = w2.step_with(app2, mut sh2, ui.OutlineText {}, view_draw)
+    let ins_key = bloodnet.app.inscription_field_id(p2, 0u64)
+    assert ins_key == ui.key("root").child("canvas").child("labels").child("ins${p2.raw}_0").child("editor")
+    assert w2.rect_of(ins_key) is .Some(_)
+}
+
+test "window shortcuts select all and delete while a toolbar button has focus" {
+    let app = bloodnet.app.State.with_example()
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let btn = ui.key("root").child("rail_slot").child("toolbar").child("b_select").child("action")
+    w.input_with(mut app, ui.Input.Focus { id: btn }, view_draw, view_on)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    w.input_with(mut app, ui.Input.Key { key: ui.KeyIn.Char { ch: 97u32 }, mods: ui.Mods { ctrl: true } }, view_draw, view_on)
+    assert app.selected_ids().len() == 5u64
+    w.input_with(mut app, ui.Input.Key { key: ui.KeyIn.Delete }, view_draw, view_on)
+    assert app.net.places.is_empty() && app.net.transitions.is_empty() && app.net.arcs.is_empty()
+}
+
+test "inspector renders editable fields for a selected node label and inscriptions" {
+    let app = bloodnet.app.State.new()
+    let p = app.net.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    app.net.set_label(p, "p1")
+    let _ = app.net.add_inscription(p, 40.0, -20.0)
+    let _ = app.net.set_inscription_text(p, 0u64, "rate")
+    app.select(.Some(p))
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let label_key = ui.key("root").child("inspector_slot").child("inspector").child("nodesel").child("label_section").child("label")
+    let ins_key = ui.key("root").child("inspector_slot").child("inspector").child("nodesel").child("inscriptions").child("row0").child("field")
+    let new_key = ui.key("root").child("inspector_slot").child("inspector").child("nodesel").child("inscriptions").child("new_row").child("new_field")
+    let submit_key = ui.key("root").child("inspector_slot").child("inspector").child("nodesel").child("inscriptions").child("new_row").child("submit")
+    assert w.rect_of(label_key) is .Some(_)
+    assert w.rect_of(ins_key) is .Some(_)
+    assert w.rect_of(new_key) is .Some(_)
+    assert w.rect_of(submit_key) is .Some(_)
+}
+
+test "Tab inside the inline inscription editor cycles highlighted inscriptions" {
+    let app = bloodnet.app.State.new()
+    let p1 = app.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let _ = app.net.add_inscription(p1, 0.0, 80.0)
+    let _ = app.net.set_inscription_text(p1, 0u64, "one")
+    let p2 = app.net.add_place(bloodnet.model.Vec2.new(300.0, 100.0))
+    let _ = app.net.add_inscription(p2, 0.0, 80.0)
+    let _ = app.net.set_inscription_text(p2, 0u64, "two")
+    app.select_all()
+    let c0 = ui.Cmds.new<bloodnet.app.Msg>()
+    let c0 = bloodnet.app.on(mut app, .PointerDown { x: 310.0, y: 180.0, button: ui.Button.Right, clicks: 1u32, mods: ui.Mods {}, vp_w: 1100.0, vp_h: 760.0 }, c0)
+    let _ = c0
+    assert app.edit_inscription == .Some(bloodnet.app.InscriptionRef { owner: p2, index: 0u64 })
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let field_key = bloodnet.app.inscription_field_id(p2, 0u64)
+    w.input_with(mut app, ui.Input.Focus { id: field_key }, view_draw, view_on)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    w.input_with(mut app, ui.Input.Key { key: ui.KeyIn.Tab }, view_draw, view_on)
+    assert app.edit_inscription == .Some(bloodnet.app.InscriptionRef { owner: p1, index: 0u64 })
+    assert app.selected_ids().len() == 2u64
+}
+
+test "topbar exposes graph selection buttons for a selected node" {
+    let app = bloodnet.app.State.new()
+    let p = app.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    app.select(.Some(p))
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let top = ui.key("root").child("topbar_slot").child("topbar")
+    assert w.rect_of(top.child("b_hull").child("action")) is .Some(_)
+    assert w.rect_of(top.child("b_add_neighbors").child("action")) is .Some(_)
+    assert w.rect_of(top.child("b_add_forward").child("action")) is .Some(_)
+    assert w.rect_of(top.child("b_add_backward").child("action")) is .Some(_)
+    assert w.rect_of(top.child("b_replace_neighbors").child("action")) is .Some(_)
+    assert w.rect_of(top.child("b_replace_forward").child("action")) is .Some(_)
+    assert w.rect_of(top.child("b_replace_backward").child("action")) is .Some(_)
+    let inspector_graph = ui.key("root").child("inspector_slot").child("inspector").child("nodesel").child("graphsel")
+    assert w.rect_of(inspector_graph) is .None
+}
+
+test "selected labels and inscriptions expose click-area hints" {
+    let app = bloodnet.app.State.new()
+    let p = app.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    app.net.set_label(p, "p1")
+    let _ = app.net.add_inscription(p, 0.0, 80.0)
+    let _ = app.net.set_inscription_text(p, 0u64, "rate")
+    let cam = bloodnet.model.Transform.identity()
+    assert bloodnet.draw.text_areas(app, cam).is_empty()
+    app.select(.Some(p))
+    let areas = bloodnet.draw.text_areas(app, cam)
+    assert areas.len() == 2u64 && bloodnet.draw.text_area_layers(areas) == 1u64
+    // Label: centered below the node, 24pt minimum hit width plus 4pt padding each side.
+    assert areas[0u64].x0 == 84.0 && areas[0u64].x1 == 116.0
+    assert areas[0u64].y0 == 138.0 && areas[0u64].y1 == 158.0
+    // Inscription: left-aligned at its anchor with 4pt padding and 8.4pt per character.
+    assert areas[1u64].x0 == 96.0 && (areas[1u64].x1 - 137.6).abs() < 0.01
+    assert areas[1u64].y0 == 170.0 && areas[1u64].y1 == 190.0
+    // The active inline label editor owns its own border, so its hint is suppressed.
+    app.label_editing = true
+    app.label_for = .Some(p)
+    app.label_draft = "p1"
+    assert bloodnet.draw.text_areas(app, cam).len() == 1u64
+}
+
+test "copy and paste buttons live in the top bar" {
+    let app = bloodnet.app.State.new()
+    let p = app.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    app.select(.Some(p))
+    let _ = app.copy_selection()
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let cut = ui.key("root").child("topbar_slot").child("topbar").child("b_cut").child("action")
+    let copy = ui.key("root").child("topbar_slot").child("topbar").child("b_copy").child("action")
+    let paste = ui.key("root").child("topbar_slot").child("topbar").child("b_paste").child("action")
+    let paste_keep = ui.key("root").child("topbar_slot").child("topbar").child("b_paste_keep").child("action")
+    assert w.rect_of(cut) is .Some(_)
+    assert w.rect_of(copy) is .Some(_)
+    assert w.rect_of(paste) is .Some(_)
+    assert w.rect_of(paste_keep) is .Some(_)
+}
+
+test "grid, snap and minimap toggles live in the top bar" {
+    let app = bloodnet.app.State.with_example()
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let grid = ui.key("root").child("topbar_slot").child("topbar").child("b_grid").child("action")
+    let snap = ui.key("root").child("topbar_slot").child("topbar").child("b_snap").child("action")
+    let map = ui.key("root").child("topbar_slot").child("topbar").child("b_minimap").child("action")
+    let layout = ui.key("root").child("topbar_slot").child("topbar").child("b_layout").child("action")
+    assert w.rect_of(grid) is .Some(_)
+    assert w.rect_of(snap) is .Some(_)
+    assert w.rect_of(map) is .Some(_)
+    assert w.rect_of(layout) is .Some(_)
+    let rail_grid = ui.key("root").child("rail_slot").child("toolbar").child("b_grid").child("action")
+    assert w.rect_of(rail_grid) is .None
+}

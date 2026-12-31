@@ -1,0 +1,192 @@
+/// Node bounding-box resize geometry and handle layout.
+namespace bloodnet.resize
+
+@derive(Copy, Eq, Show, Hash, Ord)
+pub enum ResizeHandle { NorthWest, North, NorthEast, East, SouthEast, South, SouthWest, West, Center }
+
+@derive(Copy, Eq, Show)
+pub struct NodeBox {
+    pub center: bloodnet.model.Vec2
+    pub half_w: f32
+    pub half_h: f32
+}
+
+pub const MIN_HALF: f32 = 4.0
+/// Fixed screen-point offset applied outward to resize handles so they stay separated even
+/// when a node shrinks to its minimum size.
+pub const HANDLE_OFFSET: f32 = 12.0
+
+@derive(Copy, Eq, Show)
+pub struct ResizeOptions {
+    pub proportional: bool = false
+    pub pivot_center: bool = false
+}
+
+pub fn NodeBox.position(b: NodeBox, handle: ResizeHandle) -> bloodnet.model.Vec2 {
+    let x = b.center.x
+    let y = b.center.y
+    match handle {
+        .NorthWest => bloodnet.model.Vec2.new(x - b.half_w, y - b.half_h)
+        .North => bloodnet.model.Vec2.new(x, y - b.half_h)
+        .NorthEast => bloodnet.model.Vec2.new(x + b.half_w, y - b.half_h)
+        .East => bloodnet.model.Vec2.new(x + b.half_w, y)
+        .SouthEast => bloodnet.model.Vec2.new(x + b.half_w, y + b.half_h)
+        .South => bloodnet.model.Vec2.new(x, y + b.half_h)
+        .SouthWest => bloodnet.model.Vec2.new(x - b.half_w, y + b.half_h)
+        .West => bloodnet.model.Vec2.new(x - b.half_w, y)
+        .Center => bloodnet.model.Vec2.new(x, y)
+    }
+}
+
+priv fn handle_out(handle: ResizeHandle) -> (f32, f32) {
+    match handle {
+        .NorthWest => (-1.0, -1.0)
+        .North => (0.0, -1.0)
+        .NorthEast => (1.0, -1.0)
+        .East => (1.0, 0.0)
+        .SouthEast => (1.0, 1.0)
+        .South => (0.0, 1.0)
+        .SouthWest => (-1.0, 1.0)
+        .West => (-1.0, 0.0)
+        .Center => (0.0, 0.0)
+    }
+}
+
+/// Screen-space center of a resize handle, pushed outward from the node box by a fixed
+/// screen-point offset (rotated with the camera).
+pub fn NodeBox.handle_screen(b: NodeBox, t: bloodnet.model.Transform, handle: ResizeHandle, offset_px: f32) -> bloodnet.model.Vec2 {
+    let base = t.to_screen(b.position(handle))
+    let (ox, oy) = handle_out(handle)
+    let dx = ox * offset_px
+    let dy = oy * offset_px
+    let co = std.f32.cos(t.rotation)
+    let si = std.f32.sin(t.rotation)
+    bloodnet.model.Vec2.new(base.x + dx * co - dy * si, base.y + dx * si + dy * co)
+}
+
+pub fn NodeBox.handles(b: NodeBox) -> Vec<(ResizeHandle, bloodnet.model.Vec2)> {
+    let out: Vec<(ResizeHandle, bloodnet.model.Vec2)> = []
+    out.push((.NorthWest, b.position(.NorthWest)))
+    out.push((.North, b.position(.North)))
+    out.push((.NorthEast, b.position(.NorthEast)))
+    out.push((.East, b.position(.East)))
+    out.push((.SouthEast, b.position(.SouthEast)))
+    out.push((.South, b.position(.South)))
+    out.push((.SouthWest, b.position(.SouthWest)))
+    out.push((.West, b.position(.West)))
+    out.push((.Center, b.position(.Center)))
+    out
+}
+
+pub fn bloodnet.model.Net.node_box(n: bloodnet.model.Net, id: bloodnet.model.NodeId) -> Option<NodeBox> {
+    if n.find_place(id) is .Some(p) { return .Some(NodeBox { center: p.pos, half_w: p.half_w, half_h: p.half_h }) }
+    let .Some(tr) = n.find_transition(id) else { return .None }
+    .Some(NodeBox { center: tr.pos, half_w: tr.half_w, half_h: tr.half_h })
+}
+
+priv fn clamp_half(v: f32) -> f32 { std.num.max<f32>(v, MIN_HALF) }
+
+priv fn moves_x(h: ResizeHandle) -> bool {
+    match h {
+        .NorthWest | .NorthEast | .East | .SouthEast | .SouthWest | .West => true
+        _ => false
+    }
+}
+
+priv fn moves_y(h: ResizeHandle) -> bool {
+    match h {
+        .NorthWest | .North | .NorthEast | .SouthEast | .South | .SouthWest => true
+        _ => false
+    }
+}
+
+priv fn sign_x(h: ResizeHandle) -> f32 {
+    match h {
+        .NorthWest | .SouthWest | .West => -1.0
+        _ => 1.0
+    }
+}
+
+priv fn sign_y(h: ResizeHandle) -> f32 {
+    match h {
+        .NorthWest | .North | .NorthEast => -1.0
+        _ => 1.0
+    }
+}
+
+priv fn resize_rect(original: NodeBox, handle: ResizeHandle, target: bloodnet.model.Vec2, proportional: bool, pivot_center: bool) -> NodeBox {
+    if handle == .Center { return original }
+    let c = original.center
+    let hw = original.half_w
+    let hh = original.half_h
+    let min_scale = std.num.max<f32>(MIN_HALF / hw, MIN_HALF / hh)
+    if pivot_center {
+        if proportional {
+            let dx = (target.x - c.x).abs()
+            let dy = (target.y - c.y).abs()
+            let sx = if moves_x(handle) { dx / hw } else { 0.0 }
+            let sy = if moves_y(handle) { dy / hh } else { 0.0 }
+            let scale = std.num.max<f32>(std.num.max<f32>(sx, sy), min_scale)
+            return NodeBox { center: c, half_w: hw * scale, half_h: hh * scale }
+        }
+        let nx = if moves_x(handle) { clamp_half((target.x - c.x).abs()) } else { hw }
+        let ny = if moves_y(handle) { clamp_half((target.y - c.y).abs()) } else { hh }
+        return NodeBox { center: c, half_w: nx, half_h: ny }
+    }
+    let sx = sign_x(handle)
+    let sy = sign_y(handle)
+    if proportional {
+        match handle {
+            .NorthWest | .NorthEast | .SouthEast | .SouthWest => {
+                let ax = c.x - sx * hw
+                let ay = c.y - sy * hh
+                let w = (target.x - ax) * sx
+                let h = (target.y - ay) * sy
+                let scale = std.num.max<f32>(std.num.max<f32>(w / (2.0 * hw), h / (2.0 * hh)), min_scale)
+                NodeBox { center: bloodnet.model.Vec2.new(ax + sx * hw * scale, ay + sy * hh * scale), half_w: hw * scale, half_h: hh * scale }
+            }
+            .East | .West => {
+                let ax = if handle == .East { c.x - hw } else { c.x + hw }
+                let w = if handle == .East { target.x - ax } else { ax - target.x }
+                let scale = std.num.max<f32>(w / (2.0 * hw), min_scale)
+                NodeBox { center: bloodnet.model.Vec2.new(ax + sx * hw * scale, c.y), half_w: hw * scale, half_h: hh * scale }
+            }
+            .North | .South => {
+                let ay = if handle == .South { c.y - hh } else { c.y + hh }
+                let h = if handle == .South { target.y - ay } else { ay - target.y }
+                let scale = std.num.max<f32>(h / (2.0 * hh), min_scale)
+                NodeBox { center: bloodnet.model.Vec2.new(c.x, ay + sy * hh * scale), half_w: hw * scale, half_h: hh * scale }
+            }
+            .Center => original
+        }
+    } else {
+        match handle {
+            .NorthWest | .NorthEast | .SouthEast | .SouthWest => {
+                let ax = c.x - sx * hw
+                let ay = c.y - sy * hh
+                let nw = clamp_half(((target.x - ax) * sx) * 0.5)
+                let nh = clamp_half(((target.y - ay) * sy) * 0.5)
+                NodeBox { center: bloodnet.model.Vec2.new(ax + sx * nw, ay + sy * nh), half_w: nw, half_h: nh }
+            }
+            .East => NodeBox { center: bloodnet.model.Vec2.new(c.x - hw + clamp_half((target.x - (c.x - hw)) * 0.5), c.y), half_w: clamp_half((target.x - (c.x - hw)) * 0.5), half_h: hh }
+            .West => NodeBox { center: bloodnet.model.Vec2.new(c.x + hw - clamp_half(((c.x + hw) - target.x) * 0.5), c.y), half_w: clamp_half(((c.x + hw) - target.x) * 0.5), half_h: hh }
+            .South => NodeBox { center: bloodnet.model.Vec2.new(c.x, c.y - hh + clamp_half((target.y - (c.y - hh)) * 0.5)), half_w: hw, half_h: clamp_half((target.y - (c.y - hh)) * 0.5) }
+            .North => NodeBox { center: bloodnet.model.Vec2.new(c.x, c.y + hh - clamp_half(((c.y + hh) - target.y) * 0.5)), half_w: hw, half_h: clamp_half(((c.y + hh) - target.y) * 0.5) }
+            .Center => original
+        }
+    }
+}
+
+pub fn resize(
+    kind: bloodnet.model.NodeKind,
+    original: NodeBox,
+    handle: ResizeHandle,
+    target: bloodnet.model.Vec2,
+    options: ResizeOptions,
+) -> NodeBox {
+    match kind {
+        // Places use the same box-resize geometry as transitions so they can be elliptical;
+        // Shift keeps their aspect ratio (a circle stays a circle).
+        .Place | .Transition => resize_rect(original, handle, target, options.proportional, options.pivot_center)
+    }
+}

@@ -1,0 +1,433 @@
+namespace bloodnet
+
+@derive(Copy)
+priv enum ToolbarIcon {
+    Draw(bloodnet.app.Tool)
+    Grid
+    Snap
+    Minimap
+    Layout
+    Undo
+    Redo
+    Cut
+    Copy
+    PasteRelabel
+    PasteKeep
+    Hull
+    NeighborsAdd
+    ForwardAdd
+    BackwardAdd
+    NeighborsReplace
+    ForwardReplace
+    BackwardReplace
+}
+
+/// Floating top bar: brand on the left, view toggles and undo/redo on the right.
+pub fn topbar(s: bloodnet.app.State, mut v: ui.View<bloodnet.app.Msg>) {
+    let w = v.width()
+    let side: f32 = 36.0
+    v.row("topbar", ui.Box { w: .Fill, h: .Fixed { pt: bloodnet.app.TOOLBAR_H }, gap: 6.0, align: .Center, style: v.style(bloodnet.theme.toolbar_style()) }) { mut v =>
+        if w >= 950.0 {
+            v.text("brand", "  bloodnet   /   ", v.style(ui.Style { color: .Some(bloodnet.theme.ink()), font: bloodnet.theme.font_mono(16.0) }))
+        }
+        v.space()
+        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_grid", "Hide grid", .Grid)
+        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_snap", "Snap to grid", .Snap)
+        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_minimap", "Show minimap", .Minimap)
+        topbar_divider("sep_doc", mut v)
+        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_layout", "Auto layout", .Layout)
+        topbar_divider("sep_sel", mut v)
+        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_hull", "Select transitive hull", .Hull)
+        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_add_neighbors", "Add neighbors to selection", .NeighborsAdd)
+        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_add_forward", "Add forward neighbors", .ForwardAdd)
+        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_add_backward", "Add backward neighbors", .BackwardAdd)
+        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_replace_neighbors", "Replace selection with neighbors", .NeighborsReplace)
+        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_replace_forward", "Replace selection with forward neighbors", .ForwardReplace)
+        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_replace_backward", "Replace selection with backward neighbors", .BackwardReplace)
+        topbar_divider("sep_clip", mut v)
+        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_cut", "Cut · Ctrl/Cmd+X", .Cut)
+        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_copy", "Copy · Ctrl/Cmd+C", .Copy)
+        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_paste", "Paste relabel · Ctrl/Cmd+V", .PasteRelabel)
+        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_paste_keep", "Paste keep labels · Ctrl/Cmd+Shift+V", .PasteKeep)
+        topbar_divider("sep_hist", mut v)
+        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_undo", "Undo", .Undo)
+        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_redo", "Redo", .Redo)
+    }
+}
+
+/// Floating vertical tool rail on the left edge.
+pub fn toolbar(s: bloodnet.app.State, vp_w: f32, vp_h: f32, mut v: ui.View<bloodnet.app.Msg>) {
+    let side: f32 = 36.0
+    v.col("toolbar", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center, style: v.style(bloodnet.theme.toolbar_style()) }) { mut v =>
+        toolbar_button(s, mut v, side, vp_w, vp_h, true, "b_select", "Select", .Draw(.Select))
+        toolbar_button(s, mut v, side, vp_w, vp_h, true, "b_place", "Place", .Draw(.Place))
+        toolbar_button(s, mut v, side, vp_w, vp_h, true, "b_trans", "Transition", .Draw(.Transition))
+        toolbar_button(s, mut v, side, vp_w, vp_h, true, "b_arc", "Arc", .Draw(.Arc))
+        rail_divider("sep_edit", mut v)
+        toolbar_button(s, mut v, side, vp_w, vp_h, true, "b_magnifier", "Magnifier", .Draw(.Magnifier))
+        toolbar_button(s, mut v, side, vp_w, vp_h, true, "b_polar", "Polar zoom", .Draw(.PolarZoom))
+        toolbar_button(s, mut v, side, vp_w, vp_h, true, "b_polar_rotate", "Polar rotate", .Draw(.PolarRotate))
+    }
+}
+
+priv fn rail_divider(key: str, mut v: ui.View<bloodnet.app.Msg>) {
+    let st = v.style(ui.Style { bg: .Some(bloodnet.theme.rule()) })
+    v.rect(key, ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 1.0 }, style: st })
+}
+
+priv fn topbar_divider(key: str, mut v: ui.View<bloodnet.app.Msg>) {
+    let st = v.style(ui.Style { bg: .Some(bloodnet.theme.rule()) })
+    v.rect(key, ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 22.0 }, style: st })
+}
+
+priv fn toolbar_button(
+    s: bloodnet.app.State,
+    mut v: ui.View<bloodnet.app.Msg>,
+    side: f32,
+    vp_w: f32,
+    vp_h: f32,
+    in_rail: bool,
+    key: str,
+    label: str,
+    icon: ToolbarIcon,
+) {
+    let tip_label = if icon is .Grid {
+        if s.show_grid { "Hide grid" } else { "Show grid" }
+    } else if icon is .Minimap {
+        if s.show_minimap { "Hide minimap" } else { "Show minimap" }
+    } else { label }
+    let (active, enabled) = match icon {
+        .Draw(tool) => (s.tool == tool, true)
+        .Grid => (s.show_grid, true)
+        .Snap => (s.snap, true)
+        .Minimap => (s.show_minimap, true)
+        .Layout => (false, !s.net.places.is_empty() || !s.net.transitions.is_empty())
+        .Undo => (false, !s.undo.is_empty())
+        .Redo => (false, !s.redo.is_empty())
+        .Cut => (false, s.selection.is_some())
+        .Copy => (false, s.selection.is_some())
+        .PasteRelabel => (false, s.can_paste())
+        .PasteKeep => (false, s.can_paste())
+        .Hull => (false, s.selection.is_some())
+        .NeighborsAdd => (false, s.selection.is_some())
+        .ForwardAdd => (false, s.selection.is_some())
+        .BackwardAdd => (false, s.selection.is_some())
+        .NeighborsReplace => (false, s.selection.is_some())
+        .ForwardReplace => (false, s.selection.is_some())
+        .BackwardReplace => (false, s.selection.is_some())
+    }
+    let ink = if !enabled { bloodnet.theme.ink3() } else if active { bloodnet.theme.ink() } else { bloodnet.theme.ink_body() }
+    v.stack(key, ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side } }) { mut v =>
+        let id = v.scope_id().child("action")
+        if enabled {
+            let msg: bloodnet.app.Msg = match icon {
+                .Draw(tool) => .Tool(tool)
+                .Grid => .ToggleGrid
+                .Snap => .ToggleSnap
+                .Minimap => .ToggleMinimap
+                .Layout => .AutoLayout
+                .Undo => .Undo
+                .Redo => .Redo
+                .Cut => .CutSelection
+                .Copy => .CopySelection
+                .PasteRelabel => .Paste { mode: .Relabel }
+                .PasteKeep => .Paste { mode: .KeepLabels }
+                .Hull => .SelectHull
+                .NeighborsAdd => .GrowSelection { kind: .All, replace: false }
+                .ForwardAdd => .GrowSelection { kind: .Forward, replace: false }
+                .BackwardAdd => .GrowSelection { kind: .Backward, replace: false }
+                .NeighborsReplace => .GrowSelection { kind: .All, replace: true }
+                .ForwardReplace => .GrowSelection { kind: .Forward, replace: true }
+                .BackwardReplace => .GrowSelection { kind: .Backward, replace: true }
+            }
+            let style = v.style(bloodnet.theme.icon_button_style(active, id))
+            if icon is .Draw(tool) && (tool == .Magnifier || tool == .PolarZoom || tool == .PolarRotate) {
+                v.rect("action", ui.Box { w: .Fill, h: .Fill, style })
+                v.describe_image(tip_label)
+                v.describe_click_label(tip_label)
+                v.on_input(|move ev: ui.InputEvent| -> ui.Reply<bloodnet.app.Msg> {
+                    match ev.kind {
+                        .Down { button, clicks: _ } => {
+                            if button != ui.Button.Left { .Pass }
+                            else { .Send(.ToolClick { tool, time_ns: ev.time_ns }) }
+                        }
+                        _ => .Pass
+                    }
+                })
+            } else {
+                v.button_box("action", tip_label, .Fill, .Fill, style, move msg)
+                if icon is .Draw(tool) && (tool == .Place || tool == .Transition) {
+                    let kind = if tool == .Place { bloodnet.model.NodeKind.Place } else { bloodnet.model.NodeKind.Transition }
+                    v.on_drag(|ev: ui.DragEvent| -> Option<bloodnet.app.Msg> {
+                        match ev.kind {
+                            .Start => .Some(.ToolbarDown { kind, x: ev.x, y: ev.y, vp_w, vp_h })
+                            .Move => .Some(.ToolbarMove { x: ev.x, y: ev.y })
+                            .End => .Some(.ToolbarUp { x: ev.x, y: ev.y })
+                            .Cancel => .Some(.ToolbarCancel)
+                        }
+                    })
+                }
+            }
+            if icon is .Draw(_) { v.describe_radio(active) }
+            if icon is .Snap || icon is .Grid || icon is .Minimap { v.describe_switch(active) }
+        }
+        v.col("glyph", ui.Box { pad: ui.Insets.all((side - 20.0) * 0.5) }) { mut v =>
+            v.decorative()
+            v.canvas_static("icon", ui.Size { w: 20.0, h: 20.0 }) { mut c =>
+                paint_toolbar_icon(icon, ink, mut c)
+            }
+        }
+        if enabled && v.is_hovered(id) {
+            if in_rail {
+                v.col("tip", ui.Box { w: .Hug, h: .Hug, align: .Start, pad: ui.Insets { left: side + 10.0, top: 6.0, specified: true } }) { mut v =>
+                    v.decorative()
+                    let tip_w = v.measure_text(tip_label, bloodnet.theme.font_label(12.0)) + 22.0
+                    v.text_box("label", tip_label, .Fixed { pt: tip_w }, .Hug, v.style(bloodnet.theme.toolbar_tip_style()))
+                }
+            } else {
+                let right = !in_rail || icon is .Redo || icon is .Undo
+                v.col("tip", ui.Box { w: .Fill, h: .Hug, align: if right { .End } else { .Start }, pad: ui.Insets { top: side + 10.0, specified: true } }) { mut v =>
+                    v.decorative()
+                    let tip_w = v.measure_text(tip_label, bloodnet.theme.font_label(12.0)) + 22.0
+                    v.text_box("label", tip_label, .Fixed { pt: tip_w }, .Hug, v.style(bloodnet.theme.toolbar_tip_style()))
+                }
+            }
+        }
+    }
+}
+
+priv fn paint_toolbar_icon(icon: ToolbarIcon, ink: ui.Color, mut c: ui.canvas.Ctx) {
+    let st = ui.canvas.StrokeStyle { width: 1.8, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
+    match icon {
+        .Draw(.Select) => {
+            let tip = ui.canvas.Pt.new(3.0, 2.0)
+            let elbow = ui.canvas.Pt.new(10.0, 10.0)
+            let bottom = ui.canvas.Pt.new(7.0, 17.0)
+            let right = ui.canvas.Pt.new(17.0, 7.0)
+            c.line(tip, bottom, st)
+            c.line(bottom, elbow, st)
+            c.line(elbow, right, st)
+            c.line(right, tip, st)
+            c.line(elbow, ui.canvas.Pt.new(17.0, 17.0), st)
+        }
+        .Draw(.Place) => c.arc(ui.canvas.Pt.new(10.0, 10.0), 7.5, 0.0, 6.2831853, st)
+        .Draw(.Transition) => {
+            for x in [3.0f32, 17.0f32] {
+                c.line(ui.canvas.Pt.new(x, 4.0), ui.canvas.Pt.new(x, 16.0), st)
+            }
+            for y in [4.0f32, 16.0f32] {
+                c.line(ui.canvas.Pt.new(3.0, y), ui.canvas.Pt.new(17.0, y), st)
+            }
+        }
+        .Draw(.Arc) => {
+            let tip = ui.canvas.Pt.new(17.0, 3.0)
+            c.line(ui.canvas.Pt.new(3.0, 17.0), tip, st)
+            c.line(ui.canvas.Pt.new(9.0, 3.0), tip, st)
+            c.line(ui.canvas.Pt.new(17.0, 11.0), tip, st)
+        }
+        .Draw(.Magnifier) => {
+            c.arc(ui.canvas.Pt.new(8.0, 8.0), 5.0, 0.0, 6.2831853, st)
+            c.line(ui.canvas.Pt.new(8.0, 5.5), ui.canvas.Pt.new(8.0, 10.5), st)
+            c.line(ui.canvas.Pt.new(5.5, 8.0), ui.canvas.Pt.new(10.5, 8.0), st)
+            c.line(ui.canvas.Pt.new(12.0, 12.0), ui.canvas.Pt.new(17.0, 17.0), st)
+        }
+        .Draw(.PolarZoom) => {
+            let center = ui.canvas.Pt.new(10.0, 10.0)
+            paint_circular_arrow(center, 6.2, st, mut c)
+            let plus = ui.canvas.StrokeStyle { width: 1.7, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
+            c.line(ui.canvas.Pt.new(7.6, 10.0), ui.canvas.Pt.new(12.4, 10.0), plus)
+            c.line(ui.canvas.Pt.new(10.0, 7.6), ui.canvas.Pt.new(10.0, 12.4), plus)
+        }
+        .Draw(.PolarRotate) => {
+            let center = ui.canvas.Pt.new(10.0, 10.0)
+            paint_circular_arrow(center, 6.2, st, mut c)
+            let pivot = ui.canvas.StrokeStyle { width: 2.0, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
+            c.arc(center, 1.2, 0.0, 6.2831853, pivot)
+        }
+        .Grid => {
+            for x in [3.0f32, 10.0f32] {
+                for y in [3.0f32, 10.0f32] {
+                    c.line(ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(x + 7.0, y), st)
+                    c.line(ui.canvas.Pt.new(x + 7.0, y), ui.canvas.Pt.new(x + 7.0, y + 7.0), st)
+                    c.line(ui.canvas.Pt.new(x + 7.0, y + 7.0), ui.canvas.Pt.new(x, y + 7.0), st)
+                    c.line(ui.canvas.Pt.new(x, y + 7.0), ui.canvas.Pt.new(x, y), st)
+                }
+            }
+        }
+        .Snap => {
+            for p in [7.0f32, 13.0f32] {
+                c.line(ui.canvas.Pt.new(p, 2.0), ui.canvas.Pt.new(p, 18.0), st)
+                c.line(ui.canvas.Pt.new(2.0, p), ui.canvas.Pt.new(18.0, p), st)
+            }
+        }
+        .Minimap => {
+            let a = ui.canvas.Pt.new(2.5, 4.5)
+            let b = ui.canvas.Pt.new(17.5, 4.5)
+            let d = ui.canvas.Pt.new(17.5, 15.5)
+            let e = ui.canvas.Pt.new(2.5, 15.5)
+            c.line(a, b, st)
+            c.line(b, d, st)
+            c.line(d, e, st)
+            c.line(e, a, st)
+            let inner = ui.canvas.StrokeStyle { width: 1.4, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
+            let x0 = 10.5
+            let y0 = 7.5
+            let x1 = 15.0
+            let y1 = 12.5
+            c.line(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y0), inner)
+            c.line(ui.canvas.Pt.new(x1, y0), ui.canvas.Pt.new(x1, y1), inner)
+            c.line(ui.canvas.Pt.new(x1, y1), ui.canvas.Pt.new(x0, y1), inner)
+            c.line(ui.canvas.Pt.new(x0, y1), ui.canvas.Pt.new(x0, y0), inner)
+            c.arc(ui.canvas.Pt.new(7.0, 10.0), 1.6, 0.0, 6.2831853, inner)
+        }
+        .Layout => {
+            let n0 = ui.canvas.Pt.new(10.0, 4.5)
+            let n1 = ui.canvas.Pt.new(4.5, 15.0)
+            let n2 = ui.canvas.Pt.new(15.5, 15.0)
+            let link = ui.canvas.StrokeStyle { width: 1.2, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
+            c.line(n0, n1, link)
+            c.line(n1, n2, link)
+            c.line(n2, n0, link)
+            let ring = ui.canvas.StrokeStyle { width: 1.6, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
+            c.arc(n0, 2.2, 0.0, 6.2831853, ring)
+            c.arc(n1, 2.2, 0.0, 6.2831853, ring)
+            c.arc(n2, 2.2, 0.0, 6.2831853, ring)
+        }
+        .Hull => {
+            let n0 = ui.canvas.Pt.new(3.5, 10.5)
+            let n1 = ui.canvas.Pt.new(8.0, 5.5)
+            let n2 = ui.canvas.Pt.new(12.0, 14.5)
+            let n3 = ui.canvas.Pt.new(16.5, 9.5)
+            let link = ui.canvas.StrokeStyle { width: 1.2, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
+            c.line(n0, n1, link)
+            c.line(n1, n2, link)
+            c.line(n2, n3, link)
+            let ring = ui.canvas.StrokeStyle { width: 1.6, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
+            c.arc(n0, 2.0, 0.0, 6.2831853, ring)
+            c.arc(n1, 2.0, 0.0, 6.2831853, ring)
+            c.arc(n2, 2.0, 0.0, 6.2831853, ring)
+            c.arc(n3, 2.0, 0.0, 6.2831853, ring)
+        }
+        .NeighborsAdd | .NeighborsReplace => {
+            let center = ui.canvas.Pt.new(8.5, 9.5)
+            let a = ui.canvas.Pt.new(3.5, 4.5)
+            let b = ui.canvas.Pt.new(13.5, 4.5)
+            let d = ui.canvas.Pt.new(8.5, 15.5)
+            let link = ui.canvas.StrokeStyle { width: 1.2, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
+            c.line(center, a, link)
+            c.line(center, b, link)
+            c.line(center, d, link)
+            let ring = ui.canvas.StrokeStyle { width: 1.6, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
+            c.arc(center, 2.0, 0.0, 6.2831853, ring)
+            c.arc(a, 1.7, 0.0, 6.2831853, ring)
+            c.arc(b, 1.7, 0.0, 6.2831853, ring)
+            c.arc(d, 1.7, 0.0, 6.2831853, ring)
+            paint_selection_badge(icon is .NeighborsAdd, ink, mut c)
+        }
+        .ForwardAdd | .ForwardReplace => {
+            let ring = ui.canvas.StrokeStyle { width: 1.6, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
+            c.arc(ui.canvas.Pt.new(4.0, 10.0), 2.2, 0.0, 6.2831853, ring)
+            c.line(ui.canvas.Pt.new(6.4, 10.0), ui.canvas.Pt.new(14.0, 10.0), ring)
+            c.line(ui.canvas.Pt.new(14.0, 10.0), ui.canvas.Pt.new(10.5, 6.5), ring)
+            c.line(ui.canvas.Pt.new(14.0, 10.0), ui.canvas.Pt.new(10.5, 13.5), ring)
+            paint_selection_badge(icon is .ForwardAdd, ink, mut c)
+        }
+        .BackwardAdd | .BackwardReplace => {
+            let ring = ui.canvas.StrokeStyle { width: 1.6, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
+            c.arc(ui.canvas.Pt.new(16.0, 10.0), 2.2, 0.0, 6.2831853, ring)
+            c.line(ui.canvas.Pt.new(13.6, 10.0), ui.canvas.Pt.new(6.0, 10.0), ring)
+            c.line(ui.canvas.Pt.new(6.0, 10.0), ui.canvas.Pt.new(9.5, 6.5), ring)
+            c.line(ui.canvas.Pt.new(6.0, 10.0), ui.canvas.Pt.new(9.5, 13.5), ring)
+            paint_selection_badge(icon is .BackwardAdd, ink, mut c)
+        }
+        .Cut => {
+            let ring = ui.canvas.StrokeStyle { width: 1.6, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
+            c.arc(ui.canvas.Pt.new(5.0, 6.0), 2.6, 0.0, 6.2831853, ring)
+            c.arc(ui.canvas.Pt.new(5.0, 14.0), 2.6, 0.0, 6.2831853, ring)
+            c.line(ui.canvas.Pt.new(7.2, 7.4), ui.canvas.Pt.new(17.0, 13.5), st)
+            c.line(ui.canvas.Pt.new(7.2, 12.6), ui.canvas.Pt.new(17.0, 6.5), st)
+        }
+        .Copy => {
+            let a = ui.canvas.Pt.new(8.0, 3.0)
+            let b = ui.canvas.Pt.new(17.0, 3.0)
+            let d = ui.canvas.Pt.new(17.0, 14.0)
+            let e = ui.canvas.Pt.new(8.0, 14.0)
+            c.line(a, b, st)
+            c.line(b, d, st)
+            c.line(d, e, st)
+            c.line(e, a, st)
+            let a2 = ui.canvas.Pt.new(3.0, 6.0)
+            let b2 = ui.canvas.Pt.new(12.0, 6.0)
+            let d2 = ui.canvas.Pt.new(12.0, 17.0)
+            let e2 = ui.canvas.Pt.new(3.0, 17.0)
+            c.line(a2, b2, st)
+            c.line(b2, d2, st)
+            c.line(d2, e2, st)
+            c.line(e2, a2, st)
+        }
+        .PasteRelabel | .PasteKeep => {
+            let a = ui.canvas.Pt.new(4.0, 6.0)
+            let b = ui.canvas.Pt.new(16.0, 6.0)
+            let d = ui.canvas.Pt.new(16.0, 18.0)
+            let e = ui.canvas.Pt.new(4.0, 18.0)
+            c.line(a, b, st)
+            c.line(b, d, st)
+            c.line(d, e, st)
+            c.line(e, a, st)
+            c.line(ui.canvas.Pt.new(7.0, 5.0), ui.canvas.Pt.new(7.0, 2.5), st)
+            c.line(ui.canvas.Pt.new(7.0, 2.5), ui.canvas.Pt.new(13.0, 2.5), st)
+            c.line(ui.canvas.Pt.new(13.0, 2.5), ui.canvas.Pt.new(13.0, 5.0), st)
+            let inner = ui.canvas.StrokeStyle { width: 1.4, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
+            c.line(ui.canvas.Pt.new(7.0, 10.0), ui.canvas.Pt.new(13.0, 10.0), inner)
+            c.line(ui.canvas.Pt.new(7.0, 14.0), ui.canvas.Pt.new(13.0, 14.0), inner)
+            if icon is .PasteRelabel {
+                c.line(ui.canvas.Pt.new(7.0, 15.0), ui.canvas.Pt.new(13.0, 9.0), inner)
+            }
+        }
+        _ => {
+            let dir: f32 = if icon is .Undo { 1.0 } else { -1.0 }
+            let tip = ui.canvas.Pt.new(10.0 - dir * 8.0, 7.0)
+            c.line(tip, ui.canvas.Pt.new(10.0 - dir * 3.0, 2.0), st)
+            c.line(tip, ui.canvas.Pt.new(10.0 - dir * 3.0, 12.0), st)
+            c.line(tip, ui.canvas.Pt.new(10.0 + dir * 2.0, 7.0), st)
+            let start: f32 = if dir > 0.0 { -1.5707963 } else { 3.1415927 }
+            c.arc(ui.canvas.Pt.new(10.0 + dir * 2.0, 13.0), 6.0, start, start + 1.5707963, st)
+            c.line(ui.canvas.Pt.new(10.0 + dir * 8.0, 13.0), ui.canvas.Pt.new(10.0 + dir * 8.0, 17.0), st)
+        }
+    }
+}
+
+priv fn paint_selection_badge(add: bool, ink: ui.Color, mut c: ui.canvas.Ctx) {
+    let st = ui.canvas.StrokeStyle { width: 1.3, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
+    if add {
+        c.line(ui.canvas.Pt.new(13.5, 16.0), ui.canvas.Pt.new(18.5, 16.0), st)
+        c.line(ui.canvas.Pt.new(16.0, 13.5), ui.canvas.Pt.new(16.0, 18.5), st)
+    } else {
+        let a = ui.canvas.Pt.new(14.0, 14.0)
+        let b = ui.canvas.Pt.new(18.0, 14.0)
+        let d = ui.canvas.Pt.new(18.0, 18.0)
+        let e = ui.canvas.Pt.new(14.0, 18.0)
+        c.line(a, b, st)
+        c.line(b, d, st)
+        c.line(d, e, st)
+        c.line(e, a, st)
+    }
+}
+
+/// A simple clockwise circular arrow with a properly aligned arrowhead.
+priv fn paint_circular_arrow(center: ui.canvas.Pt, radius: f32, st: ui.canvas.StrokeStyle, mut c: ui.canvas.Ctx) {
+    let a0: f32 = 0.65
+    let a1: f32 = 5.45
+    c.arc(center, radius, a0, a1, st)
+    let ca = std.f32.cos(a1)
+    let sa = std.f32.sin(a1)
+    let tip = ui.canvas.Pt.new(center.x + ca * radius, center.y + sa * radius)
+    let tx = -sa
+    let ty = ca
+    let nx = ca
+    let ny = sa
+    let wing1 = ui.canvas.Pt.new(tip.x - tx * 2.8 + nx * 1.15, tip.y - ty * 2.8 + ny * 1.15)
+    let wing2 = ui.canvas.Pt.new(tip.x - tx * 2.8 - nx * 1.15, tip.y - ty * 2.8 - ny * 1.15)
+    c.line(tip, wing1, st)
+    c.line(tip, wing2, st)
+}

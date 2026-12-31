@@ -1,0 +1,267 @@
+/// Simple force-directed automatic layout for nodes and arc waypoints. The node pass uses
+/// inverse-square repulsion, spring edges and weak centering gravity; the waypoint pass
+/// relaxes existing waypoints around their transformed edge routes.
+namespace bloodnet.layout
+
+/// Preferred distance between connected nodes.
+pub const IDEAL_LENGTH: f32 = 150.0
+
+/// Repulsion strength derived from the ideal edge length (1.5 * IDEAL_LENGTH^2).
+const REPULSION: f32 = 33750.0
+/// Weak pull toward the graph centroid so disconnected components stay bounded.
+const GRAVITY: f32 = 0.008
+/// Integration step and per-iteration displacement clamp for nodes.
+const STEP: f32 = 0.4
+const MAX_STEP: f32 = 16.0
+const ITERATIONS: u64 = 260u64
+/// Waypoints repel more weakly so they retain their edge shape and offsets.
+const WAYPOINT_CHARGE: f32 = 0.2
+const WAYPOINT_STEP: f32 = 0.25
+const WAYPOINT_MAX_STEP: f32 = 10.0
+const WAYPOINT_ITERATIONS: u64 = 120u64
+
+@derive(Copy)
+priv struct Spring {
+    a: u64
+    b: u64
+    rest: f32
+}
+
+@derive(Copy)
+priv struct WpSlot {
+    arc: bloodnet.model.NodeId
+    index: u64
+    body: u64
+}
+
+priv fn node_index(ids: Vec<bloodnet.model.NodeId>, id: bloodnet.model.NodeId) -> Option<u64> {
+    for i in 0..ids.len() {
+        if ids[i] == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn dist(xa: f32, ya: f32, xb: f32, yb: f32) -> f32 {
+    let dx = xb - xa
+    let dy = yb - ya
+    std.f32.sqrt(dx * dx + dy * dy)
+}
+
+/// Runs the automatic layout in place on the net's nodes and existing arc waypoints.
+pub fn Net.auto_layout(mut n: bloodnet.model.Net) {
+    let none: Vec<bloodnet.model.NodeId> = []
+    bloodnet.layout.Net.auto_layout_subset(mut n, none)
+}
+
+/// Runs the automatic layout on the selected nodes and selected arcs' waypoints only.
+/// Unselected elements stay fixed, though they still participate in the force field.
+/// An empty selection lays out the whole net.
+pub fn Net.auto_layout_subset(mut n: bloodnet.model.Net, selected: Vec<bloodnet.model.NodeId>) {
+    let whole = selected.is_empty()
+    let node_ids: Vec<bloodnet.model.NodeId> = []
+    let orig_x: Vec<f32> = []
+    let orig_y: Vec<f32> = []
+    let xs: Vec<f32> = []
+    let ys: Vec<f32> = []
+    for p in n.places {
+        node_ids.push(p.id)
+        orig_x.push(p.pos.x)
+        orig_y.push(p.pos.y)
+        xs.push(p.pos.x)
+        ys.push(p.pos.y)
+    }
+    for t in n.transitions {
+        node_ids.push(t.id)
+        orig_x.push(t.pos.x)
+        orig_y.push(t.pos.y)
+        xs.push(t.pos.x)
+        ys.push(t.pos.y)
+    }
+    let node_count = xs.len()
+    if node_count == 0u64 { return }
+
+    // Unique undirected node springs; multiple arcs between the same pair do not multiply force.
+    let springs: Vec<Spring> = []
+    for a in n.arcs {
+        let .Some(fi) = node_index(node_ids, a.from) else { continue }
+        let .Some(ti) = node_index(node_ids, a.to) else { continue }
+        let exists = false
+        for s in springs {
+            if (s.a == fi && s.b == ti) || (s.a == ti && s.b == fi) { exists = true }
+        }
+        if !exists { springs.push(Spring { a: fi, b: ti, rest: IDEAL_LENGTH }) }
+    }
+
+    if node_count > 1u64 {
+        for _ in 0..ITERATIONS {
+            let cx: f32 = 0.0
+            let cy: f32 = 0.0
+            for i in 0..node_count {
+                cx += xs[i]
+                cy += ys[i]
+            }
+            cx /= node_count.to_f32()
+            cy /= node_count.to_f32()
+            let fx: Vec<f32> = []
+            let fy: Vec<f32> = []
+            for _ in 0..node_count {
+                fx.push(0.0)
+                fy.push(0.0)
+            }
+            for i in 0..node_count {
+                for j in i + 1u64..node_count {
+                    let dx = xs[j] - xs[i]
+                    let dy = ys[j] - ys[i]
+                    let d = std.f32.sqrt(dx * dx + dy * dy)
+                    let angle = (i.to_f32() + 1.0) * 2.4 + (j.to_f32() + 1.0) * 1.7
+                    let ux = if d > 0.001 { dx / d } else { std.f32.cos(angle) }
+                    let uy = if d > 0.001 { dy / d } else { std.f32.sin(angle) }
+                    let safe = std.num.max<f32>(d, 1.0)
+                    let rep = REPULSION / (safe * safe)
+                    fx[i] -= ux * rep
+                    fy[i] -= uy * rep
+                    fx[j] += ux * rep
+                    fy[j] += uy * rep
+                }
+            }
+            for s in springs {
+                let dx = xs[s.b] - xs[s.a]
+                let dy = ys[s.b] - ys[s.a]
+                let d = std.f32.sqrt(dx * dx + dy * dy)
+                let ux = if d > 0.001 { dx / d } else { 1.0 }
+                let uy = if d > 0.001 { dy / d } else { 0.0 }
+                let force = d - s.rest
+                fx[s.a] += ux * force
+                fy[s.a] += uy * force
+                fx[s.b] -= ux * force
+                fy[s.b] -= uy * force
+            }
+            for i in 0..node_count {
+                if !whole && !selected.contains(node_ids[i]) { continue }
+                fx[i] += (cx - xs[i]) * GRAVITY
+                fy[i] += (cy - ys[i]) * GRAVITY
+                let dx = fx[i] * STEP
+                let dy = fy[i] * STEP
+                let len = std.f32.sqrt(dx * dx + dy * dy)
+                let scale = if len > MAX_STEP { MAX_STEP / len } else { 1.0 }
+                xs[i] += dx * scale
+                ys[i] += dy * scale
+            }
+        }
+    }
+
+    // Waypoint pass: bodies 0..node_count are fixed node anchors, the rest are waypoints
+    // transformed with the similarity mapping of their edge endpoints.
+    let wx: Vec<f32> = []
+    let wy: Vec<f32> = []
+    let charge: Vec<f32> = []
+    for i in 0..node_count {
+        wx.push(xs[i])
+        wy.push(ys[i])
+        charge.push(1.0)
+    }
+    let slots: Vec<WpSlot> = []
+    let w_springs: Vec<Spring> = []
+    for a in n.arcs {
+        if a.waypoints.is_empty() { continue }
+        if !whole && !selected.contains(a.id) { continue }
+        let .Some(fi) = node_index(node_ids, a.from) else { continue }
+        let .Some(ti) = node_index(node_ids, a.to) else { continue }
+        let f0x = orig_x[fi]
+        let f0y = orig_y[fi]
+        let t0x = orig_x[ti]
+        let t0y = orig_y[ti]
+        let f1x = xs[fi]
+        let f1y = ys[fi]
+        let t1x = xs[ti]
+        let t1y = ys[ti]
+        let odx = t0x - f0x
+        let ody = t0y - f0y
+        let old_len2 = odx * odx + ody * ody
+        let ndx = t1x - f1x
+        let ndy = t1y - f1y
+        let a_coef = if old_len2 > 0.0001 { (ndx * odx + ndy * ody) / old_len2 } else { 1.0 }
+        let b_coef = if old_len2 > 0.0001 { (ndy * odx - ndx * ody) / old_len2 } else { 0.0 }
+        let shift_x = (f1x + t1x - f0x - t0x) * 0.5
+        let shift_y = (f1y + t1y - f0y - t0y) * 0.5
+        let chain_start = wx.len()
+        for i in 0..a.waypoints.len() {
+            let p = a.waypoints[i]
+            let rx = p.x - f0x
+            let ry = p.y - f0y
+            let nx = if old_len2 > 0.0001 { f1x + a_coef * rx - b_coef * ry } else { p.x + shift_x }
+            let ny = if old_len2 > 0.0001 { f1y + b_coef * rx + a_coef * ry } else { p.y + shift_y }
+            wx.push(nx)
+            wy.push(ny)
+            charge.push(WAYPOINT_CHARGE)
+            slots.push(WpSlot { arc: a.id, index: i, body: wx.len() - 1u64 })
+        }
+        let k = a.waypoints.len()
+        let prev = fi
+        for j in 0..k {
+            let next = chain_start + j
+            let rest = std.num.max<f32>(dist(wx[prev], wy[prev], wx[next], wy[next]), 1.0)
+            w_springs.push(Spring { a: prev, b: next, rest })
+            prev = next
+        }
+        let rest = std.num.max<f32>(dist(wx[prev], wy[prev], wx[ti], wy[ti]), 1.0)
+        w_springs.push(Spring { a: prev, b: ti, rest })
+    }
+
+    let total = wx.len()
+    if slots.len() > 0u64 {
+        for _ in 0..WAYPOINT_ITERATIONS {
+            let fx: Vec<f32> = []
+            let fy: Vec<f32> = []
+            for _ in 0..total {
+                fx.push(0.0)
+                fy.push(0.0)
+            }
+            for i in 0..total {
+                for j in i + 1u64..total {
+                    if i < node_count && j < node_count { continue }
+                    let dx = wx[j] - wx[i]
+                    let dy = wy[j] - wy[i]
+                    let d = std.f32.sqrt(dx * dx + dy * dy)
+                    let angle = (i.to_f32() + 1.0) * 2.4 + (j.to_f32() + 1.0) * 1.7
+                    let ux = if d > 0.001 { dx / d } else { std.f32.cos(angle) }
+                    let uy = if d > 0.001 { dy / d } else { std.f32.sin(angle) }
+                    let safe = std.num.max<f32>(d, 1.0)
+                    let rep = REPULSION * charge[i] * charge[j] / (safe * safe)
+                    fx[i] -= ux * rep
+                    fy[i] -= uy * rep
+                    fx[j] += ux * rep
+                    fy[j] += uy * rep
+                }
+            }
+            for s in w_springs {
+                let dx = wx[s.b] - wx[s.a]
+                let dy = wy[s.b] - wy[s.a]
+                let d = std.f32.sqrt(dx * dx + dy * dy)
+                let ux = if d > 0.001 { dx / d } else { 1.0 }
+                let uy = if d > 0.001 { dy / d } else { 0.0 }
+                let force = d - s.rest
+                fx[s.a] += ux * force
+                fy[s.a] += uy * force
+                fx[s.b] -= ux * force
+                fy[s.b] -= uy * force
+            }
+            for i in node_count..total {
+                let dx = fx[i] * WAYPOINT_STEP
+                let dy = fy[i] * WAYPOINT_STEP
+                let len = std.f32.sqrt(dx * dx + dy * dy)
+                let scale = if len > WAYPOINT_MAX_STEP { WAYPOINT_MAX_STEP / len } else { 1.0 }
+                wx[i] += dx * scale
+                wy[i] += dy * scale
+            }
+        }
+    }
+
+    for i in 0..node_count {
+        if !whole && !selected.contains(node_ids[i]) { continue }
+        n.move_node(node_ids[i], bloodnet.model.Vec2.new(xs[i], ys[i]))
+    }
+    for slot in slots {
+        let _ = n.set_waypoint(slot.arc, slot.index, bloodnet.model.Vec2.new(wx[slot.body], wy[slot.body]))
+    }
+}

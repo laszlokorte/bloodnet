@@ -1,0 +1,23 @@
+/// Typed key character constants for keyboard shortcuts (u32 Unicode scalars).
+namespace bloodnet.keys
+
+pub const K_A: u32 = 97u32
+pub const K_C: u32 = 99u32
+pub const K_D: u32 = 100u32
+pub const K_E: u32 = 101u32
+pub const K_F: u32 = 102u32
+pub const K_M: u32 = 109u32
+pub const K_P: u32 = 112u32
+pub const K_T: u32 = 116u32
+pub const K_V: u32 = 118u32
+pub const K_X: u32 = 120u32
+pub const K_Y: u32 = 121u32
+pub const K_Z: u32 = 122u32
+pub const K_SHIFT_V: u32 = 86u32
+pub const K_SHIFT_Y: u32 = 89u32
+pub const K_SHIFT_Z: u32 = 90u32
+pub const K_PLUS: u32 = 43u32
+pub const K_EQUALS: u32 = 61u32
+pub const K_MINUS: u32 = 45u32
+pub const K_ZERO: u32 = 48u32
+pub const K_BACKSPACE: u32 = 8u32

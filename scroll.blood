@@ -1,0 +1,105 @@
+namespace bloodnet.scroll
+
+@derive(Copy, Eq, Show)
+pub struct Grab {
+    vertical: bool
+    origin: f32
+    travel: f32
+    range: f32
+    first_pan: f32
+}
+
+pub fn Grab.move_camera(g: Grab, cam: bloodnet.model.Transform, x: f32, y: f32) -> bloodnet.model.Transform {
+    let pointer = if g.vertical { y } else { x }
+    let pan = g.first_pan - g.range * std.num.clamp<f32>((pointer - g.origin) / g.travel, 0.0, 1.0)
+    if g.vertical { bloodnet.model.Transform { pan_y: pan, ..cam } }
+    else { bloodnet.model.Transform { pan_x: pan, ..cam } }
+}
+
+@derive(Copy)
+pub struct Axis {
+    start: f32
+    size: f32
+    cross: f32
+    grab: Grab
+}
+
+pub struct Bars { horizontal: Option<Axis>, vertical: Option<Axis> }
+
+// Include the current viewport during overscroll, so the thumb can always pull it back.
+priv fn axis(lo: f32, hi: f32, pan: f32, length: f32, cross: f32, vertical: bool) -> Option<Axis> {
+    let padding = length * 0.5
+    let first = std.num.min<f32>(0.0, lo - padding)
+    let last = std.num.max<f32>(length, hi + padding)
+    let range = last - first - length
+    let track = length - 24.0
+    if range < 1.0 || track <= 32.0 { return .None }
+    let size = std.num.max<f32>(32.0, track * length / (last - first))
+    let travel = track - size
+    let start = 8.0 - first * travel / range
+    .Some(Axis { start, size, cross: cross - 7.0, grab: Grab { vertical, origin: 8.0, travel, range, first_pan: pan - first } })
+}
+
+priv fn include(bounds: Option<bloodnet.model.Aabb>, center: bloodnet.model.Vec2, rx: f32, ry: f32, label: str) -> Option<bloodnet.model.Aabb> {
+    let width: f32 = rx
+    let bottom = ry
+    if !label.is_empty() {
+        let chars: f32 = 0.0
+        for _ in label.chars() { chars += 1.0 }
+        width = std.num.max<f32>(rx, chars * 4.25)
+        bottom += 30.0
+    }
+    let b = bloodnet.model.Aabb.include(bounds, bloodnet.model.Vec2.new(center.x - width, center.y - ry), 0.0)
+    bloodnet.model.Aabb.include(b, bloodnet.model.Vec2.new(center.x + width, center.y + bottom), 0.0)
+}
+
+pub fn bars(net: bloodnet.model.Net, cam: bloodnet.model.Transform, w: f32, h: f32) -> Bars {
+    let bounds = bloodnet.model.Aabb.empty()
+    let co = std.f32.cos(cam.rotation).abs()
+    let si = std.f32.sin(cam.rotation).abs()
+    for p in net.places {
+        let hw = p.half_w * cam.zoom
+        let hh = p.half_h * cam.zoom
+        let rx = std.f32.sqrt((hw * co) * (hw * co) + (hh * si) * (hh * si))
+        let ry = std.f32.sqrt((hw * si) * (hw * si) + (hh * co) * (hh * co))
+        bounds = include(bounds, cam.to_screen(p.pos), rx, ry, p.label)
+    }
+    let tco = co * cam.zoom
+    let tsi = si * cam.zoom
+    for t in net.transitions {
+        let rx = tco * t.half_w + tsi * t.half_h
+        let ry = tsi * t.half_w + tco * t.half_h
+        bounds = include(bounds, cam.to_screen(t.pos), rx, ry, t.label)
+    }
+    for arc in net.arcs {
+        if bloodnet.view.arc_route(net, arc) is .Some(route) {
+            for point in route.points { bounds = bloodnet.model.Aabb.include(bounds, cam.to_screen(point), 0.0) }
+        }
+    }
+    let .Some(b) = bounds else { return Bars { horizontal: .None, vertical: .None } }
+    Bars {
+        horizontal: axis(b.min_x, b.max_x, cam.pan_x, w, h, false)
+        vertical: axis(b.min_y, b.max_y, cam.pan_y, h, w, true)
+    }
+}
+
+priv fn Axis.hit(a: Axis, along: f32, across: f32) -> Option<Grab> {
+    if (across - a.cross).abs() > 7.0 || along < a.start - 3.0 || along > a.start + a.size + 3.0 { return .None }
+    .Some(Grab { origin: 8.0 + along - a.start, ..a.grab })
+}
+
+pub fn Bars.hit(b: Bars, x: f32, y: f32) -> Option<Grab> {
+    if b.horizontal is .Some(a) && a.hit(x, y) is .Some(g) { return .Some(g) }
+    if b.vertical is .Some(a) { return a.hit(y, x) }
+    .None
+}
+
+pub fn Bars.paint(b: Bars, mut c: ui.canvas.Ctx) {
+    let st = ui.canvas.StrokeStyle { width: 6.0, ink: bloodnet.theme.ink3(), caps: ui.CAP_ROUND }
+    if b.horizontal is .Some(a) {
+        c.line(ui.canvas.Pt.new(a.start, a.cross), ui.canvas.Pt.new(a.start + a.size, a.cross), st)
+    }
+    if b.vertical is .Some(a) {
+        c.line(ui.canvas.Pt.new(a.cross, a.start), ui.canvas.Pt.new(a.cross, a.start + a.size), st)
+    }
+}

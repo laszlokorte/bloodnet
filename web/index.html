@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Bloodnet — Petri nets</title>
+    <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+    <style>
+        * {
+            box-sizing: border-box;
+        }
+        :root {
+            color-scheme: dark;
+            font:
+                14px/1.45 ui-monospace,
+                SFMono-Regular,
+                Menlo,
+                monospace;
+            color: #f4f2ee;
+            background: #0a0a0a;
+        }
+        html,
+        body {
+            height: 100%;
+            margin: 0;
+        }
+        #surface {
+            position: relative;
+            width: 100vw;
+            height: 100vh;
+            overflow: hidden;
+            background: #0a0a0a;
+            user-select: none;
+            touch-action: none;
+            cursor: default;
+        }
+        canvas,
+        #access,
+        #access-overlay,
+        :is(#access, #access-overlay) button {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+        }
+        :is(#access, #access-overlay) button {
+            background: none;
+            padding: 0;
+            border: none;
+            border-radius: 7px;
+            color: #f4f2ee;
+        }
+        :is(#access, #access-overlay) button:focus-visible {
+            outline: 1.5px solid #ff4258;
+            outline-offset: -5px;
+            border-radius: 10px;
+        }
+    </style>
+    <div
+        id="surface"
+        data-height="auto"
+        role="group"
+        aria-label="Bloodnet petri net canvas"
+    >
+        <canvas id="back" aria-hidden="true"></canvas>
+        <canvas id="labels" aria-hidden="true"></canvas>
+        <div id="access"></div>
+    </div>
+    <script type="module" src="host.js"></script>
+</html>

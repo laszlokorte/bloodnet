@@ -1,0 +1,141 @@
+namespace bloodnet.layout_tests
+
+fn near(a: f32, b: f32, eps: f32) -> bool { (a - b).abs() <= eps }
+
+test "layout leaves a single node untouched" {
+    let n = bloodnet.model.Net.new()
+    let p = n.add_place(bloodnet.model.Vec2.new(42.0, -17.0))
+    bloodnet.layout.Net.auto_layout(mut n)
+    assert n.node_pos(p) == .Some(bloodnet.model.Vec2.new(42.0, -17.0))
+}
+
+test "layout separates close connected nodes deterministically" {
+    let n = bloodnet.model.Net.new()
+    let p = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let t = n.add_transition(bloodnet.model.Vec2.new(10.0, 0.0))
+    let _ = n.add_arc(p, t)
+    bloodnet.layout.Net.auto_layout(mut n)
+    let .Some(a) = n.node_pos(p) else { assert false; return }
+    let .Some(b) = n.node_pos(t) else { assert false; return }
+    assert std.f32.is_finite(a.x) && std.f32.is_finite(a.y) && std.f32.is_finite(b.x) && std.f32.is_finite(b.y)
+    let d = bloodnet.model.Vec2.dist(a, b)
+    assert d > 100.0 && d < 250.0
+
+    let n2 = bloodnet.model.Net.new()
+    let p2 = n2.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let t2 = n2.add_transition(bloodnet.model.Vec2.new(10.0, 0.0))
+    let _ = n2.add_arc(p2, t2)
+    bloodnet.layout.Net.auto_layout(mut n2)
+    let .Some(a2) = n2.node_pos(p2) else { assert false; return }
+    let .Some(b2) = n2.node_pos(t2) else { assert false; return }
+    assert near(a.x, a2.x, 0.001) && near(a.y, a2.y, 0.001)
+    assert near(b.x, b2.x, 0.001) && near(b.y, b2.y, 0.001)
+}
+
+test "layout spreads coincident disconnected nodes" {
+    let n = bloodnet.model.Net.new()
+    let p = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let t = n.add_transition(bloodnet.model.Vec2.new(0.0, 0.0))
+    bloodnet.layout.Net.auto_layout(mut n)
+    let .Some(a) = n.node_pos(p) else { assert false; return }
+    let .Some(b) = n.node_pos(t) else { assert false; return }
+    assert bloodnet.model.Vec2.dist(a, b) > 60.0
+}
+
+test "layout keeps parallel arc waypoints separated" {
+    let n = bloodnet.model.Net.new()
+    let p = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let t = n.add_transition(bloodnet.model.Vec2.new(300.0, 0.0))
+    let .Some(a1) = n.add_arc(p, t) else { assert false; return }
+    let .Some(a2) = n.add_arc(p, t) else { assert false; return }
+    assert n.insert_waypoint(a1, 0u64, bloodnet.model.Vec2.new(150.0, 26.0))
+    assert n.set_waypoint(a2, 0u64, bloodnet.model.Vec2.new(150.0, 52.0))
+    bloodnet.layout.Net.auto_layout(mut n)
+    let .Some(arc1) = n.find_arc(a1) else { assert false; return }
+    let .Some(arc2) = n.find_arc(a2) else { assert false; return }
+    assert arc1.waypoints.len() == 1u64 && arc2.waypoints.len() == 1u64
+    let w1 = arc1.waypoints[0]
+    let w2 = arc2.waypoints[0]
+    assert std.f32.is_finite(w1.x) && std.f32.is_finite(w1.y) && std.f32.is_finite(w2.x) && std.f32.is_finite(w2.y)
+    assert bloodnet.model.Vec2.dist(w1, w2) > 8.0
+}
+
+test "layout subset keeps unselected nodes fixed" {
+    let n = bloodnet.model.Net.new()
+    let p = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let t = n.add_transition(bloodnet.model.Vec2.new(10.0, 0.0))
+    let u = n.add_transition(bloodnet.model.Vec2.new(500.0, 500.0))
+    let _ = n.add_arc(p, t)
+    let selected: Vec<bloodnet.model.NodeId> = []
+    selected.push(p)
+    selected.push(t)
+    bloodnet.layout.Net.auto_layout_subset(mut n, selected)
+    assert n.node_pos(u) == .Some(bloodnet.model.Vec2.new(500.0, 500.0))
+    let .Some(a) = n.node_pos(p) else { assert false; return }
+    let .Some(b) = n.node_pos(t) else { assert false; return }
+    assert bloodnet.model.Vec2.dist(a, b) > 100.0
+}
+
+test "layout subset only relaxes selected arc waypoints" {
+    let n = bloodnet.model.Net.new()
+    let p = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let t = n.add_transition(bloodnet.model.Vec2.new(300.0, 0.0))
+    let .Some(a1) = n.add_arc(p, t) else { assert false; return }
+    let .Some(a2) = n.add_arc(p, t) else { assert false; return }
+    let w1: Vec<bloodnet.model.Vec2> = []
+    w1.push(bloodnet.model.Vec2.new(150.0, 100.0))
+    let w2: Vec<bloodnet.model.Vec2> = []
+    w2.push(bloodnet.model.Vec2.new(150.0, -100.0))
+    assert n.set_waypoints(a1, w1)
+    assert n.set_waypoints(a2, w2)
+    let selected: Vec<bloodnet.model.NodeId> = []
+    selected.push(a1)
+    bloodnet.layout.Net.auto_layout_subset(mut n, selected)
+    let .Some(arc1) = n.find_arc(a1) else { assert false; return }
+    let .Some(arc2) = n.find_arc(a2) else { assert false; return }
+    assert arc2.waypoints[0] == bloodnet.model.Vec2.new(150.0, -100.0)
+    assert arc1.waypoints[0] != bloodnet.model.Vec2.new(150.0, 100.0)
+}
+
+test "auto layout with a selection affects only selected elements" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(20.0, 0.0))
+    let u = s.net.add_place(bloodnet.model.Vec2.new(400.0, 400.0))
+    let _ = s.net.add_arc(p, t)
+    s.select(.Some(p))
+    send_auto_layout(mut s)
+    assert s.net.node_pos(t) == .Some(bloodnet.model.Vec2.new(20.0, 0.0))
+    assert s.net.node_pos(u) == .Some(bloodnet.model.Vec2.new(400.0, 400.0))
+    assert s.net.node_pos(p) != .Some(bloodnet.model.Vec2.new(0.0, 0.0))
+    assert s.undo.len() == 1 && !s.fit_pending
+}
+
+test "auto layout message is undoable and skipped for an empty net" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(20.0, 0.0))
+    let _ = s.net.add_arc(p, t)
+    send_auto_layout(mut s)
+    let .Some(a) = s.net.node_pos(p) else { assert false; return }
+    let .Some(b) = s.net.node_pos(t) else { assert false; return }
+    assert bloodnet.model.Vec2.dist(a, b) > 100.0
+    assert s.undo.len() == 1 && s.fit_pending
+    s.undo_step()
+    assert s.net.node_pos(p) == .Some(bloodnet.model.Vec2.new(0.0, 0.0))
+    assert s.net.node_pos(t) == .Some(bloodnet.model.Vec2.new(20.0, 0.0))
+
+    let empty = bloodnet.app.State.new()
+    send_auto_layout(mut empty)
+    assert empty.undo.is_empty()
+}
+
+priv fn send_auto_layout(mut s: bloodnet.app.State) {
+    let cmds = ui.Cmds.new<bloodnet.app.Msg>()
+    let cmds = bloodnet.app.on(mut s, bloodnet.app.Msg.AutoLayout, cmds)
+    let _ = cmds
+}

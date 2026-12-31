@@ -1,0 +1,432 @@
+/// Geometry helpers for the Petri net canvas: arcs and arrowheads in world space, the
+/// screen-space viewport clips, and the pure painter that turns a net + camera into strokes.
+namespace bloodnet.view
+
+/// Palette for the dark canvas, drawn from the blood-lang site's warm neutral + red accent.
+pub struct Palette {
+    /// Canvas ground.
+    pub bg: ui.Color
+    /// World-space line grid.
+    pub grid: ui.Color
+    /// Node outlines (places, transitions).
+    pub ink: ui.Color
+    /// Secondary text / muted marks.
+    pub muted: ui.Color
+    /// Accent for active/hovered elements.
+    pub accent: ui.Color
+    /// Place ring interior fill.
+    pub place_fill: ui.Color
+    /// Arc lines.
+    pub arc: ui.Color
+    /// Arc hover ink.
+    pub arc_hover: ui.Color
+    /// Selection highlight.
+    pub selection: ui.Color
+    /// Node labels.
+    pub text: ui.Color
+    /// Transition interior fill (matches `place_fill`).
+    pub transition_fill: ui.Color
+}
+
+pub fn Palette.dark() -> Palette {
+    Palette {
+        bg: bloodnet.theme.ground()
+        grid: ui.Color.srgb(255u8, 255u8, 255u8, 0.065)
+        ink: bloodnet.theme.ink()
+        muted: bloodnet.theme.ink2()
+        accent: bloodnet.theme.red_bright()
+        place_fill: bloodnet.theme.surface2()
+        arc: bloodnet.theme.ink2()
+        arc_hover: bloodnet.theme.red_bright()
+        selection: bloodnet.theme.red_bright()
+        text: bloodnet.theme.ink_body()
+        transition_fill: bloodnet.theme.surface2()
+    }
+}
+
+/// A world-space screen clip: which world rectangle the viewport currently shows.
+/// Used to cull strokes before emitting them (canvas also culls against its own clip).
+@derive(Copy, Eq, Show)
+pub struct Viewport {
+    pub w: f32
+    pub h: f32
+}
+
+/// True when the world point `p` (widened by `pad` world units) is inside the viewport box.
+pub fn Viewport.visible(v: Viewport, t: bloodnet.model.Transform, p: bloodnet.model.Vec2, pad: f32) -> bool {
+    let s = t.to_screen(p)
+    let r = pad * t.zoom
+    s.x + r >= 0.0 && s.x - r <= v.w && s.y + r >= 0.0 && s.y - r <= v.h
+}
+
+/// The screen-space ring geometry of a place after the camera transform: center and radius.
+@derive(Copy, Eq, Show)
+pub struct Ring { pub c: bloodnet.model.Vec2, pub r: f32 }
+
+pub fn Viewport.ring(v: Viewport, t: bloodnet.model.Transform, pos: bloodnet.model.Vec2, radius: f32) -> Ring {
+    Ring { c: t.to_screen(pos), r: radius * t.zoom }
+}
+
+/// The arrowhead triangle points for a world-space arc from `a` (source boundary) to `b`
+/// (target boundary), in world coordinates: tip, left wing, right wing.
+@derive(Copy, Eq, Show)
+pub struct Arrow {
+    pub tip: bloodnet.model.Vec2
+    pub left: bloodnet.model.Vec2
+    pub right: bloodnet.model.Vec2
+}
+
+/// Builds an arrowhead at `tip` pointing along the unit direction `dir` in world space.
+pub fn Arrow.at(tip: bloodnet.model.Vec2, dir: bloodnet.model.Vec2) -> Arrow {
+    let len = bloodnet.model.Vec2.length(dir)
+    let ux = if len > 0.0001 { dir.x / len } else { 1.0 }
+    let uy = if len > 0.0001 { dir.y / len } else { 0.0 }
+    // Perpendicular.
+    let px = -uy
+    let py = ux
+    Arrow {
+        tip
+        left: bloodnet.model.Vec2 { x: tip.x - ux * bloodnet.model.ARROW_LEN + px * bloodnet.model.ARROW_HALF_W
+                    y: tip.y - uy * bloodnet.model.ARROW_LEN + py * bloodnet.model.ARROW_HALF_W }
+        right: bloodnet.model.Vec2 { x: tip.x - ux * bloodnet.model.ARROW_LEN - px * bloodnet.model.ARROW_HALF_W
+                    y: tip.y - uy * bloodnet.model.ARROW_LEN - py * bloodnet.model.ARROW_HALF_W }
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Prototype {
+    pub index: u64
+    pub pos: bloodnet.model.Vec2
+}
+
+pub struct Route {
+    pub points: Vec<bloodnet.model.Vec2>
+    pub anchors: Vec<bloodnet.model.Vec2>
+}
+
+priv fn axis_boundary(n: bloodnet.model.Net, id: bloodnet.model.NodeId, toward: bloodnet.model.Vec2) -> Option<bloodnet.model.Vec2> {
+    let .Some(pos) = n.node_pos(id) else { return .None }
+    let dx = toward.x - pos.x
+    let dy = toward.y - pos.y
+    let horizontal = dx.abs() >= dy.abs()
+    if n.find_place(id) is .Some(p) {
+        if horizontal { return .Some(bloodnet.model.Vec2.new(pos.x + if dx >= 0.0 { p.half_w } else { -p.half_w }, pos.y)) }
+        return .Some(bloodnet.model.Vec2.new(pos.x, pos.y + if dy >= 0.0 { p.half_h } else { -p.half_h }))
+    }
+    let .Some(t) = n.find_transition(id) else { return .None }
+    if horizontal { return .Some(bloodnet.model.Vec2.new(pos.x + if dx >= 0.0 { t.half_w } else { -t.half_w }, pos.y)) }
+    .Some(bloodnet.model.Vec2.new(pos.x, pos.y + if dy >= 0.0 { t.half_h } else { -t.half_h }))
+}
+
+priv fn arc_anchors(n: bloodnet.model.Net, a: bloodnet.model.Arc) -> Option<Vec<bloodnet.model.Vec2>> {
+    let .Some(pa) = n.node_pos(a.from) else { return .None }
+    let .Some(pb) = n.node_pos(a.to) else { return .None }
+    let start_toward = if a.waypoints.is_empty() { pb } else { a.waypoints[0] }
+    let end_toward = if a.waypoints.is_empty() { pa } else { a.waypoints[a.waypoints.len() - 1u64] }
+    let start = if a.style == .Step { axis_boundary(n, a.from, start_toward) } else { node_boundary(n, a.from, start_toward) }
+    let .Some(start) = start else { return .None }
+    let end = if a.style == .Step { axis_boundary(n, a.to, end_toward) } else { node_boundary(n, a.to, end_toward) }
+    let .Some(end) = end else { return .None }
+    let anchors: Vec<bloodnet.model.Vec2> = []
+    anchors.push(start)
+    for point in a.waypoints { anchors.push(point) }
+    anchors.push(end)
+    .Some(anchors)
+}
+
+fn smooth_at(
+    p0: bloodnet.model.Vec2,
+    p1: bloodnet.model.Vec2,
+    p2: bloodnet.model.Vec2,
+    p3: bloodnet.model.Vec2,
+    t: f32,
+) -> bloodnet.model.Vec2 {
+    let t2 = t * t
+    let t3 = t2 * t
+    let x = 0.5 * ((2.0 * p1.x) + (-p0.x + p2.x) * t + (2.0 * p0.x - 5.0 * p1.x + 4.0 * p2.x - p3.x) * t2 + (-p0.x + 3.0 * p1.x - 3.0 * p2.x + p3.x) * t3)
+    let y = 0.5 * ((2.0 * p1.y) + (-p0.y + p2.y) * t + (2.0 * p0.y - 5.0 * p1.y + 4.0 * p2.y - p3.y) * t2 + (-p0.y + 3.0 * p1.y - 3.0 * p2.y + p3.y) * t3)
+    bloodnet.model.Vec2.new(x, y)
+}
+
+fn smooth_control(
+    anchors: Vec<bloodnet.model.Vec2>,
+    i: u64,
+    t: f32,
+) -> bloodnet.model.Vec2 {
+    let len = anchors.len()
+    let p1 = anchors[i]
+    let p2 = anchors[i + 1u64]
+    let p0 = if i == 0u64 { p1 } else { anchors[i - 1u64] }
+    let p3 = if i + 2u64 >= len { p2 } else { anchors[i + 2u64] }
+    smooth_at(p0, p1, p2, p3, t)
+}
+
+fn append_step_oriented(mut points: Vec<bloodnet.model.Vec2>, a: bloodnet.model.Vec2, b: bloodnet.model.Vec2, horizontal: bool) {
+    if horizontal {
+        if (a.y - b.y).abs() < 0.001 { points.push(b); return }
+        let mid = (a.x + b.x) * 0.5
+        points.push(bloodnet.model.Vec2.new(mid, a.y))
+        points.push(bloodnet.model.Vec2.new(mid, b.y))
+    } else {
+        if (a.x - b.x).abs() < 0.001 { points.push(b); return }
+        let mid = (a.y + b.y) * 0.5
+        points.push(bloodnet.model.Vec2.new(a.x, mid))
+        points.push(bloodnet.model.Vec2.new(b.x, mid))
+    }
+    points.push(b)
+}
+
+fn append_step(mut points: Vec<bloodnet.model.Vec2>, a: bloodnet.model.Vec2, b: bloodnet.model.Vec2) {
+    let dx = (b.x - a.x).abs()
+    let dy = (b.y - a.y).abs()
+    if dx < 0.001 || dy < 0.001 {
+        points.push(b)
+        return
+    }
+    if dx >= dy {
+        let mid = (a.x + b.x) * 0.5
+        points.push(bloodnet.model.Vec2.new(mid, a.y))
+        points.push(bloodnet.model.Vec2.new(mid, b.y))
+    } else {
+        let mid = (a.y + b.y) * 0.5
+        points.push(bloodnet.model.Vec2.new(a.x, mid))
+        points.push(bloodnet.model.Vec2.new(b.x, mid))
+    }
+    points.push(b)
+}
+
+priv fn polyline_midpoint(points: Vec<bloodnet.model.Vec2>) -> bloodnet.model.Vec2 {
+    if points.is_empty() { return bloodnet.model.Vec2.new(0.0, 0.0) }
+    let total: f32 = 0.0
+    for i in 1..points.len() { total += bloodnet.model.Vec2.dist(points[i - 1u64], points[i]) }
+    if !(total > 0.0001) { return points[0] }
+    let half = total * 0.5
+    let travelled: f32 = 0.0
+    for i in 1..points.len() {
+        let a = points[i - 1u64]
+        let b = points[i]
+        let length = bloodnet.model.Vec2.dist(a, b)
+        if travelled + length >= half {
+            let t = (half - travelled) / std.num.max<f32>(length, 0.0001)
+            return bloodnet.model.Vec2.new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
+        }
+        travelled += length
+    }
+    points[points.len() - 1u64]
+}
+
+/// Reverses a list of waypoints (used when an edge draft's direction is inverted).
+pub fn reversed_waypoints(points: Vec<bloodnet.model.Vec2>) -> Vec<bloodnet.model.Vec2> {
+    let out: Vec<bloodnet.model.Vec2> = []
+    for i in 0..points.len() { out.push(points[points.len() - 1u64 - i]) }
+    out
+}
+
+/// The rendered path for an arc, sampled so smooth curves and steps share drawing and hit testing.
+pub fn arc_route(n: bloodnet.model.Net, a: bloodnet.model.Arc) -> Option<Route> {
+    let .Some(anchors) = arc_anchors(n, a) else { return .None }
+    let points: Vec<bloodnet.model.Vec2> = []
+    match a.style {
+        .Linear => { for point in anchors { points.push(point) } }
+        .Smooth => {
+            points.push(anchors[0])
+            for i in 0..anchors.len() - 1u64 {
+                for j in 1..=12u64 {
+                    points.push(smooth_control(anchors, i, j.to_f32() / 12.0))
+                }
+            }
+        }
+        .Step => {
+            points.push(anchors[0])
+            let horizontal = if a.waypoints.is_empty() {
+                let .Some(pa) = n.node_pos(a.from) else { return .None }
+                let .Some(pb) = n.node_pos(a.to) else { return .None }
+                (pb.x - pa.x).abs() >= (pb.y - pa.y).abs()
+            } else { false }
+            for i in 0..anchors.len() - 1u64 {
+                if a.waypoints.is_empty() {
+                    append_step_oriented(mut points, anchors[i], anchors[i + 1u64], horizontal)
+                } else {
+                    append_step(mut points, anchors[i], anchors[i + 1u64])
+                }
+            }
+        }
+    }
+    .Some(Route { points, anchors })
+}
+
+/// Midpoint along an arc's rendered route (used to anchor edge inscriptions).
+pub fn arc_midpoint(n: bloodnet.model.Net, a: bloodnet.model.Arc) -> Option<bloodnet.model.Vec2> {
+    let .Some(route) = arc_route(n, a) else { return .None }
+    .Some(polyline_midpoint(route.points))
+}
+
+/// World-space anchor of an owner's local coordinate system: node center or arc midpoint.
+pub fn inscription_base(n: bloodnet.model.Net, owner: bloodnet.model.NodeId) -> Option<bloodnet.model.Vec2> {
+    if n.find_place(owner) is .Some(p) { return .Some(p.pos) }
+    if n.find_transition(owner) is .Some(t) { return .Some(t.pos) }
+    let .Some(arc) = n.find_arc(owner) else { return .None }
+    arc_midpoint(n, arc)
+}
+
+/// World-space position of an inscription: owner anchor plus its local offset.
+pub fn inscription_world(n: bloodnet.model.Net, owner: bloodnet.model.NodeId, ins: bloodnet.model.Inscription) -> Option<bloodnet.model.Vec2> {
+    let .Some(base) = inscription_base(n, owner) else { return .None }
+    .Some(bloodnet.model.Vec2.new(base.x + ins.dx, base.y + ins.dy))
+}
+
+/// Approximate on-screen advance width of a 14pt monospace label or inscription.
+/// Shared by click hit-testing and the selected text click-area hint.
+pub fn canvas_text_width(text: str) -> f32 {
+    std.num.max<f32>(24.0, text.len().to_f32() * 8.4)
+}
+
+/// Screen-space top-center anchor for a node's label.
+pub fn label_screen(
+    n: bloodnet.model.Net,
+    t: bloodnet.model.Transform,
+    id: bloodnet.model.NodeId,
+) -> Option<(f32, f32)> {
+    let (pos, extent) = if n.find_place(id) is .Some(p) {
+        let co = std.f32.cos(t.rotation).abs()
+        let si = std.f32.sin(t.rotation).abs()
+        let h = p.half_w * si
+        let v = p.half_h * co
+        (p.pos, std.f32.sqrt(h * h + v * v))
+    } else {
+        let .Some(tr) = n.find_transition(id) else { return .None }
+        (tr.pos, tr.half_w * std.f32.sin(t.rotation).abs() + tr.half_h * std.f32.cos(t.rotation).abs())
+    }
+    let center = t.to_screen(pos)
+    .Some((center.x, center.y + extent * t.zoom + 12.0))
+}
+
+/// Screen-space left-edge anchor of an inscription's text.
+pub fn inscription_screen(
+    n: bloodnet.model.Net,
+    cam: bloodnet.model.Transform,
+    owner: bloodnet.model.NodeId,
+    ins: bloodnet.model.Inscription,
+) -> Option<bloodnet.model.Vec2> {
+    let .Some(world) = inscription_world(n, owner, ins) else { return .None }
+    .Some(cam.to_screen(world))
+}
+
+@derive(Copy, Eq, Show)
+pub struct SegmentHandle {
+    pub index: u64
+    pub mid: bloodnet.model.Vec2
+    pub horizontal: bool
+    pub first: bloodnet.model.Vec2
+    pub second: bloodnet.model.Vec2
+}
+
+/// Draggable controls on interior straight segments of a Step route.
+pub fn arc_segments(n: bloodnet.model.Net, a: bloodnet.model.Arc) -> Vec<SegmentHandle> {
+    if a.style != .Step { return [] }
+    let .Some(route) = arc_route(n, a) else { return [] }
+    let out: Vec<SegmentHandle> = []
+    if route.points.len() < 4u64 { return out }
+    for i in 1..route.points.len() - 2u64 {
+        let first = route.points[i]
+        let second = route.points[i + 1u64]
+        if bloodnet.model.Vec2.dist(first, second) < 0.01 { continue }
+        let horizontal = (second.x - first.x).abs() >= (second.y - first.y).abs()
+        out.push(SegmentHandle {
+            index: i
+            mid: bloodnet.model.Vec2.new((first.x + second.x) * 0.5, (first.y + second.y) * 0.5)
+            horizontal
+            first
+            second
+        })
+    }
+    out
+}
+
+/// Draggable midpoint handles for creating a waypoint in each leg of an arc.
+pub fn arc_prototypes(n: bloodnet.model.Net, a: bloodnet.model.Arc) -> Vec<Prototype> {
+    if a.style == .Step { return [] }
+    let .Some(route) = arc_route(n, a) else { return [] }
+    let out: Vec<Prototype> = []
+    for i in 0..route.anchors.len() - 1u64 {
+        let first = route.anchors[i]
+        let second = route.anchors[i + 1u64]
+        let pos = match a.style {
+            .Linear => bloodnet.model.Vec2.new((first.x + second.x) * 0.5, (first.y + second.y) * 0.5)
+            .Smooth => smooth_control(route.anchors, i, 0.5)
+            .Step => {
+                let leg: Vec<bloodnet.model.Vec2> = []
+                leg.push(first)
+                append_step(mut leg, first, second)
+                polyline_midpoint(leg)
+            }
+        }
+        out.push(Prototype { index: i, pos })
+    }
+    out
+}
+
+pub fn arc_distance(n: bloodnet.model.Net, a: bloodnet.model.Arc, world: bloodnet.model.Vec2) -> Option<f32> {
+    let .Some(route) = arc_route(n, a) else { return .None }
+    if route.points.is_empty() { return .None }
+    if route.points.len() == 1u64 { return .Some(bloodnet.model.Vec2.dist(world, route.points[0])) }
+    let best: f32 = 0.0
+    for i in 1..route.points.len() {
+        let d = bloodnet.model.Vec2.dist_to_segment(world, route.points[i - 1u64], route.points[i])
+        if i == 1u64 || d < best { best = d }
+    }
+    .Some(best)
+}
+
+
+/// Intersect the node outline along the ray from its center toward an absolute world point.
+pub fn node_boundary(n: bloodnet.model.Net, id: bloodnet.model.NodeId, toward: bloodnet.model.Vec2) -> Option<bloodnet.model.Vec2> {
+    for p in n.places {
+        if p.id == id {
+            let dir = bloodnet.model.Vec2.new(toward.x - p.pos.x, toward.y - p.pos.y)
+            return .Some(ellipse_boundary(p.pos, dir, p.half_w, p.half_h))
+        }
+    }
+    for t in n.transitions {
+        if t.id == id {
+            let dir = bloodnet.model.Vec2.new(toward.x - t.pos.x, toward.y - t.pos.y)
+            return .Some(rect_boundary(t.pos, dir, t.half_w, t.half_h))
+        }
+    }
+    .None
+}
+
+/// Ghost node boundary along an outward direction using explicit half-extents.
+pub fn boundary_point_sized(
+    center: bloodnet.model.Vec2,
+    kind: bloodnet.model.NodeKind,
+    half_w: f32,
+    half_h: f32,
+    dir: bloodnet.model.Vec2,
+) -> bloodnet.model.Vec2 {
+    match kind {
+        bloodnet.model.NodeKind.Place => ellipse_boundary(center, dir, half_w, half_h)
+        bloodnet.model.NodeKind.Transition => rect_boundary(center, dir, half_w, half_h)
+    }
+}
+
+
+fn ellipse_boundary(center: bloodnet.model.Vec2, dir: bloodnet.model.Vec2, half_w: f32, half_h: f32) -> bloodnet.model.Vec2 {
+    if half_w <= 0.0001 || half_h <= 0.0001 { return center }
+    let ux = dir.x / half_w
+    let uy = dir.y / half_h
+    let q = ux * ux + uy * uy
+    if q <= 0.0000001 { return center }
+    let k = 1.0 / std.f32.sqrt(q)
+    bloodnet.model.Vec2.new(center.x + dir.x * k, center.y + dir.y * k)
+}
+
+fn rect_boundary(center: bloodnet.model.Vec2, dir: bloodnet.model.Vec2, hw: f32, hh: f32) -> bloodnet.model.Vec2 {
+    if dir.x == 0.0 && dir.y == 0.0 { return center }
+    let k = if dir.y == 0.0 || dir.x.abs() * hh > dir.y.abs() * hw {
+        hw / dir.x.abs()
+    } else {
+        hh / dir.y.abs()
+    }
+    bloodnet.model.Vec2.new(center.x + dir.x * k, center.y + dir.y * k)
+}

@@ -1,0 +1,2295 @@
+/// The Petri net canvas application: an infinite, pan/zoom/rotate canvas over the model in
+/// `bloodnet.model`, with selection (nodes and arcs), editing (create, move, relabel,
+/// delete), undo/redo and an inspector.
+namespace bloodnet.app
+
+pub const TOOLBAR_H: f32 = 52.0
+/// Floating panel margin and gap between floating UI panels.
+pub const UI_MARGIN: f32 = 12.0
+pub const UI_GAP: f32 = 12.0
+/// Right inspector width and compact-mode breakpoint.
+pub const INSPECTOR_W: f32 = 250.0
+pub const COMPACT_W: f32 = 760.0
+/// Width/height of the floating left tool rail panel (36pt buttons + panel padding and gap).
+const RAIL_PANEL_W: f32 = 52.0
+const RAIL_PANEL_H: f32 = 311.0
+
+/// True when a viewport point lies over a floating top bar, rail, inspector or compact dock.
+pub fn panel_hit(s: State, w: f32, h: f32, x: f32, y: f32) -> bool {
+    let margin = UI_MARGIN
+    let top_offset = margin + TOOLBAR_H + UI_GAP
+    if x >= margin && x <= w - margin && y >= margin && y <= margin + TOOLBAR_H { return true }
+    if x >= margin && x <= margin + RAIL_PANEL_W && y >= top_offset && y <= top_offset + RAIL_PANEL_H { return true }
+    if w < COMPACT_W {
+        let dock = if s.selection.is_some() { 250.0 } else { 64.0 }
+        let dock_top = std.num.max<f32>(h - margin - dock, 0.0)
+        let dock_w = std.num.max<f32>(w - margin * 2.0, 1.0)
+        return x >= margin && x <= margin + dock_w && y >= dock_top && y <= h - margin
+    }
+    let inspector_h = if s.show_minimap {
+        std.num.max<f32>(h - top_offset - bloodnet.minimap.HEIGHT - bloodnet.minimap.MARGIN - UI_GAP, 1.0)
+    } else {
+        std.num.max<f32>(h - top_offset - margin, 1.0)
+    }
+    let left = std.num.max<f32>(w - margin - INSPECTOR_W, 0.0)
+    x >= left && x <= w - margin && y >= top_offset && y <= top_offset + inspector_h
+}
+
+/// The usable viewport for fitting content, keeping it clear of the floating right panel.
+pub fn fit_viewport(w: f32, h: f32) -> (f32, f32) {
+    if w >= COMPACT_W {
+        (std.num.max<f32>(w - INSPECTOR_W - UI_MARGIN, 1.0), h)
+    } else {
+        (w, h)
+    }
+}
+/// Minimum radius the Polar Rotate pointer must reach before the camera starts turning.
+pub const POLAR_ROTATE_THRESHOLD: f32 = 80.0
+/// Screen-space drag distance before a box selection becomes visible and active.
+const BOX_SELECT_THRESHOLD: f32 = 4.0
+
+/// A snapshot of the net for undo/redo.
+pub struct Snapshot {
+    pub net: bloodnet.model.Net
+    pub selection: Option<bloodnet.model.NodeId>
+    priv others: Vec<bloodnet.model.NodeId> = []
+}
+
+/// Identifies one inscription attached to a node or arc.
+@derive(Copy, Eq, Show)
+pub struct InscriptionRef {
+    pub owner: bloodnet.model.NodeId
+    pub index: u64
+}
+
+/// Which direction the neighbor-selection commands follow along arcs.
+@derive(Copy, Eq, Show)
+pub enum SelectionGrow { All, Forward, Backward }
+
+/// How pasted node labels are handled.
+@derive(Copy, Eq, Show)
+pub enum PasteMode { Relabel, KeepLabels }
+
+/// Copied subgraph plus pasted IDs (remapped on each paste).
+pub struct Clipboard {
+    places: Vec<bloodnet.model.Place> = []
+    transitions: Vec<bloodnet.model.Transition> = []
+    arcs: Vec<bloodnet.model.Arc> = []
+    pastes: u64 = 0u64
+}
+
+/// Identifies an editable text field in the properties panel.
+@derive(Copy, Eq, Show)
+pub enum PanelTarget {
+    Label { owner: bloodnet.model.NodeId }
+    Inscription { owner: bloodnet.model.NodeId, index: u64 }
+}
+
+/// What the active pointer drag is doing.
+@derive(Copy, Eq, Show)
+pub enum Drag {
+    None
+    /// Dragging a node by id; `grab` is the world offset from node center to press point.
+    Node { id: bloodnet.model.NodeId, grab_x: f32, grab_y: f32, moved: bool }
+    /// Dragging one inscription relative to its owner anchor.
+    Inscription { owner: bloodnet.model.NodeId, index: u64, grab_x: f32, grab_y: f32, press_x: f32, press_y: f32, moved: bool }
+    Toolbar { kind: bloodnet.model.NodeKind, start_x: f32, start_y: f32, x: f32, y: f32, moved: bool }
+    Create { start: bloodnet.model.Vec2, pointer: bloodnet.model.Vec2 }
+    BoxSelect { start_x: f32, start_y: f32, x: f32, y: f32, moved: bool }
+    ZoomBox { start_x: f32, start_y: f32, x: f32, y: f32 }
+    PolarZoom { pivot_x: f32, pivot_y: f32, last_x: f32, last_y: f32 }
+    PolarRotate { pivot_x: f32, pivot_y: f32, last_x: f32, last_y: f32, engaged: bool, angle: f32 }
+    ArcPress { source: bloodnet.model.NodeId, x: f32, y: f32, toggle: bool, reverse: bool, force_new: bool }
+    Connect { source: bloodnet.model.NodeId, x: f32, y: f32, reverse: bool, force_new: bool, all_sources: bool, all_targets: bool }
+    Waypoint { arc: bloodnet.model.NodeId, index: u64, creating: bool, grab_x: f32, grab_y: f32, press_x: f32, press_y: f32, moved: bool }
+    Segment { arc: bloodnet.model.NodeId, segment: u64, first: bloodnet.model.Vec2, second: bloodnet.model.Vec2, horizontal: bool, press_x: f32, press_y: f32, press_world: bloodnet.model.Vec2, moved: bool }
+    Resize { id: bloodnet.model.NodeId, handle: bloodnet.resize.ResizeHandle, original: bloodnet.resize.NodeBox, grab_x: f32, grab_y: f32, proportional: bool, pivot_center: bool, moved: bool }
+    Scroll(bloodnet.scroll.Grab)
+    Overview { map: bloodnet.minimap.MapView, last_x: f32, last_y: f32 }
+    /// Panning the canvas: last pointer position in viewport points.
+    Pan { last_x: f32, last_y: f32 }
+}
+
+/// Editing tool selected in the toolbar.
+@derive(Copy, Eq, Show)
+pub enum Tool {
+    Select
+    Place
+    Transition
+    Arc
+    Magnifier
+    PolarZoom
+    PolarRotate
+}
+
+/// Application state.
+pub struct State {
+    pub net: bloodnet.model.Net
+    priv clipboard: Clipboard = Clipboard {}
+    pub cam: bloodnet.model.Transform
+    /// Selected node or arc (both are `NodeId`s; `Net.node_kind` / `Net.find_arc` tell them
+    /// apart).
+    pub selection: Option<bloodnet.model.NodeId>
+    priv others: Vec<bloodnet.model.NodeId> = []
+    pub snap: bool = false
+    pub show_grid: bool = true
+    pub show_minimap: bool = true
+    pub hover_minimap: bool = false
+    priv last_tool_click: Option<Tool> = .None
+    priv last_tool_click_ns: u64 = 0u64
+    pub tool: Tool = Tool.Select
+    pub drag: Drag = Drag.None
+    /// Waypoints placed by right-clicking during an edge-drag draft (drag order).
+    pub connect_waypoints: Vec<bloodnet.model.Vec2> = []
+    pub undo: Vec<Snapshot> = []
+    pub redo: Vec<Snapshot> = []
+    /// Viewport size from the last draw, in points.
+    pub vp_w: f32 = 0.0
+    pub vp_h: f32 = 0.0
+    /// A pending "fit the net to the viewport" request processed during the next draw.
+    pub fit_pending: bool = false
+    /// True once the initial fit happened.
+    pub fitted: bool = false
+    /// Text being edited in the inspector's label field.
+    pub label_draft: str = ""
+    /// Draft text for the inspector's new-inscription field.
+    pub new_inscription_draft: str = ""
+    /// Owner the new-inscription draft belongs to.
+    pub new_inscription_for: Option<bloodnet.model.NodeId> = .None
+    /// Shared inline editor field (value and selection) for node labels and inscriptions.
+    pub label_field: ui.TextField = ui.TextField {}
+    /// True while a label edit session is open (so a single checkpoint covers the whole edit).
+    pub label_editing: bool = false
+    /// Focus can precede the first actual change, which owns the checkpoint.
+    priv label_checkpointed: bool = false
+    /// The node the label draft belongs to.
+    pub label_for: Option<bloodnet.model.NodeId> = .None
+    /// Primary selected inscription on a selected node or arc.
+    pub inscription: Option<InscriptionRef> = .None
+    /// Additional selected inscriptions, with the primary kept in `inscription`.
+    priv inscription_others: Vec<InscriptionRef> = []
+    /// Active inline inscription edit target (`.None` when editing a node label).
+    pub edit_inscription: Option<InscriptionRef> = .None
+    /// True when the current inscription edit session created the inscription.
+    priv label_created: bool = false
+    /// Active properties-panel text edit target (grouped into one undo step per field session).
+    pub panel_edit: Option<PanelTarget> = .None
+    priv panel_checkpointed: bool = false
+}
+
+/// Messages sent by the canvas and toolbar. `str` variants are only for text-field edits.
+pub enum Msg {
+    /// Pointer button pressed on the canvas at (x, y) in points; `vp` is the canvas size.
+    PointerDown { x: f32, y: f32, button: ui.Button, clicks: u32, mods: ui.Mods, vp_w: f32, vp_h: f32 }
+    /// Pointer moved to (x, y) in points; `vp` is the canvas size.
+    PointerMove { x: f32, y: f32, alt: bool = false, ctrl: bool = false, shift: bool = false, vp_w: f32, vp_h: f32 }
+    /// Pointer button released at (x, y).
+    PointerUp { x: f32, y: f32, alt: bool = false, ctrl: bool = false, shift: bool = false, button: ui.Button }
+    /// Pointer capture cancelled.
+    PointerCancel
+    /// Wheel scroll/zoom at (x, y); `vp` is the canvas size.
+    Wheel { x: f32, y: f32, dx: f32, dy: f32, precise: bool, mods: ui.Mods, vp_w: f32, vp_h: f32 }
+    /// Dragging a node-creation tool from the toolbar onto the canvas.
+    ToolbarDown { kind: bloodnet.model.NodeKind, x: f32, y: f32, vp_w: f32, vp_h: f32 }
+    ToolbarMove { x: f32, y: f32 }
+    ToolbarUp { x: f32, y: f32 }
+    ToolbarCancel
+    /// Key pressed; `vp` is the canvas size.
+    Key { key: ui.KeyIn, mods: ui.Mods, vp_w: f32, vp_h: f32 }
+    /// Select a tool from the toolbar.
+    Tool(bloodnet.app.Tool)
+    Undo
+    Redo
+    DeleteSelection
+    CutSelection
+    CopySelection
+    Paste { mode: PasteMode }
+    /// Replace the selection with its undirected transitive hull.
+    SelectHull
+    /// Add or replace with one-step graph neighbors in the given direction.
+    GrowSelection { kind: SelectionGrow, replace: bool }
+    /// Change the z-order of the selected elements.
+    MoveSelection { action: bloodnet.model.ZMove }
+    ToggleSnap
+    ToggleGrid
+    ToggleMinimap
+    FitView
+    ResetView
+    RotateBy { rad: f32 }
+    ZoomBy { factor: f32, w: f32, h: f32 }
+    ClearNet
+    LoadExample
+    /// Run the force-directed automatic layout on nodes and waypoints.
+    AutoLayout
+    /// The inspector label field emitted new text for the selected node.
+    LabelEdit { text: str }
+    /// Inline canvas text field emitted an edit/selection change.
+    LabelField { change: ui.FieldChange }
+    /// Properties-panel field emitted new text for a node label or an inscription.
+    PanelEdit { target: PanelTarget, text: str }
+    /// Finish the label edit session (field blurred / Enter).
+    LabelCommit
+    /// Cancel the label edit session (Escape), restoring the original label.
+    LabelCancel
+    /// Add an inscription to the selected node or arc and start editing it.
+    AddInscription
+    /// Move the inline inscription editor to the next/previous highlighted inscription.
+    InscriptionTab { backwards: bool }
+    /// Inspector new-inscription field emitted text for `owner`.
+    NewInscriptionEdit { owner: bloodnet.model.NodeId, text: str }
+    /// Submit the inspector's new-inscription field for `owner`.
+    AddNewInscription { owner: bloodnet.model.NodeId }
+    /// Delete one inscription from a node or arc.
+    DeleteInscription { owner: bloodnet.model.NodeId, index: u64 }
+    /// Reverse the direction of the selected arc.
+    ReverseArc
+    SetArcStyle { style: bloodnet.model.EdgeStyle }
+    ResetCameraProperty { tool: Tool }
+    ToolClick { tool: Tool, time_ns: u64 }
+
+}
+
+pub fn State.new() -> State {
+    State { net: bloodnet.model.Net.new(), cam: bloodnet.model.Transform.identity(), selection: .None }
+}
+
+/// Initial state with a small example net, so the canvas is not empty on first open.
+pub fn State.with_example() -> State {
+    let s = State.new()
+    s.load_example_local()
+    s.fit_pending = true
+    s
+}
+
+/// Replaces the current document with a restored net and resets transient editing state.
+pub fn State.load_document(mut s: State, move net: bloodnet.model.Net) {
+    s.net = move net
+    s.drag = Drag.None
+    s.select(.None)
+    s.undo.clear()
+    s.redo.clear()
+    s.label_draft = ""
+    s.label_for = .None
+    s.label_editing = false
+    s.edit_inscription = .None
+    s.clear_inscriptions()
+    s.label_created = false
+    s.panel_edit = .None
+    s.panel_checkpointed = false
+    s.fit_pending = true
+}
+
+/// Seeds the example net: two places and a transition connected by arcs.
+pub fn State.load_example_local(mut s: State) {
+    s.net = bloodnet.model.Net.new()
+    let p = s.net.add_place(bloodnet.model.Vec2.new(-160.0, 0.0))
+    s.net.set_label(p, "p1")
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(0.0, 0.0))
+    s.net.set_label(t, "t1")
+    let p2 = s.net.add_place(bloodnet.model.Vec2.new(160.0, 0.0))
+    s.net.set_label(p2, "p2")
+    let _ = s.net.add_arc(p, t)
+    let _ = s.net.add_arc(t, p2)
+    s.drag = Drag.None
+    s.select(.None)
+    s.label_draft = ""
+    s.label_for = .None
+    s.label_editing = false
+    s.edit_inscription = .None
+    s.clear_inscriptions()
+    s.label_created = false
+    s.panel_edit = .None
+    s.panel_checkpointed = false
+}
+
+/// True when `id` identifies an arc in the net.
+pub fn Net.is_arc_id(n: bloodnet.model.Net, id: bloodnet.model.NodeId) -> bool {
+    for a in n.arcs {
+        if a.id == id { return true }
+    }
+    false
+}
+
+/// Pushes the current net onto the undo stack and clears redo. Call before a mutation.
+pub fn State.checkpoint(mut s: State) {
+    State.finish_panel_edit(mut s)
+    State.finish_inline_edit(mut s)
+    s.drag = Drag.None
+    s.undo.push(s.snapshot())
+    if s.undo.len() > 128u64 {
+        let _ = s.undo.try_remove(0u64)
+    }
+    s.redo.clear()
+}
+
+/// Restores the net from an undo snapshot, pushing the current net onto redo.
+pub fn State.undo_step(mut s: State) {
+    let .Some(snap) = s.undo.try_pop() else { return }
+    s.redo.push(s.snapshot())
+    s.others = snap.others
+    s.net = snap.net
+    s.selection = snap.selection
+    s.drag = Drag.None
+    s.label_editing = false
+    s.edit_inscription = .None
+    s.label_created = false
+    s.panel_edit = .None
+    s.panel_checkpointed = false
+    s.sync_label_draft()
+}
+
+/// Re-applies the most recently undone snapshot.
+pub fn State.redo_step(mut s: State) {
+    let .Some(snap) = s.redo.try_pop() else { return }
+    s.undo.push(s.snapshot())
+    s.others = snap.others
+    s.net = snap.net
+    s.selection = snap.selection
+    s.drag = Drag.None
+    s.label_editing = false
+    s.edit_inscription = .None
+    s.label_created = false
+    s.panel_edit = .None
+    s.panel_checkpointed = false
+    s.sync_label_draft()
+}
+
+fn State.snapshot(s: State) -> Snapshot {
+    Snapshot { net: bloodnet.model.Net.clone_net(s.net), selection: s.selection, others: s.others.clone() }
+}
+
+/// Selection in insertion order, with the primary ID last.
+/// Selects every node and arc in the net, keeping stable primary selection.
+pub fn State.select_all(mut s: State) {
+    State.finish_panel_edit(mut s)
+    State.finish_inline_edit(mut s)
+    let ids: Vec<bloodnet.model.NodeId> = []
+    for p in s.net.places { ids.push(p.id) }
+    for t in s.net.transitions { ids.push(t.id) }
+    for a in s.net.arcs { ids.push(a.id) }
+    s.others.clear()
+    s.selection = ids.try_pop()
+    s.others = ids
+    s.label_editing = false
+    s.edit_inscription = .None
+    s.clear_inscriptions()
+    s.label_created = false
+    s.panel_edit = .None
+    s.panel_checkpointed = false
+    s.drag = Drag.None
+    s.sync_label_draft()
+}
+
+pub fn State.selected_ids(s: State) -> Vec<bloodnet.model.NodeId> {
+    let ids = s.others.clone()
+    if s.selection is .Some(id) { ids.push(id) }
+    move ids
+}
+
+/// Selected inscriptions, with the primary ref last.
+pub fn State.selected_inscriptions(s: State) -> Vec<InscriptionRef> {
+    let refs = s.inscription_others.clone()
+    if s.inscription is .Some(ref_) { refs.push(ref_) }
+    move refs
+}
+
+priv fn State.clear_inscriptions(mut s: State) {
+    s.inscription = .None
+    s.inscription_others.clear()
+}
+
+priv fn State.set_single_inscription(mut s: State, ref_: InscriptionRef) {
+    s.inscription = .Some(ref_)
+    s.inscription_others.clear()
+}
+
+priv fn State.toggle_inscription(mut s: State, ref_: InscriptionRef) {
+    if s.inscription == .Some(ref_) {
+        s.inscription = s.inscription_others.try_pop()
+        return
+    }
+    for i in 0..s.inscription_others.len() {
+        if s.inscription_others[i] == ref_ {
+            let _ = s.inscription_others.try_remove(i)
+            return
+        }
+    }
+    if s.inscription is .Some(old) { s.inscription_others.push(old) }
+    s.inscription = .Some(ref_)
+}
+
+/// Makes `ref_` the primary selected inscription, keeping the other selected inscriptions
+/// when it is already part of the selection.
+priv fn State.prepare_inscription_drag(mut s: State, ref_: InscriptionRef) {
+    if !s.selected_inscriptions().contains(ref_) {
+        s.set_single_inscription(ref_)
+        return
+    }
+    if s.inscription == .Some(ref_) { return }
+    let kept: Vec<InscriptionRef> = []
+    for r in s.selected_inscriptions() {
+        if r != ref_ { kept.push(r) }
+    }
+    s.inscription = .Some(ref_)
+    s.inscription_others = kept
+}
+
+/// All inscriptions belonging to selected owners, in canvas draw order.
+pub fn State.highlighted_inscriptions(s: State) -> Vec<InscriptionRef> {
+    let selected = s.selected_ids()
+    let out: Vec<InscriptionRef> = []
+    for p in s.net.places {
+        if !selected.contains(p.id) { continue }
+        for i in 0..p.inscriptions.len() { out.push(InscriptionRef { owner: p.id, index: i }) }
+    }
+    for t in s.net.transitions {
+        if !selected.contains(t.id) { continue }
+        for i in 0..t.inscriptions.len() { out.push(InscriptionRef { owner: t.id, index: i }) }
+    }
+    for a in s.net.arcs {
+        if !selected.contains(a.id) { continue }
+        for i in 0..a.inscriptions.len() { out.push(InscriptionRef { owner: a.id, index: i }) }
+    }
+    out
+}
+
+priv fn State.after_inscription_removed(mut s: State, owner: bloodnet.model.NodeId, index: u64) {
+    let kept: Vec<InscriptionRef> = []
+    for r in s.inscription_others {
+        if r.owner == owner {
+            if r.index == index { continue }
+            if r.index > index { kept.push(InscriptionRef { owner, index: r.index - 1u64 }) } else { kept.push(r) }
+        } else {
+            kept.push(r)
+        }
+    }
+    s.inscription_others = kept
+    if s.inscription is .Some(cur) && cur.owner == owner {
+        if cur.index == index {
+            s.inscription = s.inscription_others.try_pop()
+        } else if cur.index > index {
+            s.inscription = .Some(InscriptionRef { owner, index: cur.index - 1u64 })
+        }
+    }
+}
+
+/// Replaces the selection with the given IDs, de-duplicated in order.
+pub fn State.set_selection_ids(mut s: State, ids: Vec<bloodnet.model.NodeId>) {
+    State.finish_panel_edit(mut s)
+    State.finish_inline_edit(mut s)
+    let unique: Vec<bloodnet.model.NodeId> = []
+    for id in ids {
+        if !unique.contains(id) { unique.push(id) }
+    }
+    s.others.clear()
+    s.selection = unique.try_pop()
+    s.others = unique
+    s.label_editing = false
+    s.edit_inscription = .None
+    s.clear_inscriptions()
+    s.label_created = false
+    s.panel_edit = .None
+    s.panel_checkpointed = false
+    s.drag = Drag.None
+    s.sync_label_draft()
+}
+
+/// One-step neighbors in the node/edge incidence graph: edges of selected nodes and nodes
+/// of selected edges, optionally restricted to outgoing or incoming directions.
+fn neighbor_ids(n: bloodnet.model.Net, selected: Vec<bloodnet.model.NodeId>, kind: SelectionGrow) -> Vec<bloodnet.model.NodeId> {
+    let out: Vec<bloodnet.model.NodeId> = []
+    for a in n.arcs {
+        let from_sel = selected.contains(a.from)
+        let to_sel = selected.contains(a.to)
+        let hit = match kind {
+            .All => from_sel || to_sel
+            .Forward => from_sel
+            .Backward => to_sel
+        }
+        if hit { out.push(a.id) }
+    }
+    for a in n.arcs {
+        if !selected.contains(a.id) { continue }
+        match kind {
+            .All => { out.push(a.from); out.push(a.to) }
+            .Forward => out.push(a.to)
+            .Backward => out.push(a.from)
+        }
+    }
+    out
+}
+
+/// Selects the undirected connected hull of the current selection.
+pub fn State.select_hull(mut s: State) {
+    let ids = s.selected_ids()
+    if ids.is_empty() { return }
+    let changed = true
+    while changed {
+        changed = false
+        for a in s.net.arcs {
+            if ids.contains(a.from) || ids.contains(a.to) || ids.contains(a.id) {
+                if !ids.contains(a.id) { ids.push(a.id); changed = true }
+                if !ids.contains(a.from) { ids.push(a.from); changed = true }
+                if !ids.contains(a.to) { ids.push(a.to); changed = true }
+            }
+        }
+    }
+    s.set_selection_ids(ids)
+}
+
+/// Expands the current selection by one graph-neighbor step, adding or replacing.
+pub fn State.grow_selection(mut s: State, kind: SelectionGrow, replace: bool) {
+    let current = s.selected_ids()
+    if current.is_empty() { return }
+    let neighbours = neighbor_ids(s.net, current, kind)
+    if replace {
+        s.set_selection_ids(neighbours)
+        return
+    }
+    for id in neighbours { current.push(id) }
+    s.set_selection_ids(current)
+}
+
+/// Reorders the selected elements in the net's z-order, recording one undo step when the
+/// order actually changes.
+pub fn State.move_selection(mut s: State, action: bloodnet.model.ZMove) -> bool {
+    let ids = s.selected_ids()
+    if ids.is_empty() { return false }
+    let probe = bloodnet.model.Net.clone_net(s.net)
+    if !bloodnet.model.Net.reorder(mut probe, ids, action) { return false }
+    s.checkpoint()
+    let _ = bloodnet.model.Net.reorder(mut s.net, ids, action)
+    true
+}
+
+fn State.toggle_id(mut s: State, id: bloodnet.model.NodeId) {
+    if s.selection == .Some(id) {
+        s.selection = s.others.try_pop()
+    } else {
+        for i in 0..s.others.len() {
+            if s.others[i] == id {
+                let _ = s.others.try_remove(i)
+                return
+            }
+        }
+        if s.selection is .Some(old) { s.others.push(old) }
+        s.selection = .Some(id)
+    }
+    s.sync_label_draft()
+}
+
+pub fn State.polar_rotate(s: State) -> Option<(f32, f32, f32, f32, bool, f32)> {
+    let Drag.PolarRotate { pivot_x, pivot_y, last_x, last_y, engaged, angle } = s.drag else { return .None }
+    .Some((pivot_x, pivot_y, last_x, last_y, engaged, angle))
+}
+
+pub fn State.polar_zoom(s: State) -> Option<(f32, f32, f32, f32)> {
+    let Drag.PolarZoom { pivot_x, pivot_y, last_x, last_y } = s.drag else { return .None }
+    .Some((pivot_x, pivot_y, last_x, last_y))
+}
+
+pub fn State.zoom_box(s: State) -> Option<(f32, f32, f32, f32)> {
+    let Drag.ZoomBox { start_x, start_y, x, y } = s.drag else { return .None }
+    .Some((std.num.min(start_x, x), std.num.min(start_y, y), (x - start_x).abs(), (y - start_y).abs()))
+}
+
+pub fn State.marquee(s: State) -> Option<(f32, f32, f32, f32)> {
+    let Drag.BoxSelect { start_x, start_y, x, y, moved } = s.drag else { return .None }
+    if !moved { return .None }
+    .Some((std.num.min(start_x, x), std.num.min(start_y, y), (x - start_x).abs(), (y - start_y).abs()))
+}
+
+fn State.finish_box(mut s: State) {
+    let .Some((x, y, w, h)) = s.marquee() else { return }
+    let hits: Vec<bloodnet.model.NodeId> = []
+    for p in s.net.places {
+        let c = s.cam.to_screen(p.pos)
+        if c.x >= x && c.x <= x + w && c.y >= y && c.y <= y + h { hits.push(p.id) }
+    }
+    for t in s.net.transitions {
+        let c = s.cam.to_screen(t.pos)
+        if c.x >= x && c.x <= x + w && c.y >= y && c.y <= y + h { hits.push(t.id) }
+    }
+    for id in hits { s.toggle_id(id) }
+}
+
+fn grid(p: bloodnet.model.Vec2, snap: bool) -> bloodnet.model.Vec2 {
+    if !snap { return p }
+    bloodnet.model.Vec2.new(std.f32.round(p.x / 20.0) * 20.0, std.f32.round(p.y / 20.0) * 20.0)
+}
+
+/// Selects `id` (node or arc) and mirrors that node's current label into the draft.
+pub fn State.select(mut s: State, id: Option<bloodnet.model.NodeId>) {
+    State.finish_panel_edit(mut s)
+    State.finish_inline_edit(mut s)
+    s.others.clear()
+    if s.selection != id {
+        s.selection = id
+        s.label_editing = false
+        s.edit_inscription = .None
+        s.clear_inscriptions()
+        s.label_created = false
+        s.panel_edit = .None
+        s.panel_checkpointed = false
+    }
+    s.sync_label_draft()
+}
+
+/// Finishes the active properties-panel edit session, removing an inscription that was
+/// cleared to empty (keeping its undo checkpoint).
+pub fn State.finish_panel_edit(mut s: State) {
+    let target = s.panel_edit
+    if target is .Some(t) {
+        if t is .Inscription { owner, index } {
+            if s.net.inscription_at(owner, index) is .Some(ins) && ins.text.len() == 0u64 {
+                let _ = s.net.remove_inscription(owner, index)
+                s.after_inscription_removed(owner, index)
+            }
+        }
+    }
+    s.panel_edit = .None
+    s.panel_checkpointed = false
+}
+
+/// Finishes the active inline canvas edit session (committing text and dropping empty
+/// inscriptions).
+pub fn State.finish_inline_edit(mut s: State) {
+    if s.label_editing {
+        s.commit_label_edit()
+    } else {
+        s.edit_inscription = .None
+        s.label_created = false
+    }
+}
+
+/// Confirms the active label-edit session, keeping the live-edited label and its one undo step.
+pub fn State.commit_label_edit(mut s: State) {
+    let target = s.edit_inscription
+    if target is .Some(ref_) {
+        if s.net.inscription_at(ref_.owner, ref_.index) is .Some(ins) && ins.text.len() == 0u64 {
+            let _ = s.net.remove_inscription(ref_.owner, ref_.index)
+            if s.label_created && s.label_checkpointed {
+                let _ = s.undo.try_pop()
+            }
+            s.after_inscription_removed(ref_.owner, ref_.index)
+        }
+    }
+    s.edit_inscription = .None
+    s.label_editing = false
+    s.label_checkpointed = false
+    s.label_created = false
+    s.sync_label_draft()
+}
+
+/// Cancels the active label-edit session, restoring the pre-edit net and discarding its
+/// checkpoint so escaping a rename leaves neither a change nor a no-op undo step.
+pub fn State.cancel_label_edit(mut s: State) {
+    if !s.label_editing { s.sync_label_draft(); return }
+    if s.label_checkpointed {
+        if s.undo.try_pop() is .Some(snap) {
+            s.net = snap.net
+            s.selection = snap.selection
+            s.others = snap.others
+        }
+        s.label_checkpointed = false
+    }
+    s.drag = Drag.None
+    s.label_editing = false
+    s.edit_inscription = .None
+    s.label_created = false
+    s.sync_label_draft()
+}
+
+/// Cancels the active properties-panel edit, restoring the pre-edit net and discarding its
+/// checkpoint.
+pub fn State.cancel_panel_edit(mut s: State) {
+    if s.panel_edit is .None { return }
+    if s.panel_checkpointed {
+        if s.undo.try_pop() is .Some(snap) {
+            s.net = snap.net
+            s.selection = snap.selection
+            s.others = snap.others
+        }
+        s.panel_checkpointed = false
+    }
+    s.panel_edit = .None
+    s.sync_label_draft()
+}
+
+/// Keeps `label_draft` in step with the selected node's label (cleared for arcs/no selection).
+pub fn State.sync_label_draft(mut s: State) {
+    if s.new_inscription_for != s.selection {
+        s.new_inscription_for = .None
+        s.new_inscription_draft = ""
+    }
+    if !s.label_editing { s.edit_inscription = .None }
+    let selected = s.selected_ids()
+    let kept: Vec<InscriptionRef> = []
+    for r in s.inscription_others {
+        if selected.contains(r.owner) && s.net.inscription_at(r.owner, r.index).is_some() && !kept.contains(r) {
+            kept.push(r)
+        }
+    }
+    s.inscription_others = kept
+    if s.inscription is .Some(cur) {
+        if !selected.contains(cur.owner) || s.net.inscription_at(cur.owner, cur.index).is_none() {
+            s.inscription = s.inscription_others.try_pop()
+        }
+    }
+    match s.selection {
+        .Some(id) => {
+            if s.label_for == .Some(id) && s.label_editing { return }
+            s.label_for = .Some(id)
+            if bloodnet.app.Net.is_arc_id(s.net, id) {
+                s.label_draft = ""
+            } else {
+                s.label_draft = s.net.label_of(id).clone()
+            }
+        }
+        .None => {
+            s.label_for = .None
+            s.label_draft = ""
+            s.clear_inscriptions()
+        }
+    }
+}
+
+/// Vertical distance between stacked inscription lines in world units.
+const INSCRIPTION_LINE: f32 = 20.0
+/// Offset applied to each successive paste from the original clip.
+const PASTE_OFFSET: f32 = 20.0
+
+/// Picks a left-aligned slot for a fresh inscription on a node: below the node label
+/// when there is one, and below the lowest existing inscription when there are any.
+fn node_inscription_slot(label: str, half_w: f32, half_h: f32, inscriptions: Vec<bloodnet.model.Inscription>) -> (f32, f32) {
+    let has_label = label.len() > 0u64
+    // Match the left edge of the centered label; without a label, align with the node's left.
+    let dx = if has_label { -label.len().to_f32() * 4.2 } else { -half_w }
+    let floor = if has_label { half_h + 20.0 } else { half_h }
+    let lowest = floor
+    let has_existing = false
+    for ins in inscriptions {
+        if !has_existing || ins.dy > lowest {
+            lowest = ins.dy
+            dx = ins.dx
+            has_existing = true
+        }
+    }
+    (dx, std.num.max<f32>(lowest, floor) + INSCRIPTION_LINE)
+}
+
+/// Default offset of a fresh inscription relative to its owner.
+pub fn default_inscription_offset(n: bloodnet.model.Net, owner: bloodnet.model.NodeId) -> Option<(f32, f32)> {
+    if n.find_place(owner) is .Some(p) { return .Some(node_inscription_slot(p.label, p.half_w, p.half_h, p.inscriptions)) }
+    if n.find_transition(owner) is .Some(t) { return .Some(node_inscription_slot(t.label, t.half_w, t.half_h, t.inscriptions)) }
+    if n.find_arc(owner) is .Some(a) {
+        let dx: f32 = 0.0
+        let lowest: f32 = 0.0
+        let has_existing = false
+        for ins in a.inscriptions {
+            if !has_existing || ins.dy > lowest {
+                lowest = ins.dy
+                dx = ins.dx
+                has_existing = true
+            }
+        }
+        return .Some((dx, lowest + INSCRIPTION_LINE))
+    }
+    .None
+}
+
+/// True when the active inline editor is editing the inscription at `owner`/`index`.
+pub fn State.is_editing_inscription(s: State, owner: bloodnet.model.NodeId, index: u64) -> bool {
+    if !s.label_editing { return false }
+    if s.edit_inscription is .Some(ref_) { return ref_.owner == owner && ref_.index == index }
+    false
+}
+
+fn new_label_field(text: str, select_all: bool) -> ui.TextField {
+    let f = ui.TextField { value: text.clone() }
+    if select_all { f.select_all() }
+    f
+}
+
+/// Applies edited text to the active inline target (inscription or node label), lazily
+/// checkpointing once per edit session.
+pub fn State.apply_label_text(mut s: State, text: str) {
+    let target = s.edit_inscription
+    if target is .Some(ref_) {
+        let .Some(ins) = s.net.inscription_at(ref_.owner, ref_.index) else { return }
+        if text == ins.text { return }
+        if !s.label_editing || !s.label_checkpointed || s.edit_inscription != .Some(ref_) {
+            s.checkpoint()
+            s.edit_inscription = .Some(ref_)
+            s.label_editing = true
+            s.label_for = .Some(ref_.owner)
+            s.label_checkpointed = true
+            s.label_created = false
+        }
+        s.label_draft = text.clone()
+        let _ = s.net.set_inscription_text(ref_.owner, ref_.index, text)
+        return
+    }
+    let .Some(id) = s.selection else { return }
+    if bloodnet.app.Net.is_arc_id(s.net, id) { return }
+    if text == s.net.label_of(id) { return }
+    if !s.label_editing || !s.label_checkpointed || s.label_for != .Some(id) {
+        s.checkpoint()
+        s.label_editing = true
+        s.label_for = .Some(id)
+        s.label_checkpointed = true
+        s.label_created = false
+    }
+    s.label_draft = text.clone()
+    s.net.set_label(id, text)
+}
+
+/// Creates a new inscription at the default offset and opens its inline editor.
+pub fn State.start_new_inscription(mut s: State, owner: bloodnet.model.NodeId, dx: f32, dy: f32) -> Option<InscriptionRef> {
+    let .Some(_) = default_inscription_offset(s.net, owner) else { return .None }
+    s.checkpoint()
+    if !s.net.add_inscription(owner, dx, dy) { return .None }
+    let index = s.net.inscription_count(owner) - 1u64
+    let ref_ = InscriptionRef { owner, index }
+    s.selection = .Some(owner)
+    s.set_single_inscription(ref_)
+    s.edit_inscription = .Some(ref_)
+    s.label_for = .Some(owner)
+    s.label_draft = ""
+    s.label_field = new_label_field("", true)
+    s.label_editing = true
+    s.label_checkpointed = true
+    s.label_created = true
+    s.drag = Drag.None
+    .Some(ref_)
+}
+
+/// Deletes whatever is selected (selected inscriptions first, else nodes/arcs).
+pub fn State.delete_selected(mut s: State) -> bool {
+    let refs = s.selected_inscriptions()
+    if !refs.is_empty() {
+        s.checkpoint()
+        for owner in s.selected_ids() {
+            let indices: Vec<u64> = []
+            for r in refs {
+                if r.owner == owner { indices.push(r.index) }
+            }
+            while indices.len() > 0u64 {
+                let max_i = 0u64
+                for k in 0..indices.len() {
+                    if indices[k] > indices[max_i] { max_i = k }
+                }
+                let idx = indices[max_i]
+                let _ = indices.try_remove(max_i)
+                let _ = s.net.remove_inscription(owner, idx)
+            }
+        }
+        s.clear_inscriptions()
+        return true
+    }
+    if s.selection.is_none() { return false }
+    s.checkpoint()
+    for id in s.selected_ids() {
+        if !s.net.remove_node(id) { let _ = s.net.remove_arc(id) }
+    }
+    s.select(.None)
+    true
+}
+
+/// True when a copied subgraph is available to paste.
+pub fn State.can_paste(s: State) -> bool {
+    !s.clipboard.places.is_empty() || !s.clipboard.transitions.is_empty() || !s.clipboard.arcs.is_empty()
+}
+
+/// Copies the selected elements, always including their inscriptions and the endpoint nodes
+/// of selected arcs.
+pub fn State.copy_selection(mut s: State) -> bool {
+    let selected = s.selected_ids()
+    if selected.is_empty() { return false }
+    let node_ids: Vec<bloodnet.model.NodeId> = []
+    for id in selected {
+        if !bloodnet.app.Net.is_arc_id(s.net, id) && !node_ids.contains(id) { node_ids.push(id) }
+    }
+    let arcs: Vec<bloodnet.model.Arc> = []
+    for i in 0..s.net.arcs.len() {
+        let a = s.net.arcs[i].clone()
+        if selected.contains(a.id) {
+            if !node_ids.contains(a.from) { node_ids.push(a.from) }
+            if !node_ids.contains(a.to) { node_ids.push(a.to) }
+            arcs.push(a)
+        }
+    }
+    let places: Vec<bloodnet.model.Place> = []
+    for i in 0..s.net.places.len() {
+        if node_ids.contains(s.net.places[i].id) { places.push(s.net.places[i].clone()) }
+    }
+    let transitions: Vec<bloodnet.model.Transition> = []
+    for i in 0..s.net.transitions.len() {
+        if node_ids.contains(s.net.transitions[i].id) { transitions.push(s.net.transitions[i].clone()) }
+    }
+    s.clipboard = Clipboard { places, transitions, arcs, pastes: 0u64 }
+    true
+}
+
+/// Copies the selection like `copy_selection`, then deletes the selected items.
+pub fn State.cut_selection(mut s: State) -> bool {
+    if !s.copy_selection() { return false }
+    s.delete_selected()
+}
+
+fn mapped_id(old_ids: Vec<bloodnet.model.NodeId>, new_ids: Vec<bloodnet.model.NodeId>, old: bloodnet.model.NodeId) -> Option<bloodnet.model.NodeId> {
+    for i in 0..old_ids.len() {
+        if old_ids[i] == old { return .Some(new_ids[i]) }
+    }
+    .None
+}
+
+/// Pastes the copied subgraph offset from the originals, optionally relabeling its nodes.
+pub fn State.paste(mut s: State, mode: PasteMode) -> bool {
+    if !s.can_paste() { return false }
+    let places = s.clipboard.places.clone()
+    let transitions = s.clipboard.transitions.clone()
+    let arcs = s.clipboard.arcs.clone()
+    let pastes = s.clipboard.pastes
+    let offset = PASTE_OFFSET * (pastes + 1u64).to_f32()
+    let old_ids: Vec<bloodnet.model.NodeId> = []
+    let new_ids: Vec<bloodnet.model.NodeId> = []
+    let pasted: Vec<bloodnet.model.NodeId> = []
+    s.checkpoint()
+    for i in 0..places.len() {
+        let orig = places[i].clone()
+        let pos = bloodnet.model.Vec2.new(orig.pos.x + offset, orig.pos.y + offset)
+        let nid = s.net.add_sized_place(pos, orig.half_w, orig.half_h)
+        let label = if mode == .Relabel && orig.label.len() > 0u64 { next_free_label(s.net, "p") } else { orig.label.clone() }
+        if label.len() > 0u64 { s.net.set_label(nid, label) }
+        for j in 0..orig.inscriptions.len() {
+            let ins = orig.inscriptions[j].clone()
+            let _ = s.net.add_inscription(nid, ins.dx, ins.dy)
+            let idx = s.net.inscription_count(nid) - 1u64
+            let _ = s.net.set_inscription_text(nid, idx, ins.text)
+        }
+        old_ids.push(orig.id)
+        new_ids.push(nid)
+        pasted.push(nid)
+    }
+    for i in 0..transitions.len() {
+        let orig = transitions[i].clone()
+        let pos = bloodnet.model.Vec2.new(orig.pos.x + offset, orig.pos.y + offset)
+        let nid = s.net.add_sized_transition(pos, orig.half_w, orig.half_h)
+        let label = if mode == .Relabel && orig.label.len() > 0u64 { next_free_label(s.net, "t") } else { orig.label.clone() }
+        if label.len() > 0u64 { s.net.set_label(nid, label) }
+        for j in 0..orig.inscriptions.len() {
+            let ins = orig.inscriptions[j].clone()
+            let _ = s.net.add_inscription(nid, ins.dx, ins.dy)
+            let idx = s.net.inscription_count(nid) - 1u64
+            let _ = s.net.set_inscription_text(nid, idx, ins.text)
+        }
+        old_ids.push(orig.id)
+        new_ids.push(nid)
+        pasted.push(nid)
+    }
+    for i in 0..arcs.len() {
+        let orig = arcs[i].clone()
+        let .Some(from_id) = mapped_id(old_ids, new_ids, orig.from) else { continue }
+        let .Some(to_id) = mapped_id(old_ids, new_ids, orig.to) else { continue }
+        let .Some(aid) = s.net.add_arc(from_id, to_id) else { continue }
+        let _ = s.net.set_arc_style(aid, orig.style)
+        let points: Vec<bloodnet.model.Vec2> = []
+        for wp in orig.waypoints {
+            points.push(bloodnet.model.Vec2.new(wp.x + offset, wp.y + offset))
+        }
+        let _ = s.net.set_waypoints(aid, points)
+        for j in 0..orig.inscriptions.len() {
+            let ins = orig.inscriptions[j].clone()
+            let _ = s.net.add_inscription(aid, ins.dx, ins.dy)
+            let idx = s.net.inscription_count(aid) - 1u64
+            let _ = s.net.set_inscription_text(aid, idx, ins.text)
+        }
+        pasted.push(aid)
+    }
+    s.clipboard.pastes = pastes + 1u64
+    s.set_selection_ids(pasted)
+    true
+}
+
+/// Stable IDs of every node and arc in the net.
+fn all_ids(n: bloodnet.model.Net) -> Vec<bloodnet.model.NodeId> {
+    let order = bloodnet.model.Net.z_ids(n)
+    let ids: Vec<bloodnet.model.NodeId> = []
+    for i in 0..order.len() { ids.push(order[order.len() - 1u64 - i]) }
+    ids
+}
+
+/// Finds an inscription under the pointer among the given owners.
+priv fn inscription_hit_in(s: State, owners: Vec<bloodnet.model.NodeId>, x: f32, y: f32) -> Option<InscriptionRef> {
+    let best: Option<InscriptionRef> = .None
+    let best_d: f32 = 0.0
+    for owner in owners {
+        for i in 0..s.net.inscription_count(owner) {
+            let .Some(ins) = s.net.inscription_at(owner, i) else { continue }
+            let .Some(pos) = bloodnet.view.inscription_screen(s.net, s.cam, owner, ins) else { continue }
+            let tw = bloodnet.view.canvas_text_width(ins.text)
+            let dx = std.num.max<f32>(pos.x - x, x - (pos.x + tw))
+            let dx = std.num.max<f32>(dx, 0.0)
+            let dy = (pos.y - y).abs()
+            if dx <= 4.0 && dy <= 10.0 {
+                let d = dx + dy
+                if best is .None || d < best_d {
+                    best = .Some(InscriptionRef { owner, index: i })
+                    best_d = d
+                }
+            }
+        }
+    }
+    best
+}
+
+/// Finds an inscription under the pointer among selected owners.
+priv fn inscription_hit(s: State, x: f32, y: f32) -> Option<InscriptionRef> {
+    inscription_hit_in(s, s.selected_ids(), x, y)
+}
+
+/// Finds an inscription under the pointer on any element.
+priv fn inscription_hit_any(s: State, x: f32, y: f32) -> Option<InscriptionRef> {
+    inscription_hit_in(s, all_ids(s.net), x, y)
+}
+
+
+fn State.start_node_label_edit(mut s: State, id: bloodnet.model.NodeId) {
+    s.select(.Some(id))
+    s.clear_inscriptions()
+    s.edit_inscription = .None
+    let current = s.net.label_of(id).clone()
+    s.label_draft = current.clone()
+    s.label_field = new_label_field(current, true)
+    s.label_editing = true
+    s.label_checkpointed = false
+    s.label_created = false
+    s.panel_edit = .None
+    s.panel_checkpointed = false
+    s.drag = Drag.None
+}
+
+fn State.begin_inscription_edit(mut s: State, ref_: InscriptionRef) {
+    let .Some(ins) = s.net.inscription_at(ref_.owner, ref_.index) else { return }
+    s.set_single_inscription(ref_)
+    s.edit_inscription = .Some(ref_)
+    s.label_for = .Some(ref_.owner)
+    s.label_draft = ins.text.clone()
+    s.label_field = new_label_field(ins.text, true)
+    s.label_editing = true
+    s.label_checkpointed = false
+    s.label_created = false
+    s.panel_edit = .None
+    s.panel_checkpointed = false
+    s.drag = Drag.None
+}
+
+fn State.start_inscription_edit(mut s: State, ref_: InscriptionRef) {
+    if s.selection != .Some(ref_.owner) { s.select(.Some(ref_.owner)) }
+    s.begin_inscription_edit(ref_)
+}
+
+/// Handles a left press inside the canvas viewport at `x`, `y` (viewport points).
+pub fn on_left_down(mut s: State, x: f32, y: f32, clicks: u32, mods: ui.Mods) {
+    let world = s.cam.to_world(bloodnet.model.Vec2.new(x, y))
+    s.label_editing = false
+    s.edit_inscription = .None
+    s.label_created = false
+    s.panel_edit = .None
+    s.panel_checkpointed = false
+    if s.show_minimap && bloodnet.minimap.contains(s.vp_w, s.vp_h, x, y) && bloodnet.minimap.layout(s.net, s.vp_w, s.vp_h) is .Some(m) {
+        if clicks >= 2u32 {
+            s.drag = Drag.None
+            s.fit_pending = true
+            s.apply_fit_if_pending()
+            return
+        }
+        s.drag = Drag.Overview { map: m, last_x: x, last_y: y }
+        return
+    }
+    let bars = bloodnet.scroll.bars(s.net, s.cam, s.vp_w, s.vp_h)
+    if bars.hit(x, y) is .Some(grab) {
+        s.drag = Drag.Scroll(grab)
+        return
+    }
+    // Both pointer tools support direct label editing.
+    s.drag = Drag.None
+    let force_new = mods.ctrl || mods.cmd
+    let toggle = force_new || mods.shift
+    if s.tool == Tool.Select {
+        if inscription_hit(s, x, y) is .Some(ref_) {
+            if toggle {
+                s.toggle_inscription(ref_)
+                return
+            }
+            // Inscriptions are edited by right-click; left-drag selects and moves them.
+            s.prepare_inscription_drag(ref_)
+            let .Some(ins) = s.net.inscription_at(ref_.owner, ref_.index) else { return }
+            let .Some(base) = bloodnet.view.inscription_base(s.net, ref_.owner) else { return }
+            let cur = bloodnet.model.Vec2.new(base.x + ins.dx, base.y + ins.dy)
+            s.drag = Drag.Inscription { owner: ref_.owner, index: ref_.index, grab_x: world.x - cur.x, grab_y: world.y - cur.y, press_x: x, press_y: y, moved: false }
+            return
+        }
+    }
+    s.clear_inscriptions()
+    if !toggle && clicks >= 2u32 && (s.tool == Tool.Select || s.tool == Tool.Arc) {
+        if label_hit_any(s, x, y) is .Some(id) {
+            s.start_node_label_edit(id)
+            return
+        }
+        if s.net.hit_node(world) is .Some(id) {
+            s.start_node_label_edit(id)
+            return
+        }
+    }
+    // In the Select tool, labels and inscriptions are part of their owner's hit area.
+    let text_ins: Option<InscriptionRef> = if s.tool == Tool.Select { inscription_hit_any(s, x, y) } else { .None }
+    let text_label: Option<bloodnet.model.NodeId> = if s.tool == Tool.Select { label_hit_any(s, x, y) } else { .None }
+    let text_owner: Option<bloodnet.model.NodeId> = if text_ins is .Some(ref_) {
+        .Some(ref_.owner)
+    } else if text_label is .Some(id) {
+        .Some(id)
+    } else {
+        .None
+    }
+    if text_owner.is_none() {
+        if s.tool == Tool.Select || s.tool == Tool.Arc {
+            if waypoint_hit(s, x, y) is .Some(hit) {
+                match hit {
+                    .Existing { arc, index } => {
+                        if clicks >= 2u32 {
+                            s.checkpoint()
+                            let _ = s.net.remove_waypoint(arc, index)
+                            return
+                        }
+                        if s.net.find_arc(arc) is .Some(found) && index < found.waypoints.len() {
+                            let point = found.waypoints[index]
+                            s.drag = Drag.Waypoint { arc, index, creating: false, grab_x: world.x - point.x, grab_y: world.y - point.y, press_x: x, press_y: y, moved: false }
+                        }
+                        return
+                    }
+                    .Prototype { arc, index, pos } => {
+                        s.drag = Drag.Waypoint { arc, index, creating: true, grab_x: world.x - pos.x, grab_y: world.y - pos.y, press_x: x, press_y: y, moved: false }
+                        return
+                    }
+                    .Segment { arc, index, first, second, horizontal } => {
+                        s.drag = Drag.Segment { arc, segment: index, first, second, horizontal, press_x: x, press_y: y, press_world: world, moved: false }
+                        return
+                    }
+                }
+            }
+        }
+        if s.tool == Tool.Select {
+            if resize_hit_selected(s, x, y) is .Some((selected, handle)) {
+                if s.net.node_box(selected) is .Some(box) {
+                    let anchor = box.position(handle)
+                    s.drag = Drag.Resize { id: selected, handle, original: box, grab_x: world.x - anchor.x, grab_y: world.y - anchor.y, proportional: mods.shift, pivot_center: mods.ctrl || mods.cmd, moved: false }
+                    return
+                }
+            }
+        }
+    }
+    // Shift-drag starts a box selection in the non-selection tools too.
+    if mods.shift && s.tool != Tool.Select && s.tool != Tool.Arc {
+        s.drag = Drag.BoxSelect { start_x: x, start_y: y, x, y, moved: false }
+        return
+    }
+    let hit: Option<bloodnet.model.NodeId> = if text_owner is .Some(owner) {
+        .Some(owner)
+    } else {
+        let arc_tol = 9.0 / std.num.max<f32>(s.cam.zoom, 0.01)
+        s.net.hit_element(world, arc_tol)
+    }
+    match s.tool {
+        Tool.Select | Tool.Arc => {
+            match hit {
+                .Some(id) => {
+                    if bloodnet.app.Net.is_arc_id(s.net, id) {
+                        if toggle { s.toggle_id(id) } else { s.select(.Some(id)) }
+                        return
+                    }
+                    if s.tool == Tool.Arc {
+                        s.connect_waypoints.clear()
+                        s.drag = Drag.ArcPress { source: id, x, y, toggle, reverse: mods.opt, force_new }
+                        return
+                    }
+                    let was_selected = s.selection == .Some(id) || s.others.contains(id)
+                    if toggle {
+                        s.toggle_id(id)
+                        if !was_selected || s.selection != .Some(id) { return }
+                    } else if !was_selected {
+                        // A plain press on an unselected node selects and drags it in one gesture.
+                        s.select(.Some(id))
+                    }
+                    if s.net.node_pos(id) is .Some(p) {
+                        s.drag = Drag.Node { id, grab_x: world.x - p.x, grab_y: world.y - p.y, moved: false }
+                    }
+                }
+                .None => {
+                    if s.tool == Tool.Arc && !mods.shift { return }
+                    if !toggle { s.select(.None) }
+                    s.drag = Drag.BoxSelect { start_x: x, start_y: y, x, y, moved: false }
+                }
+            }
+        }
+        Tool.Place | Tool.Transition => {
+            s.drag = Drag.Create { start: world, pointer: world }
+        }
+        Tool.Magnifier => {
+            if mods.opt {
+                s.cam = s.cam.zoom_at(bloodnet.model.Vec2.new(x, y), 0.8)
+                return
+            }
+            s.drag = Drag.ZoomBox { start_x: x, start_y: y, x, y }
+        }
+        Tool.PolarZoom => {
+            s.drag = Drag.PolarZoom { pivot_x: x, pivot_y: y, last_x: x, last_y: y }
+        }
+        Tool.PolarRotate => {
+            s.drag = Drag.PolarRotate { pivot_x: x, pivot_y: y, last_x: x, last_y: y, engaged: false, angle: 0.0 }
+        }
+    }
+}
+
+/// Finds the text label of any node under the pointer.
+priv fn label_hit_any(s: State, x: f32, y: f32) -> Option<bloodnet.model.NodeId> {
+    for id in all_ids(s.net) {
+        if bloodnet.app.Net.is_arc_id(s.net, id) { continue }
+        let label = s.net.label_of(id).clone()
+        if label.len() == 0u64 { continue }
+        let .Some((cx, ly)) = bloodnet.view.label_screen(s.net, s.cam, id) else { continue }
+        let hw = bloodnet.view.canvas_text_width(label) * 0.5 + 4.0
+        let cy = ly + 8.0
+        if (cx - x).abs() <= hw && (cy - y).abs() <= 10.0 { return .Some(id) }
+    }
+    .None
+}
+
+/// Handles a right press on the canvas: edit a selected label/inscription, or create a new
+/// inscription on the element under the pointer.
+pub fn on_right_down(mut s: State, x: f32, y: f32) {
+    let world = s.cam.to_world(bloodnet.model.Vec2.new(x, y))
+    if s.drag is .Connect { all_sources, all_targets, .. } {
+        if all_sources || all_targets { return }
+        if s.show_minimap && bloodnet.minimap.contains(s.vp_w, s.vp_h, x, y) { return }
+        if bloodnet.scroll.bars(s.net, s.cam, s.vp_w, s.vp_h).hit(x, y) is .Some(_) { return }
+        s.connect_waypoints.push(grid(world, s.snap))
+        return
+    }
+    s.drag = Drag.None
+    if s.show_minimap && bloodnet.minimap.contains(s.vp_w, s.vp_h, x, y) { return }
+    if bloodnet.scroll.bars(s.net, s.cam, s.vp_w, s.vp_h).hit(x, y) is .Some(_) { return }
+    if inscription_hit_any(s, x, y) is .Some(ref_) {
+        s.start_inscription_edit(ref_)
+        return
+    }
+    if label_hit_any(s, x, y) is .Some(id) {
+        s.start_node_label_edit(id)
+        return
+    }
+    let arc_tol = 9.0 / std.num.max<f32>(s.cam.zoom, 0.01)
+    let owner = s.net.hit_element(world, arc_tol)
+    if owner is .Some(id) {
+        s.select(.Some(id))
+        let .Some((dx, dy)) = default_inscription_offset(s.net, id) else { return }
+        let _ = s.start_new_inscription(id, dx, dy)
+    }
+}
+
+@derive(Copy)
+pub struct Creation {
+    pub kind: bloodnet.model.NodeKind
+    pub pos: bloodnet.model.Vec2
+    pub half_w: f32
+    pub half_h: f32
+}
+
+/// Resolve the preview and the committed geometry from the same world-space drag.
+pub fn State.creation(s: State) -> Option<Creation> {
+    if s.drag is .Toolbar { kind, x, y, moved, .. } {
+        if !moved { return .None }
+        let local = bloodnet.model.Vec2.new(x, y)
+        if local.x < 0.0 || local.x >= s.vp_w || local.y < 0.0 || local.y >= s.vp_h { return .None }
+        if s.show_minimap && bloodnet.minimap.contains(s.vp_w, s.vp_h, local.x, local.y) { return .None }
+        let pos = grid(s.cam.to_world(local), s.snap)
+        return match kind {
+            .Place => .Some(Creation { kind, pos, half_w: bloodnet.model.PLACE_RADIUS, half_h: bloodnet.model.PLACE_RADIUS })
+            .Transition => .Some(Creation { kind, pos, half_w: bloodnet.model.TRANS_HALF_W, half_h: bloodnet.model.TRANS_HALF_H })
+        }
+    }
+    let Drag.Create { start, pointer } = s.drag else { return .None }
+    let a = grid(start, s.snap)
+    let b = grid(pointer, s.snap)
+    let place = s.tool == .Place
+    if !place && s.tool != .Transition { return .None }
+    let default_hw = if place { bloodnet.model.PLACE_RADIUS } else { bloodnet.model.TRANS_HALF_W }
+    let default_hh = if place { bloodnet.model.PLACE_RADIUS } else { bloodnet.model.TRANS_HALF_H }
+    let kind: bloodnet.model.NodeKind = if place { .Place } else { .Transition }
+    // Keep the proposed default node until the pointer leaves its footprint; only then
+    // enter sizing mode, pivoting on the press point as one corner of the new box.
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    if dx.abs() <= default_hw && dy.abs() <= default_hh {
+        return .Some(Creation { kind, pos: a, half_w: default_hw, half_h: default_hh })
+    }
+    let half = bloodnet.model.Vec2.new(dx * 0.5, dy * 0.5)
+    .Some(Creation {
+        kind
+        pos: a.add(half)
+        half_w: std.num.max<f32>(4.0, half.x.abs())
+        half_h: std.num.max<f32>(4.0, half.y.abs())
+    })
+}
+
+fn State.finish_creation(mut s: State) {
+    let .Some(plan) = s.creation() else { return }
+    s.checkpoint()
+    let id = match plan.kind {
+        .Place => s.net.add_sized_place(plan.pos, plan.half_w, plan.half_h)
+        .Transition => s.net.add_sized_transition(plan.pos, plan.half_w, plan.half_h)
+    }
+    s.net.set_label(id, next_label(s.net, if plan.kind == .Place { "p" } else { "t" }))
+    s.tool = if plan.kind == .Place { Tool.Place } else { Tool.Transition }
+    s.select(.Some(id))
+}
+
+priv fn resize_hit_selected(s: State, x: f32, y: f32) -> Option<(bloodnet.model.NodeId, bloodnet.resize.ResizeHandle)> {
+    let best_id: Option<bloodnet.model.NodeId> = .None
+    let best_handle: Option<bloodnet.resize.ResizeHandle> = .None
+    let best_d: f32 = 0.0
+    for id in s.selected_ids() {
+        if Net.is_arc_id(s.net, id) { continue }
+        let .Some(box) = s.net.node_box(id) else { continue }
+        for (handle, _) in box.handles() {
+            if handle == .Center { continue }
+            let sc = box.handle_screen(s.cam, handle, bloodnet.resize.HANDLE_OFFSET)
+            let dx = sc.x - x
+            let dy = sc.y - y
+            let d = dx * dx + dy * dy
+            if d <= 100.0 && (best_id is .None || d < best_d) {
+                best_id = .Some(id)
+                best_handle = .Some(handle)
+                best_d = d
+            }
+        }
+    }
+    let .Some(id) = best_id else { return .None }
+    let .Some(handle) = best_handle else { return .None }
+    .Some((id, handle))
+}
+
+@derive(Copy)
+priv enum WaypointHit {
+    Existing { arc: bloodnet.model.NodeId, index: u64 }
+    Prototype { arc: bloodnet.model.NodeId, index: u64, pos: bloodnet.model.Vec2 }
+    Segment { arc: bloodnet.model.NodeId, index: u64, first: bloodnet.model.Vec2, second: bloodnet.model.Vec2, horizontal: bool }
+}
+
+priv fn waypoint_hit(s: State, x: f32, y: f32) -> Option<WaypointHit> {
+    let selected = s.selected_ids()
+    let existing: Option<WaypointHit> = .None
+    let existing_d: f32 = 0.0
+    for id in selected {
+        let .Some(arc) = s.net.find_arc(id) else { continue }
+        for i in 0..arc.waypoints.len() {
+            let sc = s.cam.to_screen(arc.waypoints[i])
+            let dx = sc.x - x
+            let dy = sc.y - y
+            let d = dx * dx + dy * dy
+            if d <= 100.0 && (existing is .None || d < existing_d) {
+                existing = .Some(.Existing { arc: id, index: i })
+                existing_d = d
+            }
+        }
+    }
+    if existing is .Some(_) { return existing }
+    let prototype: Option<WaypointHit> = .None
+    let prototype_d: f32 = 0.0
+    for id in selected {
+        let .Some(arc) = s.net.find_arc(id) else { continue }
+        if arc.style == .Step {
+            for handle in bloodnet.view.arc_segments(s.net, arc) {
+                let sc = s.cam.to_screen(handle.mid)
+                let dx = sc.x - x
+                let dy = sc.y - y
+                let d = dx * dx + dy * dy
+                if d <= 81.0 && (prototype is .None || d < prototype_d) {
+                    prototype = .Some(.Segment { arc: id, index: handle.index, first: handle.first, second: handle.second, horizontal: handle.horizontal })
+                    prototype_d = d
+                }
+            }
+        } else {
+            for handle in bloodnet.view.arc_prototypes(s.net, arc) {
+                let sc = s.cam.to_screen(handle.pos)
+                let dx = sc.x - x
+                let dy = sc.y - y
+                let d = dx * dx + dy * dy
+                if d <= 81.0 && (prototype is .None || d < prototype_d) {
+                    prototype = .Some(.Prototype { arc: id, index: handle.index, pos: handle.pos })
+                    prototype_d = d
+                }
+            }
+        }
+    }
+    prototype
+}
+
+@derive(Copy)
+pub struct Connection {
+    pub source: bloodnet.model.NodeId
+    pub target: Option<bloodnet.model.NodeId>
+    pub pos: bloodnet.model.Vec2
+    pub kind: bloodnet.model.NodeKind
+    pub reverse: bool
+    pub all_sources: bool
+    pub all_targets: bool
+}
+
+/// Resolve both preview and drop in world space with a screen-sized magnetic margin.
+pub fn State.connection(s: State) -> Option<Connection> {
+    let Drag.Connect { source, x, y, reverse, force_new, all_sources, all_targets } = s.drag else { return .None }
+    if s.tool != Tool.Arc || x < 0.0 || y < 0.0 || x >= s.vp_w || y >= s.vp_h { return .None }
+    if s.show_minimap && bloodnet.minimap.contains(s.vp_w, s.vp_h, x, y) { return .None }
+    let .Some(origin) = s.net.node_pos(source) else { return .None }
+    let .Some(start_kind) = s.net.node_kind(source) else { return .None }
+    let kind = if start_kind == .Place { bloodnet.model.NodeKind.Transition } else { bloodnet.model.NodeKind.Place }
+    let world = s.cam.to_world(bloodnet.model.Vec2.new(x, y))
+    if force_new {
+        return .Some(Connection { source, target: .None, pos: world, kind, reverse, all_sources, all_targets })
+    }
+    let pos = grid(world, s.snap)
+    let target = s.net.hit_node_near(world, 2.0, .Some(kind))
+    if target.is_none() { target = s.net.hit_node_near(world, 12.0 / s.cam.zoom, .Some(kind)) }
+    if target.is_none() && s.snap { target = s.net.hit_node_near(pos, 2.0, .Some(kind)) }
+    if target is .Some(id) {
+        if !s.net.can_arc(source, id) { return .None }
+        let .Some(center) = s.net.node_pos(id) else { return .None }
+        pos = center
+    } else {
+        let .Some(edge) = bloodnet.view.node_boundary(s.net, source, pos) else { return .None }
+        let extent = match s.net.node_half_size(source) {
+            .Some(size) => {
+                let (hw, hh) = size
+                std.num.max<f32>(hw, hh)
+            }
+            .None => kind.extent()
+        }
+        if origin.dist(pos) < origin.dist(edge) + extent + bloodnet.model.ARROW_LEN { return .None }
+    }
+    .Some(Connection { source, target, pos, kind, reverse, all_sources, all_targets })
+}
+
+/// Source nodes for the current connection preview/drop: the dragged source, plus the other
+/// selected nodes of its kind when source fan-out is enabled.
+pub fn State.connection_sources(s: State, plan: Connection) -> Vec<bloodnet.model.NodeId> {
+    let sources: Vec<bloodnet.model.NodeId> = []
+    sources.push(plan.source)
+    if plan.all_sources {
+        let .Some(kind) = s.net.node_kind(plan.source) else { return sources }
+        for id in s.selected_ids() {
+            if id != plan.source && s.net.node_kind(id) == .Some(kind) && !sources.contains(id) { sources.push(id) }
+        }
+    }
+    move sources
+}
+
+/// Target nodes for the current connection preview/drop: the snapped target, plus the other
+/// selected nodes of the target kind when target fan-out is enabled.
+pub fn State.connection_targets(s: State, plan: Connection) -> Vec<bloodnet.model.NodeId> {
+    let targets: Vec<bloodnet.model.NodeId> = []
+    let .Some(primary) = plan.target else { return targets }
+    targets.push(primary)
+    if plan.all_targets {
+        let .Some(kind) = s.net.node_kind(primary) else { return targets }
+        for id in s.selected_ids() {
+            if id != primary && s.net.node_kind(id) == .Some(kind) && !targets.contains(id) { targets.push(id) }
+        }
+    }
+    move targets
+}
+
+fn State.toggle_connection_mode(mut s: State) {
+    let Drag.Connect { source, x, y, reverse, force_new, all_sources, all_targets } = s.drag else { return }
+    let snapped = if s.connection() is .Some(plan) { plan.target.is_some() } else { false }
+    if snapped {
+        s.drag = Drag.Connect { source, x, y, reverse, force_new, all_sources, all_targets: !all_targets }
+    } else {
+        s.drag = Drag.Connect { source, x, y, reverse, force_new, all_sources: !all_sources, all_targets }
+    }
+}
+
+fn State.finish_connection(mut s: State) {
+    let draft_waypoints = std.mem.take(mut s.connect_waypoints)
+    let .Some(plan) = s.connection() else { return }
+    let sources = s.connection_sources(plan)
+    let arc_waypoints = if !plan.all_sources && !plan.all_targets && !draft_waypoints.is_empty() {
+        if plan.reverse { bloodnet.view.reversed_waypoints(draft_waypoints) } else { draft_waypoints }
+    } else {
+        let none: Vec<bloodnet.model.Vec2> = []
+        none
+    }
+    s.checkpoint()
+    let new_target: Option<bloodnet.model.NodeId> = .None
+    let targets: Vec<bloodnet.model.NodeId> = if plan.target is .Some(_) {
+        s.connection_targets(plan)
+    } else {
+        let place = plan.kind == .Place
+        let (hw, hh) = match s.net.node_half_size(plan.source) {
+            .Some(size) => size
+            .None => if place {
+                (bloodnet.model.PLACE_RADIUS, bloodnet.model.PLACE_RADIUS)
+            } else {
+                (bloodnet.model.TRANS_HALF_W, bloodnet.model.TRANS_HALF_H)
+            }
+        }
+        let id = if place { s.net.add_sized_place(plan.pos, hw, hh) } else { s.net.add_sized_transition(plan.pos, hw, hh) }
+        s.net.set_label(id, next_label(s.net, if place { "p" } else { "t" }))
+        new_target = .Some(id)
+        let list: Vec<bloodnet.model.NodeId> = []
+        list.push(id)
+        move list
+    }
+    let created: Vec<bloodnet.model.NodeId> = []
+    for source in sources {
+        for target in targets {
+            let (a, b) = if plan.reverse { (target, source) } else { (source, target) }
+            if s.net.add_arc(a, b) is .Some(id) {
+                if !arc_waypoints.is_empty() { let _ = s.net.set_waypoints(id, arc_waypoints) }
+                created.push(id)
+            }
+        }
+    }
+    let selected: Vec<bloodnet.model.NodeId> = []
+    for id in created { selected.push(id) }
+    if new_target is .Some(id) { selected.push(id) }
+    s.others.clear()
+    if selected.len() > 0u64 {
+        s.selection = selected.try_pop()
+        s.others = selected
+    } else {
+        s.selection = .None
+    }
+    s.label_editing = false
+    s.edit_inscription = .None
+    s.clear_inscriptions()
+    s.sync_label_draft()
+}
+
+fn State.finish_zoom_box(mut s: State) {
+    let Drag.ZoomBox { start_x, start_y, .. } = s.drag else { return }
+    let .Some((x, y, w, h)) = s.zoom_box() else { return }
+    if w < 4.0 && h < 4.0 {
+        s.cam = s.cam.zoom_at(bloodnet.model.Vec2.new(start_x, start_y), 1.25)
+    } else if w >= 4.0 && h >= 4.0 {
+        s.cam = s.cam.zoom_to_rect(x, y, w, h, s.vp_w, s.vp_h)
+    }
+}
+
+/// Generates the next default label like "p3" or "t2".
+pub fn next_label(n: bloodnet.model.Net, prefix: str) -> str {
+    let count = if prefix == "p" { n.places.len() } else { n.transitions.len() }
+    let out: str = ""
+    out.push(prefix)
+    std.text.push_u64(mut out, count)
+    out
+}
+
+fn label_used(n: bloodnet.model.Net, label: str) -> bool {
+    for p in n.places { if p.label == label { return true } }
+    for t in n.transitions { if t.label == label { return true } }
+    false
+}
+
+/// Generates the next kind-prefixed label that is not already used by any node.
+pub fn next_free_label(n: bloodnet.model.Net, prefix: str) -> str {
+    let count = if prefix == "p" { n.places.len() } else { n.transitions.len() }
+    let label = next_label(n, prefix)
+    while label_used(n, label) {
+        count += 1u64
+        let out: str = ""
+        out.push(prefix)
+        std.text.push_u64(mut out, count)
+        label = out
+    }
+    label
+}
+
+priv fn update_resize_mods(mut s: State, shift: bool, ctrl: bool) {
+    if s.drag is .Resize { id, handle, original, grab_x, grab_y, moved, .. } {
+        s.drag = .Resize { id, handle, original, grab_x, grab_y, proportional: shift, pivot_center: ctrl, moved }
+    }
+}
+
+priv fn on_toolbar_move(mut s: State, x: f32, y: f32) {
+    if s.drag is .Toolbar { kind, start_x, start_y, moved, .. } {
+        let distance = (x - start_x) * (x - start_x) + (y - start_y) * (y - start_y)
+        s.drag = .Toolbar { kind, start_x, start_y, x, y, moved: moved || distance >= 16.0 }
+    }
+}
+
+/// Pointer move at viewport point `x`, `y`.
+pub fn on_move(mut s: State, x: f32, y: f32) {
+    match s.drag {
+        Drag.Resize { id, handle, original, grab_x, grab_y, proportional, pivot_center, moved } => {
+            let world = s.cam.to_world(bloodnet.model.Vec2.new(x, y))
+            let raw = bloodnet.model.Vec2.new(world.x - grab_x, world.y - grab_y)
+            let target = grid(raw, s.snap)
+            if !moved {
+                if target == original.position(handle) { return }
+                s.checkpoint()
+                s.drag = Drag.Resize { id, handle, original, grab_x, grab_y, proportional, pivot_center, moved: true }
+            }
+            let .Some(kind) = s.net.node_kind(id) else { s.drag = Drag.None; return }
+            let options = bloodnet.resize.ResizeOptions { proportional, pivot_center }
+            let resized = bloodnet.resize.resize(kind, original, handle, target, options)
+            let _ = s.net.set_node_box(id, resized.center, resized.half_w, resized.half_h)
+        }
+        Drag.Segment { arc, segment, first, second, horizontal, press_x, press_y, press_world, moved } => {
+            if !moved {
+                let dx = x - press_x
+                let dy = y - press_y
+                if dx * dx + dy * dy < 16.0 { return }
+                let .Some(found) = s.net.find_arc(arc) else { s.drag = Drag.None; return }
+                let .Some(route) = bloodnet.view.arc_route(s.net, found) else { s.drag = Drag.None; return }
+                let points: Vec<bloodnet.model.Vec2> = []
+                for i in 1..route.points.len() - 1u64 { points.push(route.points[i]) }
+                s.checkpoint()
+                let _ = s.net.set_waypoints(arc, points)
+                s.drag = Drag.Segment { arc, segment, first, second, horizontal, press_x, press_y, press_world, moved: true }
+            }
+            let world = s.cam.to_world(bloodnet.model.Vec2.new(x, y))
+            let raw = if horizontal { world.y - press_world.y } else { world.x - press_world.x }
+            let base = if horizontal { first.y } else { first.x }
+            let target = base + raw
+            if s.snap { target = std.f32.round(target / 20.0) * 20.0 }
+            let delta = target - base
+            let new_first = if horizontal { bloodnet.model.Vec2.new(first.x, first.y + delta) } else { bloodnet.model.Vec2.new(first.x + delta, first.y) }
+            let new_second = if horizontal { bloodnet.model.Vec2.new(second.x, second.y + delta) } else { bloodnet.model.Vec2.new(second.x + delta, second.y) }
+            if segment > 0u64 {
+                let _ = s.net.set_waypoint(arc, segment - 1u64, new_first)
+                let _ = s.net.set_waypoint(arc, segment, new_second)
+            }
+        }
+        Drag.Waypoint { arc, index, creating, grab_x, grab_y, press_x, press_y, moved } => {
+            let world = s.cam.to_world(bloodnet.model.Vec2.new(x, y))
+            let raw = bloodnet.model.Vec2.new(world.x - grab_x, world.y - grab_y)
+            let pos = grid(raw, s.snap)
+            if creating {
+                if !moved {
+                    let dx = x - press_x
+                    let dy = y - press_y
+                    if dx * dx + dy * dy < 16.0 { return }
+                    s.checkpoint()
+                    let _ = s.net.insert_waypoint(arc, index, pos)
+                    s.drag = Drag.Waypoint { arc, index, creating, grab_x, grab_y, press_x, press_y, moved: true }
+                }
+                let _ = s.net.set_waypoint(arc, index, pos)
+            } else {
+                let .Some(found) = s.net.find_arc(arc) else { s.drag = Drag.None; return }
+                if index >= found.waypoints.len() { s.drag = Drag.None; return }
+                if !moved {
+                    if found.waypoints[index] == pos { return }
+                    s.checkpoint()
+                    s.drag = Drag.Waypoint { arc, index, creating, grab_x, grab_y, press_x, press_y, moved: true }
+                }
+                let _ = s.net.set_waypoint(arc, index, pos)
+            }
+        }
+        Drag.Inscription { owner, index, grab_x, grab_y, press_x, press_y, moved } => {
+            let world = s.cam.to_world(bloodnet.model.Vec2.new(x, y))
+            let .Some(ins) = s.net.inscription_at(owner, index) else { s.drag = Drag.None; return }
+            let .Some(base) = bloodnet.view.inscription_base(s.net, owner) else { s.drag = Drag.None; return }
+            let target = grid(bloodnet.model.Vec2.new(world.x - grab_x, world.y - grab_y), s.snap)
+            let dx = target.x - base.x
+            let dy = target.y - base.y
+            if !moved {
+                let ddx = x - press_x
+                let ddy = y - press_y
+                if ddx * ddx + ddy * ddy < 16.0 { return }
+                if dx == ins.dx && dy == ins.dy { return }
+                s.checkpoint()
+                s.drag = Drag.Inscription { owner, index, grab_x, grab_y, press_x, press_y, moved: true }
+            }
+            let delta = bloodnet.model.Vec2.new(dx - ins.dx, dy - ins.dy)
+            for ref_ in s.selected_inscriptions() {
+                let .Some(other) = s.net.inscription_at(ref_.owner, ref_.index) else { continue }
+                let _ = s.net.set_inscription_offset(ref_.owner, ref_.index, other.dx + delta.x, other.dy + delta.y)
+            }
+        }
+        Drag.None | Drag.Toolbar { .. } => {}
+        Drag.Create { start, .. } => {
+            let pointer = s.cam.to_world(bloodnet.model.Vec2.new(x, y))
+            s.drag = Drag.Create { start, pointer }
+        }
+        Drag.ArcPress { source, x: px, y: py, reverse, force_new, .. } => {
+            if (x - px) * (x - px) + (y - py) * (y - py) >= 16.0 {
+                s.drag = Drag.Connect { source, x, y, reverse, force_new, all_sources: false, all_targets: false }
+            }
+        }
+        Drag.Connect { source, reverse, force_new, all_sources, all_targets, .. } => {
+            s.drag = Drag.Connect { source, x, y, reverse, force_new, all_sources, all_targets }
+        }
+        Drag.Overview { map, last_x, last_y } => {
+            s.cam = map.drag_camera(s.cam, x - last_x, y - last_y)
+            s.drag = Drag.Overview { map, last_x: x, last_y: y }
+        }
+        Drag.Scroll(grab) => { s.cam = grab.move_camera(s.cam, x, y) }
+        Drag.BoxSelect { start_x, start_y, x: _, y: _, moved } => {
+            let dx = x - start_x
+            let dy = y - start_y
+            let moved_now = moved || dx * dx + dy * dy >= BOX_SELECT_THRESHOLD * BOX_SELECT_THRESHOLD
+            s.drag = Drag.BoxSelect { start_x, start_y, x, y, moved: moved_now }
+        }
+        Drag.ZoomBox { start_x, start_y, x: _, y: _ } => {
+            s.drag = Drag.ZoomBox { start_x, start_y, x, y }
+        }
+        Drag.PolarRotate { pivot_x, pivot_y, last_x, last_y, engaged, angle: gear_angle } => {
+            let ax = last_x - pivot_x
+            let ay = last_y - pivot_y
+            let bx = x - pivot_x
+            let by = y - pivot_y
+            let ra = std.f32.sqrt(ax * ax + ay * ay)
+            let rb = std.f32.sqrt(bx * bx + by * by)
+            if rb < POLAR_ROTATE_THRESHOLD {
+                // The threshold must be kept: moving back inside stops rotation and
+                // re-arms the ring at the current pointer position.
+                s.drag = Drag.PolarRotate { pivot_x, pivot_y, last_x: x, last_y: y, engaged: false, angle: gear_angle }
+                return
+            }
+            if !engaged {
+                s.drag = Drag.PolarRotate { pivot_x, pivot_y, last_x: x, last_y: y, engaged: true, angle: gear_angle }
+                return
+            }
+            let next_angle = gear_angle
+            if ra >= 2.0 && rb >= 2.0 {
+                let delta = std.f32.atan2(ax * by - ay * bx, ax * bx + ay * by)
+                if delta != 0.0 {
+                    s.cam = s.cam.rotate_at(bloodnet.model.Vec2.new(pivot_x, pivot_y), delta)
+                    next_angle = gear_angle + delta
+                }
+            }
+            s.drag = Drag.PolarRotate { pivot_x, pivot_y, last_x: x, last_y: y, engaged: true, angle: next_angle }
+        }
+        Drag.PolarZoom { pivot_x, pivot_y, last_x, last_y } => {
+            let ax = last_x - pivot_x
+            let ay = last_y - pivot_y
+            let bx = x - pivot_x
+            let by = y - pivot_y
+            let ra = std.f32.sqrt(ax * ax + ay * ay)
+            let rb = std.f32.sqrt(bx * bx + by * by)
+            let radius = (ra + rb) * 0.5
+            if radius >= 16.0 {
+                let angle = std.f32.atan2(ax * by - ay * bx, ax * bx + ay * by)
+                // Counterclockwise (negative screen angle) zooms in; clockwise zooms out.
+                let exponent = std.num.clamp<f32>(-radius * angle / 500.0, -4.0, 4.0)
+                let factor = std.f32.exp(exponent)
+                if factor != 1.0 { s.cam = s.cam.zoom_at(bloodnet.model.Vec2.new(pivot_x, pivot_y), factor) }
+            }
+            s.drag = Drag.PolarZoom { pivot_x, pivot_y, last_x: x, last_y: y }
+        }
+        Drag.Pan { last_x, last_y } => {
+            s.cam = s.cam.pan(x - last_x, y - last_y)
+            s.drag = Drag.Pan { last_x: x, last_y: y }
+        }
+        Drag.Node { id, grab_x, grab_y, moved } => {
+            let world = s.cam.to_world(bloodnet.model.Vec2.new(x, y))
+            let .Some(old) = s.net.node_pos(id) else { return }
+            let raw = bloodnet.model.Vec2.new(world.x - grab_x, world.y - grab_y)
+            if !moved && old == raw { return }
+            let pos = grid(raw, s.snap)
+            if old == pos { return }
+            if !moved {
+                s.checkpoint()
+                s.drag = Drag.Node { id, grab_x, grab_y, moved: true }
+            }
+            let delta = pos.sub(old)
+            let ids = s.selected_ids()
+            for other in ids {
+                if other != id && s.net.node_pos(other) is .Some(p) {
+                    s.net.move_node(other, p.add(delta))
+                }
+            }
+            s.net.move_node(id, pos)
+            // A selected edge whose two endpoints both move with the group keeps its shape.
+            for arc_id in ids {
+                let .Some(arc) = s.net.find_arc(arc_id) else { continue }
+                if arc.waypoints.is_empty() || !ids.contains(arc.from) || !ids.contains(arc.to) { continue }
+                let points: Vec<bloodnet.model.Vec2> = []
+                for wp in arc.waypoints { points.push(wp.add(delta)) }
+                let _ = s.net.set_waypoints(arc_id, points)
+            }
+        }
+    }
+}
+
+/// Wheel scroll or ctrl-wheel zoom at viewport point `x`, `y`.
+pub fn on_wheel(mut s: State, x: f32, y: f32, dx: f32, dy: f32, mods: ui.Mods) {
+    let anchor = bloodnet.model.Vec2.new(x, y)
+    if mods.cmd || mods.ctrl {
+        // Zoom about the cursor: scroll up zooms in, scroll down zooms out.
+        let factor = if dy > 0.0 { 0.9 } else { 1.1 }
+        s.cam = s.cam.zoom_at(anchor, factor)
+    } else if mods.opt {
+        // Rotate about the cursor by the scroll amount.
+        s.cam = s.cam.rotate_at(anchor, dy * 0.004)
+    } else if mods.shift {
+        // Some hosts already remap Shift+wheel to the horizontal axis.
+        s.cam = s.cam.pan(if dy == 0.0 { dx } else { dy }, 0.0)
+    } else {
+        // Scrolling the viewport down moves the canvas content up.
+        s.cam = s.cam.pan(dx, -dy)
+    }
+}
+
+/// Keyboard handling for canvas shortcuts.
+pub fn on_key(mut s: State, key: ui.KeyIn, mods: ui.Mods) {
+    let cmd = mods.cmd || mods.ctrl
+    match key {
+        ui.KeyIn.Char { ch } => {
+            if cmd && ch == bloodnet.keys.K_X {
+                let _ = s.cut_selection()
+            } else if cmd && ch == bloodnet.keys.K_C {
+                let _ = s.copy_selection()
+            } else if cmd && (ch == bloodnet.keys.K_V || ch == bloodnet.keys.K_SHIFT_V) {
+                let mode: PasteMode = if mods.shift || ch == bloodnet.keys.K_SHIFT_V { .KeepLabels } else { .Relabel }
+                let _ = s.paste(mode)
+            } else if cmd && ch == bloodnet.keys.K_A {
+                s.select_all()
+            } else if cmd && (ch == bloodnet.keys.K_Z || ch == bloodnet.keys.K_SHIFT_Z) {
+                if mods.shift { s.redo_step() } else { s.undo_step() }
+            } else if cmd && (ch == bloodnet.keys.K_Y || ch == bloodnet.keys.K_SHIFT_Y) {
+                s.redo_step()
+            } else if ch == bloodnet.keys.K_P { s.tool = Tool.Place }
+            else if ch == bloodnet.keys.K_T { s.tool = Tool.Transition }
+            else if ch == bloodnet.keys.K_A { s.tool = Tool.Arc }
+            else if ch == bloodnet.keys.K_M { s.tool = Tool.Magnifier }
+            else if ch == bloodnet.keys.K_V { s.tool = Tool.Select }
+            else if ch == bloodnet.keys.K_PLUS || ch == bloodnet.keys.K_EQUALS {
+                s.cam = s.cam.zoom_at(center_of(s), 1.15)
+            } else if ch == bloodnet.keys.K_MINUS {
+                s.cam = s.cam.zoom_at(center_of(s), 1.0 / 1.15)
+            } else if ch == bloodnet.keys.K_ZERO {
+                s.cam = bloodnet.model.Transform.identity()
+            }
+        }
+        ui.KeyIn.Delete | ui.KeyIn.Backspace => { let _ = s.delete_selected() }
+        ui.KeyIn.Enter => {
+            if s.panel_edit is .Some(_) {
+                s.finish_panel_edit()
+            } else if s.label_editing { s.commit_label_edit() }
+            else { s.label_editing = false }
+        }
+        ui.KeyIn.Tab => {
+            if s.drag is .Connect { .. } { s.toggle_connection_mode() }
+            else if s.label_editing { s.commit_label_edit() }
+            else { s.label_editing = false }
+        }
+        ui.KeyIn.Escape => {
+            if s.panel_edit is .Some(_) {
+                s.cancel_panel_edit()
+            } else if s.label_editing {
+                s.cancel_label_edit()
+            } else if !s.selected_inscriptions().is_empty() {
+                s.clear_inscriptions()
+                s.drag = Drag.None
+            } else {
+                s.drag = Drag.None
+                s.tool = Tool.Select
+            }
+        }
+        ui.KeyIn.Left => { s.cam = s.cam.pan(40.0, 0.0) }
+        ui.KeyIn.Right => { s.cam = s.cam.pan(-40.0, 0.0) }
+        ui.KeyIn.Up => { s.cam = s.cam.pan(0.0, 40.0) }
+        ui.KeyIn.Down => { s.cam = s.cam.pan(0.0, -40.0) }
+        _ => {}
+    }
+}
+
+priv fn reset_camera_property(mut s: State, tool: Tool) {
+    match tool {
+        .Magnifier | .PolarZoom => {
+            if s.cam.zoom != 1.0 { s.cam = s.cam.zoom_at(center_of(s), 1.0 / s.cam.zoom) }
+        }
+        .PolarRotate => {
+            if s.cam.rotation != 0.0 { s.cam = s.cam.rotate_at(center_of(s), -s.cam.rotation) }
+        }
+        _ => {}
+    }
+}
+
+fn center_of(s: State) -> bloodnet.model.Vec2 {
+    bloodnet.model.Vec2.new(s.vp_w * 0.5, s.vp_h * 0.5)
+}
+
+/// Fits the net into the tracked viewport when a fit was requested (or on first fit).
+pub fn State.apply_fit_if_pending(mut s: State) {
+    if !s.fit_pending { return }
+    if !(s.vp_w > 0.0 && s.vp_h > 0.0) { return }
+    s.fit_pending = false
+    s.fitted = true
+    let (fw, fh) = fit_viewport(s.vp_w, s.vp_h)
+    match s.net.bounds() {
+        .Some(b) => { s.cam = bloodnet.model.Transform.fit(b, fw, fh, 80.0) }
+        .None => { s.cam = bloodnet.model.Transform.identity() }
+    }
+}
+
+/// Called by the app loop for every message.
+pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        Msg.PointerDown { x, y, button, clicks, mods, vp_w, vp_h } => {
+            s.vp_w = vp_w
+            s.vp_h = vp_h
+            s.hover_minimap = s.show_minimap && bloodnet.minimap.contains(vp_w, vp_h, x, y)
+            s.apply_fit_if_pending()
+            State.finish_panel_edit(mut s)
+            State.finish_inline_edit(mut s)
+            if panel_hit(s, vp_w, vp_h, x, y) { return move cmds }
+            if button == ui.Button.Left {
+                on_left_down(mut s, x, y, clicks, mods)
+                if s.label_editing {
+                    if s.edit_inscription is .Some(ref_) { cmds.focus(inscription_field_id(ref_.owner, ref_.index)) }
+                    else if s.label_for is .Some(id) { cmds.focus(label_field_id(id)) }
+                }
+            }
+            else if button == ui.Button.Middle { s.drag = Drag.Pan { last_x: x, last_y: y } }
+            else if button == ui.Button.Right {
+                if s.tool == Tool.Magnifier && !(s.show_minimap && bloodnet.minimap.contains(vp_w, vp_h, x, y)) {
+                    let factor = if mods.opt { 1.25 } else { 0.8 }
+                    s.cam = s.cam.zoom_at(bloodnet.model.Vec2.new(x, y), factor)
+                } else {
+                    on_right_down(mut s, x, y)
+                    if s.label_editing {
+                        if s.edit_inscription is .Some(ref_) { cmds.focus(inscription_field_id(ref_.owner, ref_.index)) }
+                        else if s.label_for is .Some(id) { cmds.focus(label_field_id(id)) }
+                    }
+                }
+            }
+        }
+        Msg.PointerMove { x, y, alt, ctrl, shift, vp_w, vp_h } => {
+            s.vp_w = vp_w
+            s.vp_h = vp_h
+            s.hover_minimap = s.show_minimap && bloodnet.minimap.contains(vp_w, vp_h, x, y)
+            update_resize_mods(mut s, shift, ctrl)
+            on_move(mut s, x, y)
+            if s.drag is .Connect { source, all_sources, all_targets, .. } {
+                s.drag = .Connect { source, x, y, reverse: alt, force_new: ctrl, all_sources, all_targets }
+            }
+        }
+        Msg.PointerUp { x, y, button, alt, ctrl, shift } => {
+            update_resize_mods(mut s, shift, ctrl)
+            // The host may coalesce all movement into the release event.
+            if button == ui.Button.Left && (s.drag is .Waypoint { .. } || s.drag is .Segment { .. } || s.drag is .Resize { .. } || s.drag is .Inscription { .. }) { on_move(mut s, x, y) }
+            if button == ui.Button.Left && s.drag is .ArcPress { .. } { on_move(mut s, x, y) }
+            if button == ui.Button.Left && s.drag is .Create { .. } {
+                on_move(mut s, x, y)
+                s.finish_creation()
+            } else if button == ui.Button.Left && s.drag is .ArcPress { source, toggle, .. } {
+                if toggle { s.toggle_id(source) }
+                else if s.selection != .Some(source) && !s.others.contains(source) { s.select(.Some(source)) }
+            } else if button == ui.Button.Left && s.drag is .Connect { source, all_sources, all_targets, .. } {
+                s.drag = .Connect { source, x, y, reverse: alt, force_new: ctrl, all_sources, all_targets }
+                s.finish_connection()
+            } else if button == ui.Button.Left && s.drag is .Overview { .. } {
+                on_move(mut s, x, y)
+            } else if button == ui.Button.Left && s.drag is .Scroll(grab) {
+                s.cam = grab.move_camera(s.cam, x, y)
+            } else if button == ui.Button.Left && s.drag is .ZoomBox { .. } {
+                on_move(mut s, x, y)
+                s.finish_zoom_box()
+            } else if button == ui.Button.Left && s.drag is .BoxSelect { .. } {
+                on_move(mut s, x, y)
+                if s.marquee().is_some() { s.finish_box() }
+            }
+            if button == ui.Button.Left || button == ui.Button.Middle { s.drag = Drag.None }
+        }
+        Msg.PointerCancel => {
+            s.drag = Drag.None
+            s.connect_waypoints.clear()
+        }
+        Msg.ToolbarDown { kind, x, y, vp_w, vp_h } => {
+            s.vp_w = vp_w
+            s.vp_h = vp_h
+            s.apply_fit_if_pending()
+            State.finish_panel_edit(mut s)
+            State.finish_inline_edit(mut s)
+            s.drag = .Toolbar { kind, start_x: x, start_y: y, x, y, moved: false }
+        }
+        Msg.ToolbarMove { x, y } => { on_toolbar_move(mut s, x, y) }
+        Msg.ToolbarUp { x, y } => {
+            on_toolbar_move(mut s, x, y)
+            if s.drag is .Toolbar { kind, moved, .. } {
+                if moved { s.finish_creation() }
+                else {
+                    s.label_editing = false
+                    s.tool = if kind == .Place { Tool.Place } else { Tool.Transition }
+                }
+            }
+            s.drag = Drag.None
+        }
+        Msg.ToolbarCancel => {
+            if s.drag is .Toolbar { .. } { s.drag = Drag.None }
+        }
+        Msg.Wheel { x, y, dx, dy, precise: _, mods, vp_w, vp_h } => {
+            s.vp_w = vp_w
+            s.vp_h = vp_h
+            s.apply_fit_if_pending()
+            on_wheel(mut s, x, y, dx, dy, mods)
+        }
+        Msg.Key { key, mods, vp_w, vp_h } => {
+            s.vp_w = vp_w
+            s.vp_h = vp_h
+            s.apply_fit_if_pending()
+            on_key(mut s, key, mods)
+        }
+        Msg.Tool(t) => {
+            s.last_tool_click = .None
+            s.drag = Drag.None
+            s.connect_waypoints.clear()
+            State.finish_panel_edit(mut s)
+            State.finish_inline_edit(mut s)
+            s.clear_inscriptions()
+            s.tool = t
+        }
+        Msg.ResetCameraProperty { tool } => reset_camera_property(mut s, tool)
+        Msg.ToolClick { tool, time_ns } => {
+            let double = s.last_tool_click == .Some(tool)
+                && time_ns >= s.last_tool_click_ns
+                && time_ns - s.last_tool_click_ns <= 400_000_000u64
+            s.last_tool_click = .Some(tool)
+            s.last_tool_click_ns = time_ns
+            s.drag = Drag.None
+            s.connect_waypoints.clear()
+            State.finish_panel_edit(mut s)
+            State.finish_inline_edit(mut s)
+            s.clear_inscriptions()
+            s.tool = tool
+            if double { reset_camera_property(mut s, tool) }
+        }
+        Msg.ToggleSnap => { s.snap = !s.snap }
+        Msg.ToggleGrid => { s.show_grid = !s.show_grid }
+        Msg.ToggleMinimap => {
+            s.show_minimap = !s.show_minimap
+            if !s.show_minimap {
+                s.hover_minimap = false
+                if s.drag is .Overview { .. } { s.drag = Drag.None }
+            }
+        }
+        Msg.Undo => s.undo_step()
+        Msg.Redo => s.redo_step()
+        Msg.DeleteSelection => { let _ = s.delete_selected() }
+        Msg.CutSelection => { let _ = s.cut_selection() }
+        Msg.CopySelection => { let _ = s.copy_selection() }
+        Msg.Paste { mode } => { let _ = s.paste(mode) }
+        Msg.SelectHull => s.select_hull()
+        Msg.GrowSelection { kind, replace } => s.grow_selection(kind, replace)
+        Msg.MoveSelection { action } => { let _ = s.move_selection(action) }
+
+        Msg.FitView => { s.fit_pending = true }
+        Msg.ResetView => {
+            s.cam = bloodnet.model.Transform.identity()
+            s.fit_pending = true
+        }
+        Msg.RotateBy { rad } => {
+            let c = center_of(s)
+            s.cam = s.cam.rotate_at(c, rad)
+        }
+        Msg.ZoomBy { factor, w, h } => {
+            s.vp_w = w
+            s.vp_h = h
+            s.apply_fit_if_pending()
+            let c = center_of(s)
+            s.cam = s.cam.zoom_at(c, factor)
+        }
+        Msg.ClearNet => {
+            s.checkpoint()
+            s.net = bloodnet.model.Net.new()
+            s.select(.None)
+            s.label_draft = ""
+            s.label_for = .None
+            s.label_editing = false
+            s.edit_inscription = .None
+            s.clear_inscriptions()
+        }
+        Msg.LoadExample => {
+            s.checkpoint()
+            s.load_example_local()
+            s.fit_pending = true
+        }
+        Msg.AutoLayout => {
+            if s.net.places.is_empty() && s.net.transitions.is_empty() { return move cmds }
+            let selected = s.selected_ids()
+            s.checkpoint()
+            if selected.is_empty() {
+                bloodnet.layout.Net.auto_layout(mut s.net)
+                s.fit_pending = true
+            } else {
+                bloodnet.layout.Net.auto_layout_subset(mut s.net, selected)
+            }
+        }
+        Msg.LabelEdit { text } => {
+            s.apply_label_text(text)
+            if s.label_editing && s.label_field.value != text {
+                s.label_field.set(text.clone())
+            }
+        }
+        Msg.LabelField { change } => {
+            let before = s.label_field.value.clone()
+            let _ = s.label_field.apply_change(change)
+            if s.label_field.value != before {
+                let text = s.label_field.value.clone()
+                s.apply_label_text(text)
+            }
+        }
+        Msg.PanelEdit { target, text } => {
+            if target is .Inscription { owner, index } {
+                if s.net.inscription_at(owner, index) is .None { return move cmds }
+            }
+            let current = match target {
+                .Label { owner } => s.net.label_of(owner).clone(),
+                .Inscription { owner, index } => if s.net.inscription_at(owner, index) is .Some(ins) { ins.text.clone() } else { "" },
+            }
+            if text == current { return move cmds }
+            let old_owner: Option<bloodnet.model.NodeId> = .None
+            let old_index: u64 = 0u64
+            let old_empty = false
+            if s.panel_edit is .Some(old) {
+                if old is .Inscription { owner, index } {
+                    if s.net.inscription_at(owner, index) is .Some(ins) && ins.text.len() == 0u64 {
+                        old_empty = true
+                        old_owner = .Some(owner)
+                        old_index = index
+                    }
+                }
+            }
+            let next = target
+            if s.panel_edit != .Some(target) || !s.panel_checkpointed {
+                s.checkpoint()
+                if old_empty && next is .Inscription { owner, index } {
+                    if old_owner == .Some(owner) && index > old_index {
+                        next = .Inscription { owner, index: index - 1u64 }
+                    }
+                }
+                s.panel_edit = .Some(next)
+                s.panel_checkpointed = true
+            }
+            match next {
+                .Label { owner } => s.net.set_label(owner, text),
+                .Inscription { owner, index } => { let _ = s.net.set_inscription_text(owner, index, text) },
+            }
+            s.sync_label_draft()
+        }
+        Msg.LabelCommit => {
+            s.commit_label_edit()
+        }
+        Msg.LabelCancel => {
+            s.cancel_label_edit()
+        }
+        Msg.AddInscription => {
+            let .Some(owner) = s.selection else { return move cmds }
+            let .Some((dx, dy)) = default_inscription_offset(s.net, owner) else { return move cmds }
+            if s.start_new_inscription(owner, dx, dy) is .Some(ref_) {
+                cmds.focus(inscription_field_id(ref_.owner, ref_.index))
+            }
+        }
+        Msg.InscriptionTab { backwards } => {
+            let current = s.edit_inscription
+            if current is .Some(cur) {
+                let before = s.highlighted_inscriptions()
+                let old_index = 0u64
+                for i in 0..before.len() {
+                    if before[i] == cur { old_index = i; break }
+                }
+                s.commit_label_edit()
+                let after = s.highlighted_inscriptions()
+                if after.is_empty() { return move cmds }
+                let current_after: Option<u64> = .None
+                for i in 0..after.len() {
+                    if after[i] == cur { current_after = .Some(i); break }
+                }
+                let next_index = if current_after is .Some(pos) {
+                    if backwards {
+                        if pos == 0u64 { after.len() - 1u64 } else { pos - 1u64 }
+                    } else {
+                        (pos + 1u64) % after.len()
+                    }
+                } else if backwards {
+                    if old_index == 0u64 { after.len() - 1u64 } else { std.num.min<u64>(old_index - 1u64, after.len() - 1u64) }
+                } else {
+                    old_index % after.len()
+                }
+                let next = after[next_index]
+                s.begin_inscription_edit(next)
+                cmds.focus(inscription_field_id(next.owner, next.index))
+            }
+        }
+        Msg.NewInscriptionEdit { owner, text } => {
+            if s.selection != .Some(owner) { return move cmds }
+            s.new_inscription_for = .Some(owner)
+            s.new_inscription_draft = text
+        }
+        Msg.AddNewInscription { owner } => {
+            if s.selection != .Some(owner) { return move cmds }
+            if s.new_inscription_for != .Some(owner) || s.new_inscription_draft.len() == 0u64 { return move cmds }
+            let text = s.new_inscription_draft.clone()
+            State.finish_panel_edit(mut s)
+            State.finish_inline_edit(mut s)
+            let .Some((dx, dy)) = default_inscription_offset(s.net, owner) else { return move cmds }
+            s.checkpoint()
+            if !s.net.add_inscription(owner, dx, dy) { return move cmds }
+            let index = s.net.inscription_count(owner) - 1u64
+            let _ = s.net.set_inscription_text(owner, index, text)
+            s.set_single_inscription(InscriptionRef { owner, index })
+            s.new_inscription_for = .None
+            s.new_inscription_draft = ""
+        }
+        Msg.DeleteInscription { owner, index } => {
+            if s.net.inscription_at(owner, index) is .None { return move cmds }
+            s.checkpoint()
+            let _ = s.net.remove_inscription(owner, index)
+            s.after_inscription_removed(owner, index)
+            if s.edit_inscription is .Some(cur) && cur.owner == owner && cur.index == index {
+                s.label_editing = false
+                s.edit_inscription = .None
+                s.label_created = false
+            }
+            s.sync_label_draft()
+        }
+        Msg.SetArcStyle { style } => {
+            let .Some(id) = s.selection else { return move cmds }
+            let .Some(arc) = s.net.find_arc(id) else { return move cmds }
+            if arc.style == style { return move cmds }
+            s.checkpoint()
+            let _ = s.net.set_arc_style(id, style)
+        }
+        Msg.ReverseArc => {
+            let .Some(id) = s.selection else { return move cmds }
+            // Check validity first so a refused reversal leaves no undo step.
+            let can = for a in s.net.arcs {
+                if a.id == id {
+                    let ok = true
+                    for other in s.net.arcs {
+                        if other.id != id && other.from == a.to && other.to == a.from { ok = false }
+                    }
+                    break ok
+                }
+            } else { false }
+            if can {
+                s.checkpoint()
+                let _ = s.net.reverse_arc(id)
+            }
+        }
+
+    }
+    move cmds
+}
+
+fn label_field_id(id: bloodnet.model.NodeId) -> ui.Id {
+    ui.key("root").child("canvas").child("labels").child("lbl${id.raw}").child("editor")
+}
+
+/// Focus key of the inline inscription editor.
+pub fn inscription_field_id(owner: bloodnet.model.NodeId, index: u64) -> ui.Id {
+    ui.key("root").child("canvas").child("labels").child("ins${owner.raw}_${index}").child("editor")
+}

@@ -1,0 +1,109 @@
+/// North-up document overview. Coordinates are canvas-local except inside paint.
+namespace bloodnet.minimap
+
+pub const WIDTH: f32 = 192.0
+pub const HEIGHT: f32 = 120.0
+pub const MARGIN: f32 = 20.0
+
+@derive(Copy, Eq, Show)
+pub struct MapView {
+    left: f32
+    top: f32
+    w: f32
+    h: f32
+    projection: bloodnet.model.Transform
+}
+
+pub fn contains(w: f32, h: f32, x: f32, y: f32) -> bool {
+    w >= 360.0 && h >= 280.0 && x >= w - WIDTH - MARGIN && x <= w - MARGIN && y >= h - HEIGHT - MARGIN && y <= h - MARGIN
+}
+
+pub fn layout(net: bloodnet.model.Net, w: f32, h: f32) -> Option<MapView> {
+    if w < 360.0 || h < 280.0 { return .None }
+    let bounds = net.bounds()
+    for arc in net.arcs {
+        if bloodnet.view.arc_route(net, arc) is .Some(route) {
+            for point in route.points { bounds = bloodnet.model.Aabb.include(bounds, point, 0.0) }
+        }
+    }
+    let .Some(b) = bounds else { return .None }
+    let mw = WIDTH
+    let mh = HEIGHT
+    // Unlike the editor camera, the overview must zoom out arbitrarily far.
+    let zoom = std.num.min<f32>((mw - 20.0) / b.width(), (mh - 20.0) / b.height())
+    let projection = bloodnet.model.Transform { zoom, pan_x: mw * 0.5 - b.center_x() * zoom, pan_y: mh * 0.5 - b.center_y() * zoom }
+    .Some(MapView { left: w - mw - MARGIN, top: h - mh - MARGIN, w: mw, h: mh, projection })
+}
+
+/// Moves the camera by a minimap pointer delta relative to its current pan.
+pub fn MapView.drag_camera(m: MapView, cam: bloodnet.model.Transform, dx: f32, dy: f32) -> bloodnet.model.Transform {
+    let world_dx = dx / m.projection.zoom
+    let world_dy = dy / m.projection.zoom
+    let sx = world_dx * cam.zoom
+    let sy = world_dy * cam.zoom
+    let c = std.f32.cos(cam.rotation)
+    let s = std.f32.sin(cam.rotation)
+    cam.pan(-(sx * c - sy * s), -(sx * s + sy * c))
+}
+
+priv fn MapView.point(m: MapView, world: bloodnet.model.Vec2) -> ui.canvas.Pt {
+    let p = m.projection.to_screen(world)
+    ui.canvas.Pt.new(p.x, p.y)
+}
+
+pub fn draw(s: bloodnet.app.State, cam: bloodnet.model.Transform, w: f32, h: f32, mut v: ui.View<bloodnet.app.Msg>) {
+    let .Some(m) = layout(s.net, w, h) else { return }
+    let panel = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(19u8, 18u8, 17u8, if s.hover_minimap { 0.88 } else { 0.68 }))
+        border: .Some(ui.Color.srgb(52u8, 50u8, 48u8, if s.hover_minimap { 1.0 } else { 0.52 }))
+        border_w: 1.0
+        opacity: if s.hover_minimap { 0.96 } else { 0.56 }
+        clip_children: true
+    })
+    v.col("overview", ui.Box { pad: ui.Insets { left: m.left, top: m.top } }) { mut v =>
+        v.col("frame", ui.Box { w: .Fixed { pt: m.w }, h: .Fixed { pt: m.h }, style: panel }) { mut v =>
+            v.canvas("map", ui.Size { w: m.w, h: m.h }, |mut c, _| {
+                let a = m.point(cam.to_world(bloodnet.model.Vec2.new(0.0, 0.0)))
+                let b = m.point(cam.to_world(bloodnet.model.Vec2.new(w, 0.0)))
+                let d = m.point(cam.to_world(bloodnet.model.Vec2.new(0.0, h)))
+                let e = m.point(cam.to_world(bloodnet.model.Vec2.new(w, h)))
+                // Tint the visible area even when all four edges lie outside the map.
+                let left = ui.canvas.Pt.new((a.x + d.x) * 0.5, (a.y + d.y) * 0.5)
+                let right = ui.canvas.Pt.new((b.x + e.x) * 0.5, (b.y + e.y) * 0.5)
+                c.line(left, right, ui.canvas.StrokeStyle { width: h * m.projection.zoom / cam.zoom, ink: ui.Color.srgb(255u8, 66u8, 88u8, 0.08) })
+                let outline = ui.canvas.StrokeStyle { width: 1.5, ink: bloodnet.theme.red_bright(), caps: ui.CAP_ROUND }
+                c.line(a, b, outline)
+                c.line(b, e, outline)
+                c.line(e, d, outline)
+                c.line(d, a, outline)
+                let link = ui.canvas.StrokeStyle { width: 1.2, ink: bloodnet.theme.ink3() }
+                for arc in s.net.arcs {
+                    if bloodnet.view.arc_route(s.net, arc) is .Some(route) {
+                        for i in 1..route.points.len() {
+                            c.line(m.point(route.points[i - 1u64]), m.point(route.points[i]), link)
+                        }
+                    }
+                }
+                let selected = s.selected_ids()
+                for p in s.net.places {
+                    let rx = std.num.max<f32>(p.half_w * m.projection.zoom, 2.0)
+                    let ry = std.num.max<f32>(p.half_h * m.projection.zoom, 2.0)
+                    let ink = if selected.contains(p.id) { bloodnet.theme.red_bright() } else { bloodnet.theme.ink() }
+                    let st = ui.canvas.StrokeStyle { width: 1.6, ink }
+                    if (rx - ry).abs() < 0.01 {
+                        c.arc(m.point(p.pos), rx, 0.0, 6.2831853, st)
+                    } else {
+                        bloodnet.draw.ellipse_ring(m.point(p.pos), rx, ry, 0.0, st, mut c)
+                    }
+                }
+                for t in s.net.transitions {
+                    let ink = if selected.contains(t.id) { bloodnet.theme.red_bright() } else { bloodnet.theme.ink_body() }
+                    let p = m.point(t.pos)
+                    let hw = std.num.max<f32>(t.half_w * m.projection.zoom, 2.0)
+                    let hh = std.num.max<f32>(t.half_h * m.projection.zoom, 2.0)
+                    c.line(ui.canvas.Pt.new(p.x - hw, p.y), ui.canvas.Pt.new(p.x + hw, p.y), ui.canvas.StrokeStyle { width: hh * 2.0, ink })
+                }
+            })
+        }
+    }
+}

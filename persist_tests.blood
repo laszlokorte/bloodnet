@@ -1,0 +1,64 @@
+namespace bloodnet.persist_tests
+
+test "saved drawings roundtrip through versioned JSON" {
+    let n = bloodnet.model.Net.new()
+    let p = n.add_sized_place(bloodnet.model.Vec2.new(12.5, -8.0), 36.0, 22.0)
+    n.set_label(p, "place \"α\"\nline")
+    let _ = n.add_inscription(p, 4.0, 6.0)
+    let _ = n.set_inscription_text(p, 0u64, "ins \"1\"")
+    let t = n.add_sized_transition(bloodnet.model.Vec2.new(210.0, 36.0), 44.0, 30.0)
+    n.set_label(t, "t1")
+    let a = (n.add_arc(p, t) ?? bloodnet.model.NodeId.new(0u64))
+    let _ = n.set_arc_style(a, .Step)
+    let _ = n.insert_waypoint(a, 0u64, bloodnet.model.Vec2.new(100.0, 60.0))
+    let _ = n.insert_waypoint(a, 1u64, bloodnet.model.Vec2.new(150.0, 60.0))
+    let _ = n.add_inscription(a, 2.0, 20.0)
+    let _ = n.set_inscription_text(a, 0u64, "flow")
+    let z_sel: Vec<bloodnet.model.NodeId> = []
+    z_sel.push(a)
+    assert n.reorder(z_sel, .Front)
+    let want_z = bloodnet.model.Net.z_ids(n)
+    let text = bloodnet.persist.encode(n)
+    let .Some(back) = bloodnet.persist.decode(text) else { assert false; return }
+    assert back.places.len() == 1u64 && back.transitions.len() == 1u64 && back.arcs.len() == 1u64
+    let .Some(bp) = back.find_place(p) else { assert false; return }
+    assert bp.pos == bloodnet.model.Vec2.new(12.5, -8.0)
+    assert bp.half_w == 36.0 && bp.half_h == 22.0
+    assert bp.label == "place \"α\"\nline"
+    let .Some(bi) = back.inscription_at(p, 0u64) else { assert false; return }
+    assert bi.text == "ins \"1\"" && bi.dx == 4.0 && bi.dy == 6.0
+    let .Some(bt) = back.find_transition(t) else { assert false; return }
+    assert bt.label == "t1" && bt.half_w == 44.0 && bt.half_h == 30.0
+    let .Some(ba) = back.find_arc(a) else { assert false; return }
+    assert ba.style == .Step && ba.waypoints.len() == 2u64
+    assert ba.waypoints[0] == bloodnet.model.Vec2.new(100.0, 60.0)
+    assert ba.waypoints[1] == bloodnet.model.Vec2.new(150.0, 60.0)
+    let .Some(ai) = back.inscription_at(a, 0u64) else { assert false; return }
+    assert ai.text == "flow" && ai.dx == 2.0 && ai.dy == 20.0
+    let back_z = bloodnet.model.Net.z_ids(back)
+    assert back_z.len() == 3u64
+    assert back_z[0] == want_z[0] && back_z[1] == want_z[1] && back_z[2] == want_z[2]
+    // Restored ids keep advancing beyond the saved maximum.
+    let np = back.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    assert np.raw > a.raw
+}
+
+test "legacy drawings without explicit z-order load in layer order" {
+    let text = "{\"version\":1,\"net\":{\"places\":[{\"id\":{\"raw\":1},\"pos\":{\"x\":1.0,\"y\":2.0},\"half_w\":28.0,\"half_h\":28.0,\"label\":\"p1\",\"inscriptions\":[]}],\"transitions\":[],\"arcs\":[],\"next_id\":2}}"
+    let .Some(n) = bloodnet.persist.decode(text) else { assert false; return }
+    assert n.places.len() == 1u64
+    let z = bloodnet.model.Net.z_ids(n)
+    assert z.len() == 1u64 && z[0] == n.places[0].id
+}
+
+test "saved drawings are ignored when the version or payload is invalid" {
+    let n = bloodnet.model.Net.new()
+    let _ = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let bad = std.json.encode(bloodnet.persist.SavedDrawing {
+        version: bloodnet.persist.VERSION + 1u64
+        net: bloodnet.model.Net.clone_net(n)
+    })
+    assert bloodnet.persist.decode(bad).is_none()
+    assert bloodnet.persist.decode("not json").is_none()
+    assert bloodnet.persist.decode("").is_none()
+}

@@ -1,0 +1,24 @@
+/// Versioned JSON persistence for the drawing. The browser host stores the encoded text in
+/// localStorage and only loads it back when the stored version matches this one.
+namespace bloodnet.persist
+
+/// Bump whenever the serialized model shape changes; older saved drawings are ignored.
+pub const VERSION: u64 = 1u64
+
+@derive(std.Json)
+pub struct SavedDrawing {
+    pub version: u64
+    pub net: bloodnet.model.Net
+}
+
+pub fn encode(n: bloodnet.model.Net) -> str {
+    std.json.encode(SavedDrawing { version: VERSION, net: bloodnet.model.Net.clone_net(n) })
+}
+
+pub fn decode(text: str) -> Option<bloodnet.model.Net> {
+    let saved = try { std.json.decode<SavedDrawing>(text)? } catch { std.json.Bad { .. } => return .None }
+    if saved.version != VERSION { return .None }
+    let net = saved.net
+    bloodnet.model.Net.ensure_z_order(mut net)
+    .Some(net)
+}
