@@ -52,6 +52,51 @@ pub fn surface2_hex() -> str { "#161618" }
 pub fn ink_hex() -> str { "#f4f2ee" }
 pub fn ink_body_hex() -> str { "#c9c6c0" }
 pub fn ink2_hex() -> str { "#94918b" }
+/// Warning summary button: calm gray when there are no warnings, bright yellow when there are.
+pub fn warning_button_style(has_warnings: bool, open: bool) -> ui.Style {
+    let st = if has_warnings {
+        ui.Style {
+            bg: .Some(warning())
+            hover_bg: .Some(ui.Color.srgb(248u8, 206u8, 96u8, 1.0))
+            pressed_bg: .Some(ui.Color.srgb(220u8, 174u8, 52u8, 1.0))
+            border_w: 1.0
+            border: .Some(warning())
+            hover_border: .Some(warning())
+            pressed_border: .Some(warning())
+            color: .Some(ground())
+            hover_color: .Some(ground())
+            pressed_color: .Some(ground())
+            radius: 7.0
+            pad: ui.Insets.xy(9.0, 7.0)
+            font: ui.Font.sized(14.0, ui.FACE_MEDIUM)
+        }
+    } else {
+        ui.Style {
+            bg: .Some(rule())
+            hover_bg: .Some(rule_strong())
+            pressed_bg: .Some(rule_strong())
+            border_w: 1.0
+            border: .Some(rule())
+            hover_border: .Some(rule_strong())
+            pressed_border: .Some(rule_strong())
+            color: .Some(ink2())
+            hover_color: .Some(ink_body())
+            pressed_color: .Some(ink())
+            radius: 7.0
+            pad: ui.Insets.xy(9.0, 7.0)
+            font: ui.Font.sized(14.0, ui.FACE_MEDIUM)
+        }
+    }
+    if open {
+        let border = if has_warnings { ground() } else { ink() }
+        st.border_w = 2.0
+        st.border = .Some(border)
+        st.hover_border = .Some(border)
+        st.pressed_border = .Some(border)
+    }
+    st
+}
+
 /// Toolbar / panel surface (`--bs-surface`).
 pub fn surface() -> ui.Color { ui.Color.srgb(19u8, 18u8, 17u8, 1.0) }
 /// Raised surface: buttons, cards (`--bs-surface-2`).
@@ -155,6 +200,15 @@ pub fn toolbar_style() -> ui.Style {
     }
 }
 
+/// Floating tool-options panel style. The container itself blocks clicks from reaching the
+/// canvas without becoming a keyboard/focus target; its child controls stay interactive.
+pub fn tool_options_style() -> ui.Style {
+    let st = toolbar_style()
+    st.overlay = true
+    st.blocks_input = true
+    st
+}
+
 /// Top bar group container: a raised pill grouping related buttons.
 pub fn topbar_group_style() -> ui.Style {
     ui.Style {
@@ -177,6 +231,14 @@ pub fn panel_style() -> ui.Style {
         radius: 10.0
         pad: ui.Insets.all(16.0)
     }
+}
+
+/// Floating search panel: same surface as the inspector, blocking canvas clicks beneath it.
+pub fn search_panel_style() -> ui.Style {
+    let st = panel_style()
+    st.overlay = true
+    st.blocks_input = true
+    st
 }
 
 /// Section heading style (small caps-like, muted).

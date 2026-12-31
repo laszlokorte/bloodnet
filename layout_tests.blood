@@ -186,6 +186,50 @@ priv fn send_auto_layout(mut s: bloodnet.app.State) {
     let _ = cmds
 }
 
+test "auto layout with inscriptions fits label sides in the same undo step" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(20.0, 0.0))
+    let _ = s.net.add_arc(p, t)
+    let _ = s.net.set_label_side(p, .East)
+    let _ = s.net.set_label_side(t, .West)
+    let cmds = ui.Cmds.new<bloodnet.app.Msg>()
+    let cmds = bloodnet.app.on(mut s, bloodnet.app.Msg.AutoLayoutInscriptions, cmds)
+    let _ = cmds
+    assert s.net.label_side(p) == .South && s.net.label_side(t) == .South
+    assert s.undo.len() == 1u64
+    s.undo_step()
+    assert s.net.label_side(p) == .East && s.net.label_side(t) == .West
+}
+
+test "animated auto layout with inscriptions fits label sides at the end" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(20.0, 0.0))
+    let _ = s.net.add_arc(p, t)
+    let _ = s.net.set_label_side(p, .East)
+    let _ = s.net.set_label_side(t, .West)
+    let cmds = ui.Cmds.new<bloodnet.app.Msg>()
+    let cmds = bloodnet.app.on(mut s, bloodnet.app.Msg.ToggleAutoLayoutInscriptions, cmds)
+    let _ = cmds
+    assert s.layout_playing && s.net.label_side(p) == .East && s.net.label_side(t) == .West
+    for _ in 0..100u64 {
+        if !s.layout_playing { break }
+        let tick = ui.Cmds.new<bloodnet.app.Msg>()
+        let tick = bloodnet.app.on(mut s, bloodnet.app.Msg.AutoLayoutTick, tick)
+        let _ = tick
+    }
+    assert !s.layout_playing
+    assert s.net.label_side(p) == .South && s.net.label_side(t) == .South
+    assert s.undo.len() == 1u64
+    s.undo_step()
+    assert s.net.label_side(p) == .East && s.net.label_side(t) == .West
+}
+
 test "auto layout toggle plays incremental iterations, pauses and resumes" {
     let s = bloodnet.app.State.new()
     s.vp_w = 800.0

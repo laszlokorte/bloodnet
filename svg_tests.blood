@@ -69,6 +69,17 @@ test "svg export draws the configured tip kind at each arc end" {
     assert polyline_count(bloodnet.svg.render(n)) == 4u64
 }
 
+test "svg export aligns node labels to their selected side" {
+    let n = bloodnet.model.Net.new()
+    let p = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    n.set_label(p, "p1")
+    assert bloodnet.svg.render(n).contains("text-anchor=\"middle\"")
+    let _ = n.set_label_side(p, .East)
+    assert bloodnet.svg.render(n).contains("text-anchor=\"start\"")
+    let _ = n.set_label_side(p, .West)
+    assert bloodnet.svg.render(n).contains("text-anchor=\"end\"")
+}
+
 test "svg export respects node fill choices and default colors" {
     let n = bloodnet.model.Net.new()
     let p = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))

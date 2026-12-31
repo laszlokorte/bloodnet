@@ -145,6 +145,140 @@ test "undo then redo restores the placed node" {
     assert s.net.places.len() == 1
 }
 
+test "node tool options set initial appearance for new places and transitions" {
+    let s = bloodnet.app.State.new()
+    s.show_minimap = false
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    send(mut s, .SetNodeToolColor { kind: .Place, color: 4u8 })
+    send(mut s, .SetNodeToolFill { kind: .Place, fill: bloodnet.model.FILL_NONE })
+    send(mut s, .SetNodeToolStrokeWidth { kind: .Place, width: 6.5 })
+    s.tool = bloodnet.app.Tool.Place
+    down(mut s, 100.0, 100.0, false)
+    up(mut s, 100.0, 100.0)
+    let place = s.net.places[0u64]
+    assert place.color == 4u8 && place.fill == bloodnet.model.FILL_NONE
+    assert (place.stroke_w - 6.5).abs() < 0.001
+    send(mut s, .SetNodeToolColor { kind: .Transition, color: 7u8 })
+    send(mut s, .SetNodeToolFill { kind: .Transition, fill: bloodnet.model.FILL_COLOR_BASE + 2u8 })
+    send(mut s, .SetNodeToolStrokeWidth { kind: .Transition, width: 3.5 })
+    s.tool = bloodnet.app.Tool.Transition
+    down(mut s, 300.0, 100.0, false)
+    up(mut s, 300.0, 100.0)
+    let trans = s.net.transitions[0u64]
+    assert trans.color == 7u8 && trans.fill == bloodnet.model.FILL_COLOR_BASE + 2u8
+    assert (trans.stroke_w - 3.5).abs() < 0.001
+    let place_again = s.net.places[0u64]
+    assert place_again.color == 4u8 && place_again.fill == bloodnet.model.FILL_NONE
+}
+
+test "arc-created target node uses the matching node tool appearance" {
+    let s = bloodnet.app.State.new()
+    s.show_minimap = false
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    send(mut s, .SetNodeToolColor { kind: .Transition, color: 5u8 })
+    send(mut s, .SetNodeToolFill { kind: .Transition, fill: bloodnet.model.FILL_STROKE })
+    send(mut s, .SetNodeToolStrokeWidth { kind: .Transition, width: 4.5 })
+    s.tool = .Arc
+    down(mut s, 100.0, 100.0, false)
+    bloodnet.app.on_move(mut s, 350.0, 100.0)
+    up(mut s, 350.0, 100.0)
+    assert s.net.transitions.len() == 1u64
+    let t = s.net.transitions[0u64]
+    assert t.color == 5u8 && t.fill == bloodnet.model.FILL_STROKE
+    assert (t.stroke_w - 4.5).abs() < 0.001
+    assert s.net.find_place(p) is .Some(_)
+}
+
+test "edge tool options control initial style tips color and automatic metrics" {
+    let s = bloodnet.app.State.new()
+    s.show_minimap = false
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(300.0, 100.0))
+    let auto_stroke = bloodnet.model.edge_stroke_for(
+        bloodnet.model.PLACE_RADIUS, bloodnet.model.PLACE_RADIUS,
+        bloodnet.model.TRANS_HALF_W, bloodnet.model.TRANS_HALF_H,
+    )
+    let auto_tip = bloodnet.model.edge_tip_for(
+        bloodnet.model.PLACE_RADIUS, bloodnet.model.PLACE_RADIUS,
+        bloodnet.model.TRANS_HALF_W, bloodnet.model.TRANS_HALF_H,
+    )
+    send(mut s, .SetArcToolStyle { style: .Step })
+    send(mut s, .SetArcToolTip { end: .From, tip: .Double })
+    send(mut s, .SetArcToolTip { end: .To, tip: .NoTip })
+    send(mut s, .SetArcToolColor { color: 5u8 })
+    s.tool = .Arc
+    down(mut s, 100.0, 100.0, false)
+    up(mut s, 300.0, 100.0)
+    let arc = s.net.arcs[0u64]
+    assert arc.style == .Step && arc.tip_from == .Double && arc.tip_to == .NoTip && arc.color == 5u8
+    assert (arc.stroke_w - auto_stroke).abs() < 0.001
+    assert (arc.tip_size - auto_tip).abs() < 0.001
+    send(mut s, .Undo)
+    assert s.net.arcs.is_empty()
+    // Turn only auto stroke off: stroke is manual while tip size still follows the endpoints.
+    send(mut s, .SetArcToolStrokeWidth { width: 7.0 })
+    send(mut s, .ToggleArcAutoStroke)
+    assert !s.arc_defaults.auto_stroke && s.arc_defaults.auto_tip
+    down(mut s, 100.0, 100.0, false)
+    up(mut s, 300.0, 100.0)
+    let manual_stroke = s.net.arcs[0u64]
+    assert (manual_stroke.stroke_w - 7.0).abs() < 0.001
+    assert (manual_stroke.tip_size - auto_tip).abs() < 0.001
+    send(mut s, .Undo)
+    // Turn auto stroke back on and auto tip off: the two toggles are independent.
+    send(mut s, .ToggleArcAutoStroke)
+    send(mut s, .ToggleArcAutoTip)
+    send(mut s, .SetArcToolTipSize { size: 2.5 })
+    assert s.arc_defaults.auto_stroke && !s.arc_defaults.auto_tip
+    down(mut s, 100.0, 100.0, false)
+    up(mut s, 300.0, 100.0)
+    let manual_tip = s.net.arcs[0u64]
+    assert (manual_tip.stroke_w - auto_stroke).abs() < 0.001
+    assert (manual_tip.tip_size - 2.5).abs() < 0.001
+    assert s.net.find_place(p) is .Some(_) && s.net.find_transition(t) is .Some(_)
+}
+
+test "explicit edge tool style overrides parallel-edge smoothing" {
+    let s = bloodnet.app.State.new()
+    s.show_minimap = false
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(300.0, 100.0))
+    send(mut s, .SetArcToolStyle { style: .Step })
+    s.tool = .Arc
+    down(mut s, 100.0, 100.0, false)
+    up(mut s, 300.0, 100.0)
+    down(mut s, 100.0, 100.0, false)
+    up(mut s, 300.0, 100.0)
+    assert s.net.arcs.len() == 2u64
+    assert s.net.arcs[0u64].style == .Step && s.net.arcs[0u64].waypoints.is_empty()
+    assert s.net.arcs[1u64].style == .Step && s.net.arcs[1u64].waypoints.len() == 1u64
+}
+
+test "tool appearance sliders change defaults without touching undo history" {
+    let s = bloodnet.app.State.new()
+    assert s.undo.is_empty()
+    send(mut s, .AdjustDrag { target: .PlaceToolStroke, phase: .Start, value: 2.0, dx: 0.0 })
+    send(mut s, .AdjustDrag { target: .PlaceToolStroke, phase: .Move, value: 2.0, dx: -20.0 })
+    assert (s.place_defaults.stroke_w - 7.0).abs() < 0.001
+    send(mut s, .AdjustDrag { target: .PlaceToolStroke, phase: .Cancel, value: 2.0, dx: -20.0 })
+    assert (s.place_defaults.stroke_w - 2.0).abs() < 0.001
+    send(mut s, .AdjustDrag { target: .ArcToolStroke, phase: .Start, value: 2.0, dx: 0.0 })
+    send(mut s, .AdjustDrag { target: .ArcToolStroke, phase: .Move, value: 2.0, dx: -16.0 })
+    assert (s.arc_defaults.stroke_w - 6.0).abs() < 0.001
+    send(mut s, .AdjustDrag { target: .ArcToolStroke, phase: .End, value: 2.0, dx: -16.0 })
+    send(mut s, .AdjustDrag { target: .ArcToolTip, phase: .Start, value: 5.5, dx: 0.0 })
+    send(mut s, .AdjustDrag { target: .ArcToolTip, phase: .Move, value: 5.5, dx: -14.0 })
+    assert (s.arc_defaults.tip_size - 6.5).abs() < 0.001
+    assert s.undo.is_empty()
+}
+
 test "connecting two nodes with the arc tool adds an arc" {
     let s = bloodnet.app.State.new()
     s.show_minimap = false
@@ -1022,8 +1156,9 @@ test "midpoint prototype creates a waypoint, drags it, and double-click removes 
     let t = s.net.add_transition(bloodnet.model.Vec2.new(200.0, 100.0))
     let edge = (s.net.add_arc(p, t) ?? bloodnet.model.NodeId.new(0u64))
     s.select(.Some(edge))
-    // Midpoint between the two node boundaries is (103, 100).
-    down(mut s, 103.0, 100.0, false)
+    let .Some(arc0) = s.net.find_arc(edge) else { assert false; return }
+    let mid = bloodnet.view.arc_prototypes(s.net, arc0)[0].pos
+    down(mut s, mid.x, mid.y, false)
     bloodnet.app.on_move(mut s, 125.0, 145.0)
     if s.net.find_arc(edge) is .Some(arc) {
         assert arc.waypoints.len() == 1u64
@@ -1450,11 +1585,15 @@ test "waypoint handles are editable on a non-primary selected edge" {
     let t2 = s.net.add_transition(bloodnet.model.Vec2.new(200.0, 200.0))
     let e1 = (s.net.add_arc(p1, t1) ?? bloodnet.model.NodeId.new(0u64))
     let e2 = (s.net.add_arc(p2, t2) ?? bloodnet.model.NodeId.new(0u64))
+    let .Some(arc1) = s.net.find_arc(e1) else { assert false; return }
+    let .Some(arc2) = s.net.find_arc(e2) else { assert false; return }
+    let mid1 = bloodnet.view.arc_prototypes(s.net, arc1)[0].pos
+    let mid2 = bloodnet.view.arc_prototypes(s.net, arc2)[0].pos
     s.select(.Some(e2))
-    down(mut s, 103.0, 0.0, true)
-    up(mut s, 103.0, 0.0)
+    down(mut s, mid1.x, mid1.y, true)
+    up(mut s, mid1.x, mid1.y)
     assert s.selection == .Some(e1) && s.selected_ids().len() == 2u64
-    down(mut s, 103.0, 200.0, false)
+    down(mut s, mid2.x, mid2.y, false)
     bloodnet.app.on_move(mut s, 120.0, 230.0)
     up(mut s, 120.0, 230.0)
     assert s.net.find_arc(e2) is .Some(arc) && arc.waypoints.len() == 1u64
@@ -1505,8 +1644,9 @@ test "horizontal step segment drags vertically" {
     s.select(.Some(edge))
     send(mut s, .SetArcStyle { style: .Step })
     s.undo.clear()
-    // Vertical-dominant route has a horizontal inner segment at y=104, midpoint (140,104).
-    down(mut s, 140.0, 104.0, false)
+    let .Some(arc) = s.net.find_arc(edge) else { assert false; return }
+    let mid = bloodnet.view.arc_segments(s.net, arc)[0].mid
+    down(mut s, mid.x, mid.y, false)
     bloodnet.app.on_move(mut s, 155.0, 130.0)
     up(mut s, 155.0, 130.0)
     if s.net.find_arc(edge) is .Some(arc) {
@@ -1636,6 +1776,8 @@ test "polar zoom turns clockwise out, counterclockwise in, and ignores small rad
     bloodnet.app.on_move(mut s, 370.7107, 370.7107)
     let clockwise = s.cam.zoom
     assert clockwise < 1.0
+    let .Some((px, py, _, _, factor)) = s.polar_zoom() else { assert false; return }
+    assert px == 300.0 && py == 300.0 && (factor - clockwise).abs() < 0.0001
     bloodnet.app.on_move(mut s, 300.0, 400.0)
     assert s.cam.zoom < clockwise
     let pivot_screen = s.cam.to_screen(world_pivot)
@@ -2089,7 +2231,7 @@ test "inscriptions edit inline, drag, delete and undo" {
     assert s.net.inscription_count(p) == 1u64
 }
 
-test "select tool hits labels of unselected nodes and drags from the label" {
+test "select tool hits labels of unselected nodes and drags labels between sides" {
     let s = bloodnet.app.State.new()
     s.vp_w = 800.0
     s.vp_h = 600.0
@@ -2101,12 +2243,100 @@ test "select tool hits labels of unselected nodes and drags from the label" {
     up(mut s, 100.0, 157.0)
     assert s.selection == .Some(p)
     down(mut s, 100.0, 157.0, false)
-    bloodnet.app.on_move(mut s, 130.0, 177.0)
-    up(mut s, 130.0, 177.0)
-    assert s.net.node_pos(p) == .Some(bloodnet.model.Vec2.new(130.0, 120.0))
-    // Double-clicking the label opens its inline editor directly.
-    send(mut s, .PointerDown { x: 130.0, y: 177.0, button: ui.Button.Left, clicks: 2u32, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    bloodnet.app.on_move(mut s, 200.0, 100.0)
+    up(mut s, 200.0, 100.0)
+    assert s.net.label_side(p) == .East
+    assert s.net.node_pos(p) == .Some(bloodnet.model.Vec2.new(100.0, 100.0))
+    assert s.undo.len() == 1u64
+    // Double-clicking the moved label opens its inline editor directly.
+    send(mut s, .PointerDown { x: 155.0, y: 100.0, button: ui.Button.Left, clicks: 2u32, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
     assert s.label_editing && s.label_for == .Some(p) && s.net.label_of(p) == "p1"
+}
+
+test "node label sides default south and SetLabelSide undoes across selection" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(300.0, 100.0))
+    assert s.net.label_side(p) == .South && s.net.label_side(t) == .South
+    s.select_all()
+    send(mut s, .SetLabelSide { side: .East })
+    assert s.net.label_side(p) == .East && s.net.label_side(t) == .East
+    assert s.undo.len() == 1u64
+    s.undo_step()
+    assert s.net.label_side(p) == .South && s.net.label_side(t) == .South
+    s.select(.Some(p))
+    send(mut s, .SetLabelSide { side: .North })
+    assert s.net.label_side(p) == .North && s.net.label_side(t) == .South
+    assert s.undo.len() == 1u64
+}
+
+test "FitLabelSide picks the clearest side for the selected node as one undo step" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let east = s.net.add_transition(bloodnet.model.Vec2.new(100.0, 0.0))
+    let south = s.net.add_transition(bloodnet.model.Vec2.new(0.0, 100.0))
+    let west = s.net.add_transition(bloodnet.model.Vec2.new(-100.0, 0.0))
+    let _ = s.net.add_arc(p, east)
+    let _ = s.net.add_arc(south, p)
+    let _ = s.net.add_arc(west, p)
+    s.net.set_label(p, "p")
+    s.select(.Some(p))
+    send(mut s, .FitLabelSide)
+    assert s.net.label_side(p) == .North
+    assert s.undo.len() == 1u64
+    // Repeating with no change adds no undo step.
+    send(mut s, .FitLabelSide)
+    assert s.net.label_side(p) == .North && s.undo.len() == 1u64
+    s.undo_step()
+    assert s.net.label_side(p) == .South
+    let isolated = s.net.add_place(bloodnet.model.Vec2.new(400.0, 400.0))
+    s.select(.Some(isolated))
+    send(mut s, .FitLabelSide)
+    assert s.net.label_side(isolated) == .South && s.undo.len() == 0u64
+
+    // Label sides follow screen-facing directions when the camera is rotated.
+    let rotated = bloodnet.app.State.new()
+    rotated.vp_w = 800.0
+    rotated.vp_h = 600.0
+    rotated.cam = bloodnet.model.Transform { rotation: 1.5707963, ..rotated.cam }
+    let rp = rotated.net.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let re = rotated.net.add_transition(bloodnet.model.Vec2.new(100.0, 0.0))
+    let rw = rotated.net.add_transition(bloodnet.model.Vec2.new(-100.0, 0.0))
+    let _ = rotated.net.add_arc(rp, re)
+    let _ = rotated.net.add_arc(rw, rp)
+    rotated.select(.Some(rp))
+    send(mut rotated, .FitLabelSide)
+    assert rotated.net.label_side(rp) == .East
+}
+
+test "label drag snaps to dominant side and escape cancels without undo" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    s.net.set_label(p, "p1")
+    down(mut s, 100.0, 157.0, false)
+    up(mut s, 100.0, 157.0)
+    down(mut s, 100.0, 157.0, false)
+    bloodnet.app.on_move(mut s, 50.0, 100.0)
+    assert s.net.label_side(p) == .West
+    send(mut s, .Key { key: ui.KeyIn.Escape, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    assert s.net.label_side(p) == .South && s.undo.is_empty()
+    // Drag the south label east and commit one undo step.
+    down(mut s, 100.0, 157.0, false)
+    bloodnet.app.on_move(mut s, 200.0, 100.0)
+    up(mut s, 200.0, 100.0)
+    assert s.net.label_side(p) == .East && s.undo.len() == 1u64
+    // Drag the east label north.
+    down(mut s, 158.0, 100.0, false)
+    bloodnet.app.on_move(mut s, 100.0, 50.0)
+    up(mut s, 100.0, 50.0)
+    assert s.net.label_side(p) == .North && s.undo.len() == 2u64
+    assert s.net.node_pos(p) == .Some(bloodnet.model.Vec2.new(100.0, 100.0))
 }
 
 test "select tool hits inscriptions of unselected nodes and arcs" {
@@ -2178,7 +2408,9 @@ test "arc inscriptions use the edge midpoint as anchor and move with the route" 
     assert s.net.inscription_count(a) == 1u64
     let .Some(ins) = s.net.inscription_at(a, 0u64) else { assert false; return }
     let .Some(world) = bloodnet.view.inscription_world(s.net, a, ins) else { assert false; return }
-    assert world.x == 103.0 && world.y == 20.0
+    let .Some(arc) = s.net.find_arc(a) else { assert false; return }
+    let .Some(mid) = bloodnet.view.arc_midpoint(s.net, arc) else { assert false; return }
+    assert (world.x - mid.x).abs() < 0.001 && (world.y - mid.y - 20.0).abs() < 0.001
     send(mut s, .DeleteInscription { owner: a, index: 0u64 })
     assert s.net.inscription_count(a) == 0u64 && s.net.find_arc(a).is_some()
 }
@@ -2767,6 +2999,88 @@ test "label and inscription visibility toggles hide canvas text and hit areas" {
     assert !s.show_warnings
     send(mut s, .ToggleWarnings)
     assert s.show_warnings
+    assert !s.show_warning_panel
+    send(mut s, .ToggleWarningPanel)
+    assert s.show_warning_panel
+    send(mut s, .ToggleWarningPanel)
+    assert !s.show_warning_panel
+}
+
+test "search matches labels and inscriptions case-insensitively" {
+    let s = bloodnet.app.State.new()
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    s.net.set_label(p, "Alpha")
+    let _ = s.net.add_inscription(p, 0.0, 40.0)
+    let _ = s.net.set_inscription_text(p, 0u64, "beta")
+    let _ = s.net.add_inscription(p, 0.0, 60.0)
+    let _ = s.net.set_inscription_text(p, 1u64, "gamma")
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(300.0, 100.0))
+    s.net.set_label(t, "Delta")
+    let _ = s.net.add_inscription(t, 0.0, 40.0)
+    let _ = s.net.set_inscription_text(t, 0u64, "ALPHA")
+    let a = (s.net.add_arc(p, t) ?? bloodnet.model.NodeId.new(0u64))
+    let _ = s.net.add_inscription(a, 0.0, 20.0)
+    let _ = s.net.set_inscription_text(a, 0u64, "beta")
+    let alpha = bloodnet.app.search_results(s.net, "alpha")
+    assert alpha.len() == 2u64
+    assert alpha[0u64].owner == p && alpha[0u64].target == .Label
+    assert alpha[1u64].owner == t && alpha[1u64].target == .Inscription { index: 0u64 }
+    let beta = bloodnet.app.search_results(s.net, "BETA")
+    assert beta.len() == 2u64
+    assert beta[0u64].owner == p && beta[0u64].target == .Inscription { index: 0u64 }
+    assert beta[1u64].owner == a && beta[1u64].target == .Inscription { index: 0u64 }
+    assert bloodnet.app.search_results(s.net, "zzz").is_empty()
+    assert bloodnet.app.search_results(s.net, "").is_empty()
+}
+
+test "ctrl+f toggles the search panel selects its query and escape closes it" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    send(mut s, .Key { key: ui.KeyIn.Char { ch: bloodnet.keys.K_F }, mods: ui.Mods { ctrl: true }, vp_w: 800.0, vp_h: 600.0 })
+    assert s.show_search_panel
+    send(mut s, .SearchQueryEdit { text: "token" })
+    assert s.search_field.value == "token"
+    send(mut s, .Key { key: ui.KeyIn.Char { ch: bloodnet.keys.K_F }, mods: ui.Mods { cmd: true }, vp_w: 800.0, vp_h: 600.0 })
+    assert !s.show_search_panel
+    send(mut s, .Key { key: ui.KeyIn.Char { ch: bloodnet.keys.K_F }, mods: ui.Mods { ctrl: true }, vp_w: 800.0, vp_h: 600.0 })
+    assert s.show_search_panel
+    // Reopening selects the existing query so typing replaces it.
+    assert s.search_field.selected() == "token"
+    send(mut s, .Key { key: ui.KeyIn.Escape, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    assert !s.show_search_panel
+    send(mut s, .ToggleSearchPanel)
+    assert s.show_search_panel
+    send(mut s, .ToggleSearchPanel)
+    assert !s.show_search_panel
+}
+
+test "search arrow navigation wraps and selects matching elements" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    s.net.set_label(p, "Alpha")
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(300.0, 100.0))
+    s.net.set_label(t, "Beta")
+    let _ = s.net.add_inscription(t, 0.0, 40.0)
+    let _ = s.net.set_inscription_text(t, 0u64, "alpha token")
+    s.search_field.set("alpha")
+    s.show_search_panel = true
+    assert bloodnet.app.State.search_active_index(s) == .Some(0u64)
+    send(mut s, .SearchMove { delta: 1 })
+    assert s.search_active == 1u64 && s.selection == .Some(t)
+    send(mut s, .SearchMove { delta: 1 })
+    assert s.search_active == 0u64 && s.selection == .Some(p)
+    send(mut s, .SearchMove { delta: -1 })
+    assert s.search_active == 1u64 && s.selection == .Some(t)
+    send(mut s, .Key { key: ui.KeyIn.Up, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    assert s.search_active == 0u64 && s.selection == .Some(p)
+    send(mut s, .SearchSelect { index: 1u64 })
+    assert s.search_active == 1u64 && s.selection == .Some(t)
+    send(mut s, .SearchQueryEdit { text: "beta" })
+    assert s.search_field.value == "beta" && s.search_active == 0u64
+    assert s.selection == .Some(t)
 }
 
 test "clear waypoints removes all selected edges' waypoints in one undo" {
@@ -2978,6 +3292,49 @@ test "select mode center handle starts edge creation with a low threshold" {
     assert s2.net.transitions.len() == 1u64 && s2.net.arcs.len() == 1u64
     assert s2.net.arcs[0u64].from == src && s2.net.arcs[0u64].to == s2.net.transitions[0u64].id
     assert s2.tool == .Select
+}
+
+test "select tool handle toggles gate connector sockets resize and waypoint handles" {
+    let s = bloodnet.app.State.new()
+    s.show_minimap = false
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    s.select(.Some(p))
+    s.show_connector_socket = false
+    down(mut s, 100.0, 100.0, false)
+    assert s.drag is .Node { .. }
+    up(mut s, 100.0, 100.0)
+
+    let r = bloodnet.app.State.new()
+    r.show_minimap = false
+    r.vp_w = 800.0
+    r.vp_h = 600.0
+    let q = r.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    r.select(.Some(q))
+    r.show_resize_handles = false
+    down(mut r, 140.0, 100.0, false)
+    bloodnet.app.on_move(mut r, 180.0, 100.0)
+    up(mut r, 180.0, 100.0)
+    let .Some(qp) = r.net.find_place(q) else { assert false; return }
+    assert qp.half_w == bloodnet.model.PLACE_RADIUS
+
+    let w = bloodnet.app.State.new()
+    w.show_minimap = false
+    w.vp_w = 800.0
+    w.vp_h = 600.0
+    let wp = w.net.add_place(bloodnet.model.Vec2.new(0.0, 100.0))
+    let wt = w.net.add_transition(bloodnet.model.Vec2.new(200.0, 100.0))
+    let edge = (w.net.add_arc(wp, wt) ?? bloodnet.model.NodeId.new(0u64))
+    w.select(.Some(edge))
+    w.show_waypoints = false
+    let .Some(arc0) = w.net.find_arc(edge) else { assert false; return }
+    let mid = bloodnet.view.arc_prototypes(w.net, arc0)[0].pos
+    down(mut w, mid.x, mid.y, false)
+    bloodnet.app.on_move(mut w, mid.x, mid.y + 40.0)
+    up(mut w, mid.x, mid.y + 40.0)
+    assert w.net.find_arc(edge) is .Some(arc) && arc.waypoints.is_empty()
+    assert w.undo.is_empty()
 }
 
 test "resizing a node scales its inscription offsets for any handle and pivot" {
@@ -3223,6 +3580,45 @@ test "freehand annotation tool records a zoom-scaled stroke and is undoable" {
     assert s.net.annotations.is_empty()
     send(mut s, .Redo)
     assert s.net.annotations.len() == 1u64
+}
+
+test "annotation stroke width follows zoom when adjusted and stays world-sized when off" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    s.show_minimap = false
+    s.cam = s.cam.zoom_at(bloodnet.model.Vec2.new(400.0, 300.0), 2.0)
+    s.tool = bloodnet.app.Tool.Annotate
+    assert s.annotation_zoom_scaled
+    send(mut s, .SetAnnotationStrokeWidth { width: 6.0 })
+    assert (s.annotation_stroke_width - 6.0).abs() < 0.001
+    down(mut s, 400.0, 300.0, false)
+    bloodnet.app.on_move(mut s, 420.0, 300.0)
+    up(mut s, 420.0, 300.0)
+    assert s.net.annotations.len() == 1u64
+    assert (s.net.annotations[0u64].width - 3.0).abs() < 0.001
+    send(mut s, .ToggleAnnotationZoomWidth)
+    assert !s.annotation_zoom_scaled
+    down(mut s, 400.0, 360.0, false)
+    bloodnet.app.on_move(mut s, 420.0, 360.0)
+    up(mut s, 420.0, 360.0)
+    assert s.net.annotations.len() == 2u64
+    assert (s.net.annotations[1u64].width - 6.0).abs() < 0.001
+}
+
+test "annotation width slider changes the brush without touching undo history" {
+    let s = bloodnet.app.State.new()
+    assert s.undo.is_empty()
+    send(mut s, .AdjustDrag { target: .AnnotationWidth, phase: .Start, value: 3.2, dx: 0.0 })
+    send(mut s, .AdjustDrag { target: .AnnotationWidth, phase: .Move, value: 3.2, dx: -12.0 })
+    assert (s.annotation_stroke_width - 5.2).abs() < 0.001
+    assert s.undo.is_empty()
+    send(mut s, .AdjustDrag { target: .AnnotationWidth, phase: .Cancel, value: 3.2, dx: -12.0 })
+    assert (s.annotation_stroke_width - 3.2).abs() < 0.001 && s.undo.is_empty()
+    send(mut s, .SetAnnotationStrokeWidth { width: 99.0 })
+    assert (s.annotation_stroke_width - bloodnet.app.ANNOTATION_WIDTH_MAX).abs() < 0.001
+    send(mut s, .SetAnnotationStrokeWidth { width: -5.0 })
+    assert (s.annotation_stroke_width - bloodnet.app.ANNOTATION_WIDTH_MIN).abs() < 0.001
 }
 
 test "clicking without dragging creates no annotation" {
@@ -3612,4 +4008,14 @@ test "annotation color is selectable and stored on new scribbles" {
     let text = bloodnet.persist.encode(s.net)
     let .Some(back) = bloodnet.persist.decode(text) else { assert false; return }
     assert back.annotations[0u64].color == 6u8
+}
+
+test "topbar wraps into rows as the viewport narrows" {
+    assert bloodnet.app.topbar_rows(1600.0, 900.0) == 1u64
+    assert bloodnet.app.topbar_rows(1100.0, 760.0) == 2u64
+    assert bloodnet.app.topbar_rows(700.0, 760.0) == 3u64
+    assert bloodnet.app.topbar_rows(500.0, 760.0) == 4u64
+    assert bloodnet.app.topbar_rows(400.0, 760.0) == 5u64
+    assert bloodnet.app.topbar_height(1600.0, 900.0) == 52.0
+    assert bloodnet.app.topbar_height(1100.0, 760.0) > 52.0
 }

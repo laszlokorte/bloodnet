@@ -143,28 +143,93 @@ pub struct Route {
     pub anchors: Vec<bloodnet.model.Vec2>
 }
 
-priv fn axis_boundary(n: bloodnet.model.Net, id: bloodnet.model.NodeId, toward: bloodnet.model.Vec2) -> Option<bloodnet.model.Vec2> {
+/// Half the visual stroke width of a node (or the default when styles are ignored).
+pub fn node_stroke_half_styled(n: bloodnet.model.Net, id: bloodnet.model.NodeId, styled: bool) -> f32 {
+    let w = if styled {
+        if n.find_place(id) is .Some(p) { p.stroke_w }
+        else if n.find_transition(id) is .Some(t) { t.stroke_w }
+        else { 0.0 }
+    } else { bloodnet.model.NODE_STROKE_DEFAULT }
+    std.num.max<f32>(w, 0.0) * 0.5
+}
+
+/// Caps an outward clearance so a nearby waypoint is never pushed past.
+priv fn clamp_clearance(center: bloodnet.model.Vec2, toward: bloodnet.model.Vec2, boundary: bloodnet.model.Vec2, clearance: f32) -> f32 {
+    if !(clearance > 0.0) { return 0.0 }
+    let target_dist = bloodnet.model.Vec2.dist(center, toward)
+    let base_dist = bloodnet.model.Vec2.dist(center, boundary)
+    if target_dist <= base_dist { return 0.0 }
+    std.num.min<f32>(clearance, target_dist - base_dist)
+}
+
+priv fn ellipse_boundary_clearance(center: bloodnet.model.Vec2, toward: bloodnet.model.Vec2, half_w: f32, half_h: f32, clearance: f32) -> bloodnet.model.Vec2 {
+    let dir = bloodnet.model.Vec2.new(toward.x - center.x, toward.y - center.y)
+    let b = ellipse_boundary(center, dir, half_w, half_h)
+    let pad = clamp_clearance(center, toward, b, clearance)
+    if !(pad > 0.0) { return b }
+    let nx = if half_w > 0.0001 { (b.x - center.x) / (half_w * half_w) } else { 0.0 }
+    let ny = if half_h > 0.0001 { (b.y - center.y) / (half_h * half_h) } else { 0.0 }
+    let len = std.f32.sqrt(nx * nx + ny * ny)
+    if !(len > 0.000001) { return b }
+    bloodnet.model.Vec2.new(b.x + nx / len * pad, b.y + ny / len * pad)
+}
+
+priv fn rect_boundary_clearance(center: bloodnet.model.Vec2, toward: bloodnet.model.Vec2, half_w: f32, half_h: f32, clearance: f32) -> bloodnet.model.Vec2 {
+    let dir = bloodnet.model.Vec2.new(toward.x - center.x, toward.y - center.y)
+    let b = rect_boundary(center, dir, half_w, half_h)
+    let pad = clamp_clearance(center, toward, b, clearance)
+    if !(pad > 0.0) { return b }
+    let dx = b.x - center.x
+    let dy = b.y - center.y
+    let on_x = (dx.abs() - std.num.max<f32>(half_w, 0.0)).abs() < 0.001
+    let on_y = (dy.abs() - std.num.max<f32>(half_h, 0.0)).abs() < 0.001
+    let sx = if dx >= 0.0 { 1.0 } else { -1.0 }
+    let sy = if dy >= 0.0 { 1.0 } else { -1.0 }
+    if on_x && on_y { return bloodnet.model.Vec2.new(b.x + sx * pad, b.y + sy * pad) }
+    if on_x { return bloodnet.model.Vec2.new(b.x + sx * pad, b.y) }
+    bloodnet.model.Vec2.new(b.x, b.y + sy * pad)
+}
+
+priv fn axis_boundary(n: bloodnet.model.Net, id: bloodnet.model.NodeId, toward: bloodnet.model.Vec2, clearance: f32) -> Option<bloodnet.model.Vec2> {
     let .Some(pos) = n.node_pos(id) else { return .None }
     let dx = toward.x - pos.x
     let dy = toward.y - pos.y
     let horizontal = dx.abs() >= dy.abs()
-    if n.find_place(id) is .Some(p) {
-        if horizontal { return .Some(bloodnet.model.Vec2.new(pos.x + if dx >= 0.0 { p.half_w } else { -p.half_w }, pos.y)) }
-        return .Some(bloodnet.model.Vec2.new(pos.x, pos.y + if dy >= 0.0 { p.half_h } else { -p.half_h }))
+    let half = if n.find_place(id) is .Some(p) {
+        if horizontal { p.half_w } else { p.half_h }
+    } else if n.find_transition(id) is .Some(t) {
+        if horizontal { t.half_w } else { t.half_h }
+    } else { return .None }
+    let reach = if horizontal { dx.abs() } else { dy.abs() }
+    let pad = std.num.min<f32>(std.num.max<f32>(clearance, 0.0), std.num.max<f32>(reach - half, 0.0))
+    if horizontal {
+        let v = if dx >= 0.0 { half + pad } else { -(half + pad) }
+        return .Some(bloodnet.model.Vec2.new(pos.x + v, pos.y))
     }
-    let .Some(t) = n.find_transition(id) else { return .None }
-    if horizontal { return .Some(bloodnet.model.Vec2.new(pos.x + if dx >= 0.0 { t.half_w } else { -t.half_w }, pos.y)) }
-    .Some(bloodnet.model.Vec2.new(pos.x, pos.y + if dy >= 0.0 { t.half_h } else { -t.half_h }))
+    let v = if dy >= 0.0 { half + pad } else { -(half + pad) }
+    .Some(bloodnet.model.Vec2.new(pos.x, pos.y + v))
 }
 
-priv fn arc_anchors(n: bloodnet.model.Net, a: bloodnet.model.Arc) -> Option<Vec<bloodnet.model.Vec2>> {
+priv fn arc_anchors(n: bloodnet.model.Net, a: bloodnet.model.Arc, styled: bool) -> Option<Vec<bloodnet.model.Vec2>> {
     let .Some(pa) = n.node_pos(a.from) else { return .None }
     let .Some(pb) = n.node_pos(a.to) else { return .None }
+    let edge_w = if styled { std.num.max<f32>(a.stroke_w, 0.0) } else { 2.0 }
+    let edge_half = edge_w * 0.5
+    let from_pad = node_stroke_half_styled(n, a.from, styled) + if a.tip_from == .NoTip { 0.0 } else { edge_half }
+    let to_pad = node_stroke_half_styled(n, a.to, styled) + if a.tip_to == .NoTip { 0.0 } else { edge_half }
     let start_toward = if a.waypoints.is_empty() { pb } else { a.waypoints[0] }
     let end_toward = if a.waypoints.is_empty() { pa } else { a.waypoints[a.waypoints.len() - 1u64] }
-    let start = if a.style == .Step { axis_boundary(n, a.from, start_toward) } else { node_boundary(n, a.from, start_toward) }
+    let start = if a.style == .Step {
+        axis_boundary(n, a.from, start_toward, from_pad)
+    } else {
+        node_boundary_clearance(n, a.from, start_toward, from_pad)
+    }
     let .Some(start) = start else { return .None }
-    let end = if a.style == .Step { axis_boundary(n, a.to, end_toward) } else { node_boundary(n, a.to, end_toward) }
+    let end = if a.style == .Step {
+        axis_boundary(n, a.to, end_toward, to_pad)
+    } else {
+        node_boundary_clearance(n, a.to, end_toward, to_pad)
+    }
     let .Some(end) = end else { return .None }
     let anchors: Vec<bloodnet.model.Vec2> = []
     anchors.push(start)
@@ -263,9 +328,15 @@ pub fn reversed_waypoints(points: Vec<bloodnet.model.Vec2>) -> Vec<bloodnet.mode
 
 /// The rendered path for an arc, sampled so smooth curves and steps share drawing and hit testing.
 pub fn arc_route(n: bloodnet.model.Net, a: bloodnet.model.Arc) -> Option<Route> {
-    let .Some(anchors) = arc_anchors(n, a) else { return .None }
+    arc_route_styled(n, a, true)
+}
+
+/// Routes arbitrary anchors through the given edge style. `has_waypoints` selects the Step
+/// routing variant and `horizontal` chooses the initial direction for waypoint-less Steps.
+pub fn route_anchors(anchors: Vec<bloodnet.model.Vec2>, has_waypoints: bool, style: bloodnet.model.EdgeStyle, horizontal: bool) -> Vec<bloodnet.model.Vec2> {
     let points: Vec<bloodnet.model.Vec2> = []
-    match a.style {
+    if anchors.len() == 0u64 { return points }
+    match style {
         .Linear => { for point in anchors { points.push(point) } }
         .Smooth => {
             points.push(anchors[0])
@@ -277,20 +348,27 @@ pub fn arc_route(n: bloodnet.model.Net, a: bloodnet.model.Arc) -> Option<Route> 
         }
         .Step => {
             points.push(anchors[0])
-            let horizontal = if a.waypoints.is_empty() {
-                let .Some(pa) = n.node_pos(a.from) else { return .None }
-                let .Some(pb) = n.node_pos(a.to) else { return .None }
-                (pb.x - pa.x).abs() >= (pb.y - pa.y).abs()
-            } else { false }
             for i in 0..anchors.len() - 1u64 {
-                if a.waypoints.is_empty() {
-                    append_step_oriented(mut points, anchors[i], anchors[i + 1u64], horizontal)
-                } else {
+                if has_waypoints {
                     append_step(mut points, anchors[i], anchors[i + 1u64])
+                } else {
+                    append_step_oriented(mut points, anchors[i], anchors[i + 1u64], horizontal)
                 }
             }
         }
     }
+    points
+}
+
+/// Routes an arc with endpoint clearances derived from styled or default stroke widths.
+pub fn arc_route_styled(n: bloodnet.model.Net, a: bloodnet.model.Arc, styled: bool) -> Option<Route> {
+    let .Some(anchors) = arc_anchors(n, a, styled) else { return .None }
+    let horizontal = if a.style == .Step && a.waypoints.is_empty() {
+        let .Some(pa) = n.node_pos(a.from) else { return .None }
+        let .Some(pb) = n.node_pos(a.to) else { return .None }
+        (pb.x - pa.x).abs() >= (pb.y - pa.y).abs()
+    } else { false }
+    let points = route_anchors(anchors.clone(), !a.waypoints.is_empty(), a.style, horizontal)
     .Some(Route { points, anchors })
 }
 
@@ -565,7 +643,22 @@ pub fn inscription_stored_offset(
     bloodnet.model.Vec2.new(dx * k, dy * k)
 }
 
-/// Screen-space top-center anchor for a node's label.
+/// Height of a node label's text line in screen points at the active view mode and zoom.
+pub fn label_line_height(styled: bool, zoom: f32) -> f32 {
+    bloodnet.view.label_display_size(styled, zoom) * (16.0 / 14.0)
+}
+
+/// Horizontal left edge of a label of `text_width` aligned to its side anchor `anchor_x`.
+pub fn label_text_left(side: bloodnet.model.LabelSide, anchor_x: f32, text_width: f32) -> f32 {
+    match side {
+        .East => anchor_x
+        .West => anchor_x - text_width
+        _ => anchor_x - text_width * 0.5
+    }
+}
+
+/// Screen-space anchor for a node's label: center x for north/south, left edge for east and
+/// right edge for west, with y at the top of the text line. South is the default.
 pub fn label_screen(
     n: bloodnet.model.Net,
     t: bloodnet.model.Transform,
@@ -584,7 +677,15 @@ pub fn label_screen(
     }
     let stroke_pad = if styled { bloodnet.view.owner_stroke_half(n, id) } else { 0.0 }
     let center = t.to_screen(pos)
-    .Some((center.x, center.y + (extent + stroke_pad) * t.zoom + 12.0))
+    let off = (extent + stroke_pad) * t.zoom + 12.0
+    let line_h = bloodnet.view.label_line_height(styled, t.zoom)
+    let center_offset = bloodnet.view.label_display_size(styled, t.zoom) * (8.0 / 14.0)
+    match n.label_side(id) {
+        .North => .Some((center.x, center.y - off - line_h))
+        .East => .Some((center.x + off, center.y - center_offset))
+        .West => .Some((center.x - off, center.y - center_offset))
+        .South => .Some((center.x, center.y + off))
+    }
 }
 
 /// Screen-space left-edge anchor of an inscription's text. Stored offsets stay screen-oriented
@@ -649,7 +750,14 @@ pub fn inscription_layout(
     } else {
         let .Some((cx, ly)) = bloodnet.view.label_screen(n, cam, owner, false) else { return out }
         let has_label = view.label_visible && n.label_of(owner).len() > 0u64
-        left = cx - block_w * 0.5
+        let side = n.label_side(owner)
+        let label_w = bloodnet.view.canvas_text_width(n.label_of(owner))
+        let center_x = match side {
+            .East => cx + label_w * 0.5
+            .West => cx - label_w * 0.5
+            _ => cx
+        }
+        left = center_x - block_w * 0.5
         top = ly + if has_label { 22.0 } else { 0.0 }
     }
     for i in 0..count {
@@ -754,6 +862,17 @@ pub fn node_boundary(n: bloodnet.model.Net, id: bloodnet.model.NodeId, toward: b
     .None
 }
 
+/// Intersect the node outline and move outward by `clearance` along its local outward normal.
+pub fn node_boundary_clearance(n: bloodnet.model.Net, id: bloodnet.model.NodeId, toward: bloodnet.model.Vec2, clearance: f32) -> Option<bloodnet.model.Vec2> {
+    for p in n.places {
+        if p.id == id { return .Some(ellipse_boundary_clearance(p.pos, toward, p.half_w, p.half_h, clearance)) }
+    }
+    for t in n.transitions {
+        if t.id == id { return .Some(rect_boundary_clearance(t.pos, toward, t.half_w, t.half_h, clearance)) }
+    }
+    .None
+}
+
 /// Ghost node boundary along an outward direction using explicit half-extents.
 pub fn boundary_point_sized(
     center: bloodnet.model.Vec2,
@@ -765,6 +884,22 @@ pub fn boundary_point_sized(
     match kind {
         bloodnet.model.NodeKind.Place => ellipse_boundary(center, dir, half_w, half_h)
         bloodnet.model.NodeKind.Transition => rect_boundary(center, dir, half_w, half_h)
+    }
+}
+
+/// Ghost node boundary with an outward clearance along the shape's local normal.
+pub fn boundary_point_sized_clearance(
+    center: bloodnet.model.Vec2,
+    kind: bloodnet.model.NodeKind,
+    half_w: f32,
+    half_h: f32,
+    dir: bloodnet.model.Vec2,
+    clearance: f32,
+) -> bloodnet.model.Vec2 {
+    let toward = bloodnet.model.Vec2.new(center.x + dir.x, center.y + dir.y)
+    match kind {
+        bloodnet.model.NodeKind.Place => ellipse_boundary_clearance(center, toward, half_w, half_h, clearance)
+        bloodnet.model.NodeKind.Transition => rect_boundary_clearance(center, toward, half_w, half_h, clearance)
     }
 }
 

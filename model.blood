@@ -89,6 +89,10 @@ pub struct Inscription {
     pub underline: bool = false
 }
 
+/// Which side of a node its label is placed on (screen orientation).
+@derive(std.Json, Eq, Hash, Copy, Show, Ord)
+pub enum LabelSide { North, East, South, West }
+
 /// A Place: an elliptical node. `half_w` and `half_h` are its semi-axes; equal values make
 /// a circle. `label` is its optional name.
 @derive(std.Json, Eq, Show)
@@ -98,6 +102,7 @@ pub struct Place {
     pub half_w: f32 = PLACE_RADIUS
     pub half_h: f32 = PLACE_RADIUS
     pub label: str = ""
+    pub label_side: LabelSide = LabelSide.South
     pub inscriptions: Vec<Inscription> = []
     /// Palette color index; 0 keeps the default theme ink.
     pub color: u8 = 0u8
@@ -115,6 +120,7 @@ pub struct Transition {
     pub half_w: f32 = TRANS_HALF_W
     pub half_h: f32 = TRANS_HALF_H
     pub label: str = ""
+    pub label_side: LabelSide = LabelSide.South
     pub inscriptions: Vec<Inscription> = []
     /// Palette color index; 0 keeps the default theme ink.
     pub color: u8 = 0u8
@@ -1421,4 +1427,91 @@ pub fn Net.label_of(n: Net, id: NodeId) -> str {
     if n.find_place(id) is .Some(p) { return p.label }
     if n.find_transition(id) is .Some(t) { return t.label }
     ""
+}
+
+pub fn Net.label_side(n: Net, id: NodeId) -> LabelSide {
+    if n.find_place(id) is .Some(p) { return p.label_side }
+    if n.find_transition(id) is .Some(t) { return t.label_side }
+    LabelSide.South
+}
+
+/// Chooses the label side with the fewest incident edges leaving the node in that direction.
+/// Ties prefer South, then North, East and West. Edge waypoints determine the initial/terminal
+/// departure direction when present, otherwise the opposite endpoint does. An existing side
+/// that is tied or within one edge of the best is kept for stability, unless the best side has
+/// zero edges and the current side has some.
+pub fn Net.best_label_side(n: Net, id: NodeId) -> LabelSide {
+    n.best_label_side_rotated(id, 0.0)
+}
+
+/// Like `best_label_side`, but classifies edge directions in the rotated screen frame so the
+/// result matches the screen-oriented label sides when the camera is rotated.
+pub fn Net.best_label_side_rotated(n: Net, id: NodeId, rotation: f32) -> LabelSide {
+    let .Some(pos) = n.node_pos(id) else { return LabelSide.South }
+    let north: u64 = 0u64
+    let east: u64 = 0u64
+    let south: u64 = 0u64
+    let west: u64 = 0u64
+    for arc in n.arcs {
+        let aim: Option<Vec2> = .None
+        if arc.from == id {
+            let .Some(target) = n.node_pos(arc.to) else { continue }
+            if arc.waypoints.len() > 0u64 {
+                let wp = arc.waypoints[0]
+                if wp.x != pos.x || wp.y != pos.y { aim = .Some(wp) } else { aim = .Some(target) }
+            } else { aim = .Some(target) }
+        } else if arc.to == id {
+            let .Some(target) = n.node_pos(arc.from) else { continue }
+            if arc.waypoints.len() > 0u64 {
+                let wp = arc.waypoints[arc.waypoints.len() - 1u64]
+                if wp.x != pos.x || wp.y != pos.y { aim = .Some(wp) } else { aim = .Some(target) }
+            } else { aim = .Some(target) }
+        } else { continue }
+        let .Some(target) = aim else { continue }
+        let dx = target.x - pos.x
+        let dy = target.y - pos.y
+        if dx == 0.0 && dy == 0.0 { continue }
+        let c = std.f32.cos(rotation)
+        let s = std.f32.sin(rotation)
+        let sx = dx * c - dy * s
+        let sy = dx * s + dy * c
+        if sx.abs() >= sy.abs() {
+            if sx > 0.0 { east += 1u64 } else { west += 1u64 }
+        } else {
+            if sy > 0.0 { south += 1u64 } else { north += 1u64 }
+        }
+    }
+    let best = LabelSide.South
+    let best_count = south
+    if north < best_count { best = .North; best_count = north }
+    if east < best_count { best = .East; best_count = east }
+    if west < best_count { best = .West; best_count = west }
+    let current = n.label_side(id)
+    let current_count = match current {
+        .North => north
+        .East => east
+        .South => south
+        .West => west
+    }
+    let slack = if best_count == 0u64 { 0u64 } else { 1u64 }
+    if current_count <= best_count + slack { return current }
+    best
+}
+
+pub fn Net.set_label_side(mut n: Net, id: NodeId, side: LabelSide) -> bool {
+    for i in 0..n.places.len() {
+        if n.places[i].id == id {
+            let old = n.places[i].clone()
+            std.mem.replace(mut n.places[i], Place { label_side: side, ..old })
+            return true
+        }
+    }
+    for i in 0..n.transitions.len() {
+        if n.transitions[i].id == id {
+            let old = n.transitions[i].clone()
+            std.mem.replace(mut n.transitions[i], Transition { label_side: side, ..old })
+            return true
+        }
+    }
+    false
 }

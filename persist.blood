@@ -6,8 +6,8 @@ namespace bloodnet.persist
 /// world units; version 2 stores it as a multiplier of the stroke width; version 3 adds
 /// node stroke width and fill choice; version 4 adds per-inscription typography and color;
 /// version 5 adds a `NoTip`/`Single`/`Double` arrowhead kind at each arc end; version 6 adds
-/// freehand annotation strokes; version 7 adds annotation colors.
-pub const VERSION: u64 = 7u64
+/// freehand annotation strokes; version 7 adds annotation colors; version 8 adds node label sides.
+pub const VERSION: u64 = 8u64
 
 @derive(std.Json)
 pub struct SavedDrawing {

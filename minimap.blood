@@ -25,14 +25,14 @@ fn panel_left(w: f32) -> f32 {
     }
 }
 
-fn panel_top() -> f32 {
-    bloodnet.app.UI_MARGIN + bloodnet.app.TOOLBAR_H + bloodnet.app.UI_GAP
+fn panel_top(w: f32, h: f32) -> f32 {
+    bloodnet.app.UI_MARGIN + bloodnet.app.topbar_height(w, h) + bloodnet.app.UI_GAP
 }
 
 pub fn contains(w: f32, h: f32, x: f32, y: f32) -> bool {
     if w < 360.0 || h < 280.0 { return false }
     let left = panel_left(w)
-    let top = panel_top()
+    let top = panel_top(w, h)
     x >= left && x <= left + WIDTH && y >= top && y <= top + HEIGHT
 }
 
@@ -51,7 +51,7 @@ pub fn layout(net: bloodnet.model.Net, w: f32, h: f32) -> Option<MapView> {
     let pad = CONTENT_PADDING * 2.0
     let zoom = std.num.min<f32>((mw - pad) / b.width(), (mh - pad) / b.height())
     let projection = bloodnet.model.Transform { zoom, pan_x: mw * 0.5 - b.center_x() * zoom, pan_y: mh * 0.5 - b.center_y() * zoom }
-    .Some(MapView { left: panel_left(w), top: panel_top(), w: mw, h: mh, projection })
+    .Some(MapView { left: panel_left(w), top: panel_top(w, h), w: mw, h: mh, projection })
 }
 
 /// Moves the camera by a minimap pointer delta relative to its current pan.

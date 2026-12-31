@@ -98,7 +98,12 @@ fn push_label(
     if text.len() == 0u64 { return }
     let .Some((lx, ly)) = bloodnet.view.label_screen(n, bloodnet.model.Transform.identity(), id, true) else { return }
     let hex = element_hex(color, bloodnet.theme.ink_body_hex())
-    out.push("<text x=\"${num(lx)}\" y=\"${num(ly + 11.0)}\" text-anchor=\"middle\" fill=\"${hex}\" font-size=\"14\" font-weight=\"700\">")
+    let anchor = match n.label_side(id) {
+        .East => "start"
+        .West => "end"
+        _ => "middle"
+    }
+    out.push("<text x=\"${num(lx)}\" y=\"${num(ly + 11.0)}\" text-anchor=\"${anchor}\" fill=\"${hex}\" font-size=\"14\" font-weight=\"700\">")
     out.push(esc(text))
     out.push("</text>")
 }
@@ -166,8 +171,9 @@ pub fn render(n: bloodnet.model.Net) -> str {
         bounds.add_rect(p.pos.x - p.half_w - p.stroke_w, p.pos.y - p.half_h - p.stroke_w, p.pos.x + p.half_w + p.stroke_w, p.pos.y + p.half_h + p.stroke_w)
         if p.label.len() > 0u64 {
             if bloodnet.view.label_screen(n, identity, p.id, true) is .Some((lx, ly)) {
-                let hw = bloodnet.view.canvas_text_width(p.label) * 0.5 + 4.0
-                bounds.add_rect(lx - hw, ly, lx + hw, ly + 22.0)
+                let tw = bloodnet.view.canvas_text_width(p.label)
+                let left = bloodnet.view.label_text_left(p.label_side, lx, tw)
+                bounds.add_rect(left - 4.0, ly, left + tw + 4.0, ly + 22.0)
             }
         }
         for ins in p.inscriptions {
@@ -182,8 +188,9 @@ pub fn render(n: bloodnet.model.Net) -> str {
         bounds.add_rect(t.pos.x - t.half_w - t.stroke_w, t.pos.y - t.half_h - t.stroke_w, t.pos.x + t.half_w + t.stroke_w, t.pos.y + t.half_h + t.stroke_w)
         if t.label.len() > 0u64 {
             if bloodnet.view.label_screen(n, identity, t.id, true) is .Some((lx, ly)) {
-                let hw = bloodnet.view.canvas_text_width(t.label) * 0.5 + 4.0
-                bounds.add_rect(lx - hw, ly, lx + hw, ly + 22.0)
+                let tw = bloodnet.view.canvas_text_width(t.label)
+                let left = bloodnet.view.label_text_left(t.label_side, lx, tw)
+                bounds.add_rect(left - 4.0, ly, left + tw + 4.0, ly + 22.0)
             }
         }
         for ins in t.inscriptions {

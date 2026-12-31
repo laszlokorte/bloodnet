@@ -29,8 +29,34 @@ test "custom sizes determine bounds, hits and arc endpoints" {
     assert bloodnet.view.node_boundary(n, t, bloodnet.model.Vec2.new(110.0, 30.0)) == .Some(bloodnet.model.Vec2.new(110.0, 70.0))
     assert bloodnet.view.node_boundary(n, n.arcs[0].id, n.places[0].pos) is .None
     let route = (bloodnet.view.arc_route(n, n.arcs[0]) ?? route_default())
-    assert route.points[0] == bloodnet.model.Vec2.new(50.0, 20.0)
-    assert route.points[route.points.len() - 1u64] == bloodnet.model.Vec2.new(100.0, 20.0)
+    assert route.points[0] == bloodnet.model.Vec2.new(51.0, 20.0)
+    assert approx(route.points[route.points.len() - 1u64].x, 96.975, 0.001)
+    assert route.points[route.points.len() - 1u64].y == 20.0
+}
+
+test "arc endpoints clear node strokes and arrowhead thickness" {
+    let n = bloodnet.model.Net.new()
+    let p = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let t = n.add_transition(bloodnet.model.Vec2.new(200.0, 0.0))
+    let .Some(id) = n.add_arc(p, t) else { assert false; return }
+    let _ = n.set_node_stroke_width(p, 10.0)
+    let _ = n.set_node_stroke_width(t, 6.0)
+    let _ = n.set_arc_stroke_width(id, 4.0)
+    let _ = n.set_arc_tip_kind(id, .From, .NoTip)
+    let _ = n.set_arc_tip_kind(id, .To, .Single)
+    let .Some(arc) = n.find_arc(id) else { assert false; return }
+    let route = (bloodnet.view.arc_route(n, arc) ?? route_default())
+    // Source: radius 28 + stroke half 5, no tip. Target: half 22 + stroke half 3 + arrow half 2.
+    assert approx(route.points[0].x, 33.0, 0.001) && approx(route.points[0].y, 0.0, 0.001)
+    assert approx(route.points[route.points.len() - 1u64].x, 173.0, 0.001)
+    let plain = (bloodnet.view.arc_route_styled(n, arc, false) ?? route_default())
+    assert approx(plain.points[0].x, 29.0, 0.001)
+    assert approx(plain.points[plain.points.len() - 1u64].x, 176.0, 0.001)
+    // Without a tip the edge stroke half is not added on that end.
+    let _ = n.set_arc_tip_kind(id, .To, .NoTip)
+    let .Some(arc2) = n.find_arc(id) else { assert false; return }
+    let route2 = (bloodnet.view.arc_route(n, arc2) ?? route_default())
+    assert approx(route2.points[route2.points.len() - 1u64].x, 175.0, 0.001)
 }
 
 test "arcs form a multigraph connecting opposite kinds in both directions" {
@@ -345,13 +371,13 @@ test "step routes use axis ports and expose interior segment grips" {
     let arc = (n.find_arc(id) ?? arc_default())
     let route = (bloodnet.view.arc_route(n, arc) ?? route_default())
     assert route.points.len() == 4u64
-    assert route.points[0] == bloodnet.model.Vec2.new(28.0, 0.0)
-    assert route.points[1] == bloodnet.model.Vec2.new(103.0, 0.0)
-    assert route.points[2] == bloodnet.model.Vec2.new(103.0, 80.0)
-    assert route.points[3] == bloodnet.model.Vec2.new(178.0, 80.0)
+    assert route.points[0] == bloodnet.model.Vec2.new(29.0, 0.0)
+    assert approx(route.points[1].x, 102.4375, 0.001) && route.points[1].y == 0.0
+    assert approx(route.points[2].x, 102.4375, 0.001) && route.points[2].y == 80.0
+    assert approx(route.points[3].x, 175.875, 0.001) && route.points[3].y == 80.0
     let grips = bloodnet.view.arc_segments(n, arc)
     assert grips.len() == 1u64
-    assert grips[0].mid == bloodnet.model.Vec2.new(103.0, 40.0)
+    assert approx(grips[0].mid.x, 102.4375, 0.001) && grips[0].mid.y == 40.0
     assert !grips[0].horizontal
     assert bloodnet.view.arc_prototypes(n, arc).is_empty()
 }
@@ -484,6 +510,59 @@ test "zoom_to_rect fills the viewport and preserves rotation" {
     assert next.rotation == 0.6
     let at = next.to_screen(center_world)
     assert (at.x - 400.0).abs() < 0.01 && (at.y - 300.0).abs() < 0.01
+}
+
+test "best label side avoids the directions with the most incident edges" {
+    let n = bloodnet.model.Net.new()
+    let p = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let east = n.add_transition(bloodnet.model.Vec2.new(100.0, 0.0))
+    let south = n.add_transition(bloodnet.model.Vec2.new(0.0, 100.0))
+    let west = n.add_transition(bloodnet.model.Vec2.new(-100.0, 0.0))
+    let _ = n.add_arc(p, east)
+    let _ = n.add_arc(south, p)
+    let _ = n.add_arc(west, p)
+    assert n.best_label_side(p) == .North
+    let isolated = n.add_place(bloodnet.model.Vec2.new(500.0, 500.0))
+    assert n.best_label_side(isolated) == .South
+    // A waypoint near the source overrides the far endpoint's direction.
+    let r = n.add_place(bloodnet.model.Vec2.new(1000.0, 0.0))
+    let far = n.add_transition(bloodnet.model.Vec2.new(1100.0, 0.0))
+    let bend = (n.add_arc(r, far) ?? bloodnet.model.NodeId.new(0u64))
+    let _ = n.insert_waypoint(bend, 0u64, bloodnet.model.Vec2.new(1000.0, -100.0))
+    let below = n.add_transition(bloodnet.model.Vec2.new(1000.0, 100.0))
+    let _ = n.add_arc(r, below)
+    assert n.best_label_side(r) == .East
+    // A quarter-turn camera maps world east/west edges to screen north/south, so the clearest
+    // screen side becomes east/west instead of the unrotated south tie-break.
+    let rn = bloodnet.model.Net.new()
+    let center = rn.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let right = rn.add_transition(bloodnet.model.Vec2.new(100.0, 0.0))
+    let left = rn.add_transition(bloodnet.model.Vec2.new(-100.0, 0.0))
+    let _ = rn.add_arc(center, right)
+    let _ = rn.add_arc(left, center)
+    assert rn.best_label_side(center) == .South
+    assert rn.best_label_side_rotated(center, 1.5707963) == .East
+    // Hysteresis keeps a current side that is only one edge worse than the best, and keeps
+    // tied sides instead of switching between equally good orientations.
+    let hn = bloodnet.model.Net.new()
+    let hp = hn.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let he = hn.add_transition(bloodnet.model.Vec2.new(100.0, 0.0))
+    let hw = hn.add_transition(bloodnet.model.Vec2.new(-100.0, 0.0))
+    let hnn = hn.add_transition(bloodnet.model.Vec2.new(0.0, -100.0))
+    let hs = hn.add_transition(bloodnet.model.Vec2.new(0.0, 100.0))
+    let hs2 = hn.add_transition(bloodnet.model.Vec2.new(0.0, 150.0))
+    let _ = hn.add_arc(hp, he)
+    let _ = hn.add_arc(hp, hw)
+    let _ = hn.add_arc(hp, hnn)
+    let _ = hn.add_arc(hp, hs)
+    let _ = hn.add_arc(hp, hs2)
+    // Current South has 2 edges while North has the fewest (1); South is within the slack.
+    assert hn.best_label_side(hp) == .South
+    let _ = hn.set_label_side(hp, .East)
+    assert hn.best_label_side(hp) == .East
+    let loose = hn.add_place(bloodnet.model.Vec2.new(500.0, 500.0))
+    let _ = hn.set_label_side(loose, .North)
+    assert hn.best_label_side(loose) == .North
 }
 
 test "inscriptions add, edit, move and remove on nodes and arcs" {

@@ -155,6 +155,12 @@ for event in ('type', 'ev.down'):
     s = patch(s, f'send({event}, 0, pt[0], pt[1])', f'send({event}, pointerMods(e), pt[0], pt[1])')
 anchor = '      const noMod = !e.metaKey && !e.ctrlKey && !e.altKey'
 s = patch(s, anchor, """      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.isComposing && !e.defaultPrevented &&
+          (inSurface(e.target) || isRootTarget(e.target)) && /^f$/i.test(e.key)) {
+        e.preventDefault()
+        send(ev.key, modifiers(e), e.key.codePointAt(0))
+        return
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.isComposing && !e.defaultPrevented &&
           !isTextTarget(e.target) && (inSurface(e.target) || isRootTarget(e.target)) && /^[zyacxv]$/i.test(e.key)) {
         e.preventDefault()
         send(ev.key, modifiers(e), e.key.codePointAt(0))
@@ -182,7 +188,9 @@ s = patch(s,
           const fieldName = c.name ?? ''
           const inlineCanvas = fieldName === 'Edit label' || fieldName === 'Edit inscription'
           b.style.fontSize = inlineCanvas ? `${Math.max(1, h / 1.7)}px` : '14px'
-          b.style.fontWeight = fieldName === 'Edit label' ? '700' : '400'
+          b.style.fontWeight = fieldName === 'Edit label' || fieldName === 'Label' ? '700' : '400'
+          // Sidebar fields use 8pt insets; inline canvas editors use 4pt.
+          b.style.padding = inlineCanvas ? '0 4px' : '0 8px'
         }
 """)
 # Forward right/middle mouse buttons and suppress the canvas context menu.
@@ -277,6 +285,11 @@ s = patch(s,
   if (ui && typeof ui.setRefresh === 'function') ui.setRefresh(() => { if (!tornDown && !ui.dead) send() })
 
   function clearSchedule() {""")
+# App-issued focus commands (such as Ctrl+F autofocusing the search field) must also take
+# effect while the page itself owns focus (fresh load, or after clicking the canvas).
+s = patch(s,
+    "if (targetUsable && syncedFocus !== nextFocus && activeWasOwned) {",
+    "const activeIsIdle = !active || active === document.body || active === document.documentElement\n        if (targetUsable && syncedFocus !== nextFocus && (activeWasOwned || activeIsIdle)) {")
 open(p, "w").write(s)
 
 # Draw at the platform font's natural width. Keep the enclosing panel clip, not
