@@ -5,6 +5,8 @@ It runs natively on Linux and in the browser through WebAssembly from the same U
 
 ![Bloodnet screenshot](bloodnet.png)
 
+[Live Demo](https://static.laszlokorte.de/bloodnet/)
+
 ## Features
 
 - **Infinite canvas** — pan, zoom and rotate the document without fixed bounds.
