@@ -37,7 +37,7 @@ priv enum ToolbarIcon {
     BackwardReplace
 }
 
-const EXAMPLE_LABELS: [str; 3] = ["Chain", "Producer / consumer", "Pipeline"]
+const EXAMPLE_LABELS: [str; 4] = ["Chain", "Producer / consumer", "Pipeline", "Dining philosophers"]
 
 priv const BRAND_ICON_PT: f32 = 24.0
 

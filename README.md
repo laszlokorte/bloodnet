@@ -3,6 +3,8 @@
 A Petri net editor on an infinite canvas, written in [Blood](https://github.com/anomalyco/blood).
 It runs natively on Linux and in the browser through WebAssembly from the same UI code.
 
+![Bloodnet screenshot](bloodnet.png)
+
 ## Features
 
 - **Infinite canvas** — pan, zoom and rotate the document without fixed bounds.

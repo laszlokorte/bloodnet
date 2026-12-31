@@ -568,6 +568,43 @@ priv fn add_example_inscription(mut n: bloodnet.model.Net, owner: bloodnet.model
     }
 }
 
+priv fn dining_ring_point(radius: f32, angle: f32) -> bloodnet.model.Vec2 {
+    bloodnet.model.Vec2.new(std.f32.cos(angle) * radius, std.f32.sin(angle) * radius)
+}
+
+priv fn add_dining_philosopher(
+    mut n: bloodnet.model.Net,
+    thinking_pos: bloodnet.model.Vec2,
+    eating_pos: bloodnet.model.Vec2,
+    pick_pos: bloodnet.model.Vec2,
+    drop_pos: bloodnet.model.Vec2,
+    fork_a: bloodnet.model.NodeId,
+    fork_b: bloodnet.model.NodeId,
+    suffix: str,
+) {
+    let thinking = n.add_place(thinking_pos)
+    n.set_label(thinking, "thinking_${suffix}")
+    let _ = n.set_element_color(thinking, 6u8)
+    add_example_inscription(mut n, thinking, "1", 0.0, 42.0)
+    let eating = n.add_place(eating_pos)
+    n.set_label(eating, "eating_${suffix}")
+    let _ = n.set_element_color(eating, 4u8)
+    let pick = n.add_transition(pick_pos)
+    n.set_label(pick, "pick_${suffix}")
+    let _ = n.set_element_color(pick, 2u8)
+    let drop = n.add_transition(drop_pos)
+    n.set_label(drop, "drop_${suffix}")
+    let _ = n.set_element_color(drop, 1u8)
+    let _ = n.add_arc(thinking, pick)
+    let _ = n.add_arc(fork_a, pick)
+    let _ = n.add_arc(fork_b, pick)
+    let _ = n.add_arc(pick, eating)
+    let _ = n.add_arc(eating, drop)
+    let _ = n.add_arc(drop, thinking)
+    let _ = n.add_arc(drop, fork_a)
+    let _ = n.add_arc(drop, fork_b)
+}
+
 /// Loads one of the built-in example nets.
 pub fn State.load_example(mut s: State, which: u8) {
     s.net = bloodnet.model.Net.new()
@@ -613,6 +650,31 @@ pub fn State.load_example(mut s: State, which: u8) {
         add_example_inscription(mut s.net, p2, "1", 0.0, 42.0)
         add_example_inscription(mut s.net, t2, "do: ok", 0.0, 42.0)
         add_example_inscription(mut s.net, p3, "1", 0.0, 42.0)
+    } else if which == 3u8 {
+        // Dining philosophers: five philosophers share five forks around a ring.
+        let tau = 6.283185307179586
+        let forks: Vec<bloodnet.model.NodeId> = []
+        for i in 0..5u64 {
+            let angle = i.to_f32() * tau / 5.0 - 1.57079632679 + tau / 10.0
+            let fork = s.net.add_place(dining_ring_point(140.0, angle))
+            s.net.set_label(fork, "fork_${i + 1u64}")
+            let _ = s.net.set_element_color(fork, 3u8)
+            add_example_inscription(mut s.net, fork, "1", 0.0, 42.0)
+            forks.push(fork)
+        }
+        for i in 0..5u64 {
+            let angle = i.to_f32() * tau / 5.0 - 1.57079632679
+            add_dining_philosopher(
+                mut s.net,
+                dining_ring_point(360.0, angle - 0.18),
+                dining_ring_point(360.0, angle + 0.18),
+                dining_ring_point(240.0, angle - 0.16),
+                dining_ring_point(240.0, angle + 0.16),
+                forks[i],
+                forks[(i + 4u64) % 5u64],
+                "${i + 1u64}",
+            )
+        }
     } else {
         // Basic chain: two places and a transition connected by arcs.
         let p = s.net.add_place(bloodnet.model.Vec2.new(-160.0, 0.0))

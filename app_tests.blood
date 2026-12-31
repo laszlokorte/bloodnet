@@ -1064,7 +1064,7 @@ test "arc style changes are undoable and prototype drag needs movement" {
     assert s.net.find_arc(edge) is .Some(arc) && arc.style == .Linear
 }
 
-test "three built-in examples load valid nets and close the examples menu" {
+test "four built-in examples load valid nets and close the examples menu" {
     let s = bloodnet.app.State.new()
     s.example_menu_open = true
     send(mut s, .LoadExample { which: 1 })
@@ -1076,6 +1076,11 @@ test "three built-in examples load valid nets and close the examples menu" {
     assert s.net.places.len() == 3u64 && s.net.transitions.len() == 2u64 && s.net.arcs.len() == 4u64
     assert bloodnet.validate.warnings(s.net).is_empty()
     assert s.net.places[0u64].label == "draft"
+    send(mut s, .LoadExample { which: 3 })
+    assert s.net.places.len() == 15u64 && s.net.transitions.len() == 10u64 && s.net.arcs.len() == 40u64
+    assert bloodnet.validate.warnings(s.net).is_empty()
+    assert s.net.places[0u64].label == "fork_1" && s.net.places[0u64].color == 3u8
+    assert s.net.transitions[0u64].label == "pick_1" && s.net.transitions[0u64].color == 2u8
     send(mut s, .LoadExample { which: 0 })
     assert s.net.places.len() == 2u64 && s.net.transitions.len() == 1u64 && s.net.arcs.len() == 2u64
     assert s.net.places[0u64].label == "p1"
