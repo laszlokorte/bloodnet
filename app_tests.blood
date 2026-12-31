@@ -4019,3 +4019,15 @@ test "topbar wraps into rows as the viewport narrows" {
     assert bloodnet.app.topbar_height(1600.0, 900.0) == 52.0
     assert bloodnet.app.topbar_height(1100.0, 760.0) > 52.0
 }
+
+test "built-in examples carry realigned inscriptions and fitted label sides" {
+    for w in 0..4u8 {
+        let s = bloodnet.app.State.new()
+        s.load_example(w)
+        s.select_all()
+        // Re-running the realign and best-side passes must be a no-op.
+        assert !s.realign_selected_inscriptions()
+        assert !s.fit_selected_label_sides()
+        assert bloodnet.validate.warnings(s.net).is_empty()
+    }
+}

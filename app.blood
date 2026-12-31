@@ -840,20 +840,28 @@ priv fn add_dining_philosopher(
     drop_pos: bloodnet.model.Vec2,
     fork_a: bloodnet.model.NodeId,
     fork_b: bloodnet.model.NodeId,
+    thinking_side: bloodnet.model.LabelSide,
+    eating_side: bloodnet.model.LabelSide,
+    pick_side: bloodnet.model.LabelSide,
+    drop_side: bloodnet.model.LabelSide,
     suffix: str,
 ) {
     let thinking = n.add_place(thinking_pos)
     n.set_label(thinking, "thinking_${suffix}")
+    let _ = n.set_label_side(thinking, thinking_side)
     let _ = n.set_element_color(thinking, 6u8)
-    add_example_inscription(mut n, thinking, "1", 0.0, 42.0)
+    add_example_inscription(mut n, thinking, "1", -4.2, 67.1)
     let eating = n.add_place(eating_pos)
     n.set_label(eating, "eating_${suffix}")
+    let _ = n.set_label_side(eating, eating_side)
     let _ = n.set_element_color(eating, 4u8)
     let pick = n.add_transition(pick_pos)
     n.set_label(pick, "pick_${suffix}")
+    let _ = n.set_label_side(pick, pick_side)
     let _ = n.set_element_color(pick, 2u8)
     let drop = n.add_transition(drop_pos)
     n.set_label(drop, "drop_${suffix}")
+    let _ = n.set_label_side(drop, drop_side)
     let _ = n.set_element_color(drop, 1u8)
     let _ = n.add_arc(thinking, pick)
     let _ = n.add_arc(fork_a, pick)
@@ -879,11 +887,11 @@ pub fn State.load_example(mut s: State, which: u8) {
         let p_out = s.net.add_place(bloodnet.model.Vec2.new(219.34, -40.0))
         s.net.set_label(p_out, "output")
         let _ = s.net.set_element_color(p_out, 6u8)
-        if s.net.add_arc(p_in, t) is .Some(a) { add_example_inscription(mut s.net, a, "x", 0.0, 20.0) }
-        if s.net.add_arc(t, p_out) is .Some(a) { add_example_inscription(mut s.net, a, "x", 0.0, 20.0) }
-        add_example_inscription(mut s.net, p_in, "1", 0.0, 42.0)
-        add_example_inscription(mut s.net, t, "do: x", 0.0, 42.0)
-        add_example_inscription(mut s.net, p_out, "[]", 0.0, 42.0)
+        if s.net.add_arc(p_in, t) is .Some(a) { add_example_inscription(mut s.net, a, "x", -4.2, 19.1) }
+        if s.net.add_arc(t, p_out) is .Some(a) { add_example_inscription(mut s.net, a, "x", -4.2, 19.1) }
+        add_example_inscription(mut s.net, p_in, "1", -4.2, 67.1)
+        add_example_inscription(mut s.net, t, "do: x", -21.0, 59.1)
+        add_example_inscription(mut s.net, p_out, "[]", -8.4, 67.1)
     } else if which == 2u8 {
         // Five-step pipeline with patterns on every place-to-transition arc.
         let p1 = s.net.add_place(bloodnet.model.Vec2.new(-434.26, 0.0))
@@ -901,18 +909,19 @@ pub fn State.load_example(mut s: State, which: u8) {
         let p3 = s.net.add_place(bloodnet.model.Vec2.new(434.26, 0.0))
         s.net.set_label(p3, "archive")
         let _ = s.net.set_element_color(p3, 7u8)
-        if s.net.add_arc(p1, t1) is .Some(a) { add_example_inscription(mut s.net, a, "doc", 0.0, 20.0) }
-        if s.net.add_arc(t1, p2) is .Some(a) { add_example_inscription(mut s.net, a, "doc", 0.0, 20.0) }
-        if s.net.add_arc(p2, t2) is .Some(a) { add_example_inscription(mut s.net, a, "ok", 0.0, 20.0) }
-        if s.net.add_arc(t2, p3) is .Some(a) { add_example_inscription(mut s.net, a, "ok", 0.0, 20.0) }
-        add_example_inscription(mut s.net, p1, "1", 0.0, 42.0)
-        add_example_inscription(mut s.net, t1, "do: doc", 0.0, 42.0)
-        add_example_inscription(mut s.net, p2, "1", 0.0, 42.0)
-        add_example_inscription(mut s.net, t2, "do: ok", 0.0, 42.0)
-        add_example_inscription(mut s.net, p3, "1", 0.0, 42.0)
+        if s.net.add_arc(p1, t1) is .Some(a) { add_example_inscription(mut s.net, a, "doc", -12.6, 19.1) }
+        if s.net.add_arc(t1, p2) is .Some(a) { add_example_inscription(mut s.net, a, "doc", -12.6, 19.1) }
+        if s.net.add_arc(p2, t2) is .Some(a) { add_example_inscription(mut s.net, a, "ok", -8.4, 19.1) }
+        if s.net.add_arc(t2, p3) is .Some(a) { add_example_inscription(mut s.net, a, "ok", -8.4, 19.1) }
+        add_example_inscription(mut s.net, p1, "1", -4.2, 67.1)
+        add_example_inscription(mut s.net, t1, "do: doc", -29.4, 59.1)
+        add_example_inscription(mut s.net, p2, "1", -4.2, 67.1)
+        add_example_inscription(mut s.net, t2, "do: ok", -25.2, 59.1)
+        add_example_inscription(mut s.net, p3, "1", -4.2, 67.1)
     } else if which == 3u8 {
-        // Dining philosophers: five philosophers share five forks around a ring. Coordinates are
-        // the baked result of running the whole-net auto layout once.
+        // Dining philosophers: five philosophers share five forks around a ring. Coordinates,
+        // label sides and inscription offsets are the baked result of running the whole-net
+        // auto layout with inscription realignment and best-side label fitting once.
         let fork_pos: [bloodnet.model.Vec2; 5] = [
             bloodnet.model.Vec2.new(65.61, -90.33),
             bloodnet.model.Vec2.new(106.19, 34.52),
@@ -948,12 +957,18 @@ pub fn State.load_example(mut s: State, which: u8) {
             bloodnet.model.Vec2.new(-219.58, 217.71),
             bloodnet.model.Vec2.new(-274.94, -141.52),
         ]
+        let fork_sides: [bloodnet.model.LabelSide; 5] = [.South, .West, .North, .East, .South]
+        let thinking_sides: [bloodnet.model.LabelSide; 5] = [.North, .North, .South, .South, .South]
+        let eating_sides: [bloodnet.model.LabelSide; 5] = [.North, .South, .South, .South, .North]
+        let pick_sides: [bloodnet.model.LabelSide; 5] = [.East, .North, .East, .East, .South]
+        let drop_sides: [bloodnet.model.LabelSide; 5] = [.East, .South, .West, .West, .North]
         let forks: Vec<bloodnet.model.NodeId> = []
         for i in 0..5u64 {
             let fork = s.net.add_place(fork_pos[i])
             s.net.set_label(fork, "fork_${i + 1u64}")
+            let _ = s.net.set_label_side(fork, fork_sides[i])
             let _ = s.net.set_element_color(fork, 3u8)
-            add_example_inscription(mut s.net, fork, "1", 0.0, 42.0)
+            add_example_inscription(mut s.net, fork, "1", -4.2, 67.1)
             forks.push(fork)
         }
         for i in 0..5u64 {
@@ -965,6 +980,10 @@ pub fn State.load_example(mut s: State, which: u8) {
                 drop_pos[i],
                 forks[i],
                 forks[(i + 4u64) % 5u64],
+                thinking_sides[i],
+                eating_sides[i],
+                pick_sides[i],
+                drop_sides[i],
                 "${i + 1u64}",
             )
         }

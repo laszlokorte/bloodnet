@@ -208,10 +208,6 @@ pub fn draw(s: bloodnet.app.State, mut v: ui.View<bloodnet.app.Msg>) {
                 }
             })
         }
-        // Floating top bar: brand + undo/redo.
-        v.col("topbar_slot", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: margin, top: margin, right: margin } }) { mut v =>
-            bloodnet.topbar(s, cw, ch, mut v)
-        }
         // Floating vertical tool rail on the left.
         v.col("rail_slot", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: margin, top: top_offset } }) { mut v =>
             bloodnet.toolbar(s, cw, ch, mut v)
@@ -253,6 +249,11 @@ pub fn draw(s: bloodnet.app.State, mut v: ui.View<bloodnet.app.Msg>) {
         let zoom_top = std.num.max<f32>(h - zoom_bottom - 50.0, 0.0)
         v.col("zoom_slot", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: margin, top: zoom_top } }) { mut v =>
             bloodnet.zoom_panel(view_cam.zoom, cw, ch, mut v)
+        }
+        // Floating top bar: brand + undo/redo. Declared last so its dropdown menus paint
+        // above the other floating panels (tool options, inspector, warning/search panels).
+        v.col("topbar_slot", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: margin, top: margin, right: margin } }) { mut v =>
+            bloodnet.topbar(s, cw, ch, mut v)
         }
         draw_inscription_picker(s, cw, ch, mut v)
     }
