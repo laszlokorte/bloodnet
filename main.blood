@@ -33,7 +33,7 @@ pub fn draw(s: bloodnet.app.State, mut v: ui.View<bloodnet.app.Msg>) {
     if s.fit_pending {
         if s.net.bounds() is .Some(b) {
             let (fw, fh) = bloodnet.app.fit_viewport(cw, ch)
-            view_cam = bloodnet.model.Transform.fit(b, fw, fh, 80.0)
+            view_cam = bloodnet.model.Transform.fit(b, fw, fh, bloodnet.app.FIT_PADDING)
         }
     }
     let warnings = bloodnet.validate.warnings(s.net)
@@ -71,6 +71,8 @@ pub fn draw(s: bloodnet.app.State, mut v: ui.View<bloodnet.app.Msg>) {
         v.key(ui.KeyIn.Escape, ui.Mods {}, bloodnet.app.Msg.Key { key: ui.KeyIn.Escape, mods: ui.Mods {}, vp_w: cw, vp_h: ch })
         v.key(ui.KeyIn.Delete, ui.Mods {}, bloodnet.app.Msg.Key { key: ui.KeyIn.Delete, mods: ui.Mods {}, vp_w: cw, vp_h: ch })
         v.key(ui.KeyIn.Backspace, ui.Mods {}, bloodnet.app.Msg.Key { key: ui.KeyIn.Backspace, mods: ui.Mods {}, vp_w: cw, vp_h: ch })
+        v.key(ui.KeyIn.Delete, ui.Mods { shift: true }, bloodnet.app.Msg.Key { key: ui.KeyIn.Delete, mods: ui.Mods { shift: true }, vp_w: cw, vp_h: ch })
+        v.key(ui.KeyIn.Backspace, ui.Mods { shift: true }, bloodnet.app.Msg.Key { key: ui.KeyIn.Backspace, mods: ui.Mods { shift: true }, vp_w: cw, vp_h: ch })
         if s.show_search_panel {
             v.key(ui.KeyIn.Up, ui.Mods {}, bloodnet.app.Msg.SearchMove { delta: -1 })
             v.key(ui.KeyIn.Down, ui.Mods {}, bloodnet.app.Msg.SearchMove { delta: 1 })
@@ -78,11 +80,59 @@ pub fn draw(s: bloodnet.app.State, mut v: ui.View<bloodnet.app.Msg>) {
         // Full-window canvas with the UI panels floating above it.
         v.stack("canvas", ui.Box { style: v.style(ui.Style { clip_children: true }), w: .Fill, h: .Fill }) { mut v =>
             let selected = s.selected_ids()
+            let spacer_fade = bloodnet.app.State.spacer_affected_ids(s)
                 v.canvas("grid", ui.Size { w: cw, h: ch }, |mut c, _| {
                     bloodnet.draw.paint_grid_layer(view_cam, cw, ch, s.show_grid, mut c)
                 })
+                if !s.net.frames.is_empty() {
+                    let frames = bloodnet.frames.ordered(s.net)
+                    let invalid: Set<bloodnet.model.NodeId> = Set.new()
+                    for warn in warnings {
+                        if warn.target == .FrameOverlap { let _ = invalid.insert(warn.owner) }
+                    }
+                    for frame in frames {
+                        let active = selected.contains(frame.id)
+                        let blocked = invalid.contains(frame.id)
+                        let faded = spacer_fade.contains(frame.id)
+                        v.canvas("frame${frame.id.raw}", ui.Size { w: cw, h: ch }, |mut c, _| {
+                            if faded { c.set_alpha(0.25) }
+                            bloodnet.draw.paint_frame(frame, view_cam, s.show_styles, active, blocked, mut c)
+                            if faded { c.set_alpha(1.0) }
+                        })
+                    }
+                }
+                if bloodnet.app.State.spacer_preview(s) is .Some(preview) {
+                    for id in preview.ids {
+                        if preview.net.find_frame(id) is .Some(frame) {
+                            v.canvas("spacer_frame${id.raw}", ui.Size { w: cw, h: ch }, |mut c, _| {
+                                bloodnet.draw.paint_spacer_frame_preview(frame, view_cam, mut c)
+                            })
+                        }
+                    }
+                }
+                if !s.net.frames.is_empty() {
+                    v.stack("frame_labels", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                        if s.show_labels {
+                            for frame in s.net.frames {
+                                if !(s.label_editing && s.label_for == .Some(frame.id)) {
+                                    let active = selected.contains(frame.id)
+                                    let frame_style = if s.show_styles && frame.color != 0u8 {
+                                        let st = bloodnet.theme.canvas_label_for(frame.color, active)
+                                        st.font = bloodnet.theme.font_canvas_label(label_font_size)
+                                        v.style(st)
+                                    } else if active { selected_label_style } else { label_style }
+                                    canvas_label_sized(s.net, view_cam, cw, ch, frame.id, frame.label, s.show_styles, frame_style, label_font_size, mut v)
+                                }
+                            }
+                        }
+                    }
+                }
+                if s.frame_preview() is .Some(box) {
+                    v.canvas("frame_preview", ui.Size { w: cw, h: ch }, |mut c, _| {
+                        bloodnet.draw.paint_frame_preview(box, view_cam, mut c)
+                    })
+                }
                 let elem_plan = bloodnet.draw.plan_elements(s.net, view_cam.zoom, s.show_styles, fill_kind)
-                let spacer_fade = bloodnet.app.State.spacer_affected_ids(s)
                 for i in 0..elem_plan.layers {
                     let layer = i
                     v.canvas("elems${i}", ui.Size { w: cw, h: ch }, |mut c, _| {
@@ -116,7 +166,7 @@ pub fn draw(s: bloodnet.app.State, mut v: ui.View<bloodnet.app.Msg>) {
                 }
                 v.canvas("overlay_below", ui.Size { w: cw, h: ch }, |mut c, _| {
                     if s.creation() is .Some(plan) {
-                        let appearance = bloodnet.app.State.node_tool_appearance(s, plan.kind)
+                        let appearance = s.node_defaults
                         bloodnet.draw.creation(plan, appearance, s.show_styles, view_cam, fill_kind, mut c)
                     }
                     bloodnet.draw.paint_overlay_below(s, view_cam, s.connection(), s.marquee(), mut c)
@@ -130,6 +180,9 @@ pub fn draw(s: bloodnet.app.State, mut v: ui.View<bloodnet.app.Msg>) {
                 })
                 // Labels at each node anchor, offset by screen position via stack padding.
                 v.stack("labels", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    if s.show_labels && s.label_editing && s.label_for is .Some(id) && s.net.find_frame(id).is_some() {
+                        canvas_label_editor_sized(s.net, view_cam, cw, ch, id, s.label_field, s.show_styles, label_font_size, mut v)
+                    }
                     for p in s.net.places {
                         let is_selected = selected.contains(p.id)
                         if s.show_labels {
@@ -288,6 +341,12 @@ priv fn draw_tooltip(s: bloodnet.app.State, width: f32, height: f32, mut v: ui.V
     }
 }
 
+priv fn inscription_color_chip(index: u64, mut v: ui.View<bloodnet.app.Msg>) {
+    let bg = if index == 0u64 { ui.Color.clear() } else { bloodnet.theme.palette_color(inscription_color_option(index)) }
+    let style = v.style(ui.Style { bg: .Some(bg), border: .Some(bloodnet.theme.rule_strong()), border_w: 1.0, radius: 3.0 })
+    v.rect("swatch", ui.Box { w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 12.0 }, style })
+}
+
 /// Compact select trigger used for inscription font size and color. Its menu is rendered
 /// separately at the root overlay from the trigger's viewport rect so it never shifts or gets
 /// clipped by the scrollable sidebar.
@@ -300,6 +359,7 @@ priv fn inscription_select(
     open: bool,
     picker: bloodnet.app.InscriptionPickerRef,
 ) {
+    let is_color = placeholder == "Color"
     let trigger_bg = bloodnet.theme.surface2()
     let border = bloodnet.theme.rule()
     let quiet = bloodnet.theme.ink2()
@@ -310,7 +370,7 @@ priv fn inscription_select(
             let has_sel = selected is .Some(ix) && ix < options.len()
             let fg = if has_sel { ink } else { quiet }
             let action_st = v.style(ui.Style {
-                pad: ui.Insets { left: 10.0, top: 8.0, right: 28.0, bottom: 8.0 }
+                pad: ui.Insets { left: if is_color { 28.0 } else { 10.0 }, top: 8.0, right: 28.0, bottom: 8.0 }
                 radius: 6.0
                 border_w: 1.0
                 bg: .Some(trigger_bg)
@@ -347,10 +407,11 @@ priv fn inscription_select(
             })
             v.describe(if open && options.len() > 0u64 { ui.EXPANDED } else { 0u8 }, "")
             let ornament_st = v.style(ui.Style {
-                pad: ui.Insets { left: 0.0, top: 0.0, right: 8.0, bottom: 0.0 }
+                pad: ui.Insets { left: 10.0, top: 0.0, right: 8.0, bottom: 0.0 }
             })
             v.row("ornament", ui.Box { h: .Fill, align: .Center, style: ornament_st }) { mut v =>
                 v.decorative()
+                if is_color { inscription_color_chip(selected ?? 0u64, mut v) }
                 v.spacer("lead", .Fill, .Fill)
                 v.system_symbol(
                     "chev",
@@ -420,11 +481,31 @@ priv fn picker_menu_at(
     let x = std.num.clamp<f32>(anchor.x, margin, max_x)
     v.col("picker_at", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
         v.col("picker_menu", ui.Box { w: .Fixed { pt: menu_w }, h: .Hug }) { mut v =>
-            ui.kit.menu(mut v, "menu", labels, .Dark, |ix| if is_size {
-                bloodnet.app.Msg.SetInscriptionFontSize { target, size: bloodnet.model.inscription_font_size_option(ix) }
+            if is_size {
+                ui.kit.menu(mut v, "menu", labels, .Dark, |ix| {
+                    bloodnet.app.Msg.SetInscriptionFontSize { target, size: bloodnet.model.inscription_font_size_option(ix) }
+                })
             } else {
-                bloodnet.app.Msg.SetInscriptionColor { target, color: inscription_color_option(ix) }
-            })
+                let popup = v.style(bloodnet.theme.tool_options_style())
+                v.col("menu", ui.Box { gap: 2.0, style: popup }) { mut v =>
+                    for i in 0..labels.len() {
+                        v.row_ix(i, ui.Box { h: .Fixed { pt: 28.0 } }) { mut v =>
+                            v.stack("choice", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                                let st = bloodnet.theme.button_style(selected == .Some(i))
+                                st.pad = ui.Insets.xy(26.0, 3.0)
+                                st.font = bloodnet.theme.font_body(13.0)
+                                st.text_align = .Some(.Left)
+                                v.button_box("item", labels[i], .Fill, .Fill, v.style(st), bloodnet.app.Msg.SetInscriptionColor { target, color: inscription_color_option(i) })
+                                v.describe(ui.SELECTABLE, "")
+                                v.row("chip", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: 8.0 } }) { mut v =>
+                                    v.decorative()
+                                    inscription_color_chip(i, mut v)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -811,6 +892,7 @@ priv fn warning_field_label(target: bloodnet.validate.WarningTarget) -> str {
         .Label => "Label"
         .Inscription { index } => "Inscription ${index + 1u64}"
         .Arc => "Edge"
+        .FrameOverlap => "Overlap"
     }
 }
 
@@ -942,7 +1024,7 @@ priv fn warning_panel(
             panel_close_button("close", "Close warnings panel", bloodnet.app.Msg.ToggleWarningPanel, mut v)
         }
         if count == 0u64 {
-            let empty_text = if selected_only { "The selected elements have no syntax warnings." } else { "The net has no syntax warnings." }
+            let empty_text = if selected_only { "The selected elements have no warnings." } else { "The net has no warnings." }
             v.text_box("empty", empty_text, .Fill, .Hug, body)
             return
         }
@@ -1025,7 +1107,7 @@ priv fn search_summary(n: bloodnet.model.Net, hit: bloodnet.app.SearchHit) -> st
     search_clip("${owner} · ${kind}: ${text}", 46u64)
 }
 
-/// Scrollable floating search panel over node labels and element inscriptions.
+/// Scrollable floating search panel over frame/node labels and element inscriptions.
 priv fn search_panel(s: bloodnet.app.State, mut v: ui.View<bloodnet.app.Msg>) {
     let panel = v.style(bloodnet.theme.search_panel_style())
     let title = v.style(ui.Style { color: .Some(bloodnet.theme.ink()), font: bloodnet.theme.font_label(16.0) })
@@ -1069,6 +1151,10 @@ priv fn search_panel(s: bloodnet.app.State, mut v: ui.View<bloodnet.app.Msg>) {
 
 /// Human-readable element name for warning entries in the warnings panel.
 priv fn element_title(n: bloodnet.model.Net, id: bloodnet.model.NodeId) -> str {
+    if n.find_frame(id) is .Some(frame) {
+        if !frame.label.is_empty() { return "Frame ${frame.label}" }
+        return "Frame"
+    }
     if n.find_place(id) is .Some(p) {
         if p.label.len() > 0u64 { return "Place ${p.label}" }
         return "Place"
@@ -1193,8 +1279,7 @@ priv fn adjust_step_msg(target: bloodnet.app.AdjustTarget, value: f32, delta: f3
         .ArcTip => .SetArcTipSize { size: value + delta }
         .NodeStroke => .SetNodeStrokeWidth { width: value + delta }
         .AnnotationWidth => .SetAnnotationStrokeWidth { width: value + delta }
-        .PlaceToolStroke => .SetNodeToolStrokeWidth { kind: .Place, width: value + delta }
-        .TransitionToolStroke => .SetNodeToolStrokeWidth { kind: .Transition, width: value + delta }
+        .NodeToolStroke => .SetNodeToolStrokeWidth { width: value + delta }
         .ArcToolStroke => .SetArcToolStrokeWidth { width: value + delta }
         .ArcToolTip => .SetArcToolTipSize { size: value + delta }
         .Opacity { scope, fill } => .SetOpacity { scope, fill, value: value + delta }
@@ -1392,6 +1477,7 @@ pub enum PanelIcon {
     Reverse
     LabelSide(bloodnet.model.LabelSide)
     LabelFit
+    RealignInscriptions
     Trash
 }
 
@@ -1468,6 +1554,8 @@ priv fn node_stroke_details(s: bloodnet.app.State, id: bloodnet.model.NodeId, wi
         (p.stroke_pattern, p.stroke_opacity)
     } else if s.net.find_transition(id) is .Some(t) {
         (t.stroke_pattern, t.stroke_opacity)
+    } else if s.net.find_frame(id) is .Some(f) {
+        (f.stroke_pattern, f.stroke_opacity)
     } else { return }
     stroke_pattern_row(pattern, .Nodes, width, s.show_styles, mut v)
     scale_control("stroke_opacity", "Stroke opacity", stroke, .Opacity { scope: .Nodes, fill: false }, width, s.show_styles, mut v)
@@ -1476,6 +1564,7 @@ priv fn node_stroke_details(s: bloodnet.app.State, id: bloodnet.model.NodeId, wi
 priv fn node_fill_details(s: bloodnet.app.State, id: bloodnet.model.NodeId, width: f32, mut v: ui.View<bloodnet.app.Msg>) {
     let fill = if s.net.find_place(id) is .Some(p) { p.fill_opacity }
         else if s.net.find_transition(id) is .Some(t) { t.fill_opacity }
+        else if s.net.find_frame(id) is .Some(f) { f.fill_opacity }
         else { return }
     let choice = s.net.node_fill(id) ?? bloodnet.model.FILL_DEFAULT
     fill_section(choice, s.show_styles, mut v)
@@ -1664,6 +1753,12 @@ priv fn paint_panel_icon(icon: PanelIcon, ink: ui.Color, mut c: ui.canvas.Ctx) {
                 .West => c.line(ui.canvas.Pt.new(3.6, 8.0), ui.canvas.Pt.new(1.6, 8.0), bar)
             }
         }
+        .RealignInscriptions => {
+            c.line(ui.canvas.Pt.new(3.0, 3.0), ui.canvas.Pt.new(3.0, 13.0), guide)
+            c.line(ui.canvas.Pt.new(6.5, 4.5), ui.canvas.Pt.new(13.0, 4.5), st)
+            c.line(ui.canvas.Pt.new(6.5, 8.0), ui.canvas.Pt.new(11.0, 8.0), st)
+            c.line(ui.canvas.Pt.new(6.5, 11.5), ui.canvas.Pt.new(13.0, 11.5), st)
+        }
         .LabelFit => {
             let thin = ui.canvas.StrokeStyle { width: 1.2, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
             // Diagonal cleaning brush with a small clean sparkle.
@@ -1785,7 +1880,7 @@ priv fn label_has_warning(warnings: Vec<bloodnet.validate.Warning>, owner: blood
         match w.target {
             .Label => return true
             .Inscription { index: _ } => {}
-            .Arc => {}
+            .Arc | .FrameOverlap => {}
         }
     }
     false
@@ -1798,7 +1893,7 @@ priv fn inscription_has_warning(warnings: Vec<bloodnet.validate.Warning>, owner:
         match w.target {
             .Label => {}
             .Inscription { index: at } => if at == index { return true }
-            .Arc => {}
+            .Arc | .FrameOverlap => {}
         }
     }
     false
@@ -1860,6 +1955,16 @@ priv fn disabled_select(key: str, label: str, value: str, mut v: ui.View<bloodne
     }
 }
 
+priv fn inscriptions_header(label: ui.StyleId, can_realign: bool, mut v: ui.View<bloodnet.app.Msg>) {
+    v.row("header", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+        v.text("caption", "Inscriptions", label)
+        if can_realign {
+            v.space()
+            panel_icon_button_styled(mut v, "realign", "Realign inscriptions", .RealignInscriptions, false, .None, .Fixed { pt: 30.0 }, 30.0, bloodnet.app.Msg.RealignInscriptions)
+        }
+    }
+}
+
 priv fn inscriptions_section(
     s: bloodnet.app.State,
     owner: bloodnet.model.NodeId,
@@ -1876,7 +1981,7 @@ priv fn inscriptions_section(
     let del = v.style(danger)
     let count = s.net.inscription_count(owner)
     v.col("inscriptions", ui.Box { gap: 6.0 }) { mut v =>
-        v.text("caption", "Inscriptions", label)
+        inscriptions_header(label, count > 0u64, mut v)
         if count == 0u64 {
             v.text_box("empty", "Type below or right-click an element to create an inscription.", .Fill, .Hug, label)
         }
@@ -1944,9 +2049,6 @@ priv fn inscriptions_section(
                     v.text_box("underline", "U", .Hug, .Hug, underline_style)
                 }
             }
-        }
-        if count > 0u64 {
-            v.button_styled("realign", "Realign inscriptions", add, bloodnet.app.Msg.RealignInscriptions)
         }
         let draft = if s.new_inscription_for == .Some(owner) { s.new_inscription_draft.clone() } else { "" }
         v.row("new_row", ui.Box { gap: 6.0, align: .Center }) { mut v =>
@@ -2044,7 +2146,7 @@ priv fn inspector(
                             align_section(s, mut v)
                             reduce_selection_section(mut v)
                             if any_inscriptions {
-                                v.button_styled("realign_all", "Realign inscriptions", btn, bloodnet.app.Msg.RealignInscriptions)
+                                inscriptions_header(label, true, mut v)
                             }
                         }
                         if arc_count > 0u64 {
@@ -2116,6 +2218,38 @@ priv fn inspector(
                             scale_control("stroke", "Stroke width", arc.stroke_w, .ArcStroke, slider_w, s.show_styles, mut v)
                             scale_control("stroke_opacity", "Stroke opacity", arc.stroke_opacity, .Opacity { scope: .Edges, fill: false }, slider_w, s.show_styles, mut v)
                         }
+                    }
+                } else if s.net.find_frame(id) is .Some(frame) {
+                    v.col("framesel", ui.Box { gap: 8.0 }) { mut v =>
+                        v.row("head", ui.Box { align: .Center }) { mut v =>
+                            v.text("title", "Frame", title)
+                            v.space()
+                            panel_delete_button(mut v, "del", "Delete frame (keep contents)", bloodnet.app.Msg.DeleteSelection)
+                        }
+                        warnings_button(s, warnings, mut v)
+                        let spec = ui.FieldSpec { h: .Fixed { pt: 30.0 }, style: v.style(bloodnet.theme.label_field_style()) }
+                        v.field("label", "Frame label", frame.label.clone(), spec) { move text => bloodnet.app.Msg.PanelEdit { target: .Label { owner: id }, text: move text } }
+                        tooltip("Edit frame label", mut v)
+                        for warn in warnings {
+                            if warn.owner == id && warn.target == .FrameOverlap {
+                                v.text_box("invalid", warn.message.clone(), .Fill, .Hug, label)
+                                break
+                            }
+                        }
+                        v.button_styled("fit_component", "Fit to connected component", btn, bloodnet.app.Msg.FitFrameToComponent)
+                        tooltip("Resize this frame around all nodes connected to its contents", mut v)
+                        v.button_styled("fit_contents", "Fit to captured contents", btn, bloodnet.app.Msg.FitFrameToContents)
+                        tooltip("Resize around the elements this frame currently captures, with padding", mut v)
+                        v.button_styled("delete_contents", "Delete frame and contents", del, bloodnet.app.Msg.DeleteSelectionWithContents)
+                        tooltip("Delete this frame and its captured elements (Shift+Delete)", mut v)
+                        section_rule("rule_frame_look", mut v)
+                        v.text("look_heading", "Appearance", section_heading)
+                        color_section(frame.color, .Nodes, frame.stroke_w, s.show_styles, mut v)
+                        v.col("stroke_section", ui.Box { gap: 8.0 }) { mut v =>
+                            scale_control("stroke", "Stroke width", frame.stroke_w, .NodeStroke, slider_w, s.show_styles, mut v)
+                            node_stroke_details(s, id, slider_w, mut v)
+                        }
+                        node_fill_details(s, id, slider_w, mut v)
                     }
                 } else {
                     v.col("nodesel", ui.Box { gap: 8.0 }) { mut v =>
@@ -2199,7 +2333,7 @@ pub fn main() -> u8 {
 }
 
 /// Performs a platform file dialog/download action requested by the UI.
-fn desktop_file_request(mut s: bloodnet.app.State, req: bloodnet.app.FileRequest) needs { std.sys.Fs, std.sys.Process } {
+fn desktop_file_request(mut s: bloodnet.app.State, req: bloodnet.app.FileRequest) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     match req {
         .SaveJson => {
             let dialog = bloodnet.file_io.FileDialog { title: "Save Petri net", default_name: "bloodnet.json", filter_name: "JSON files", filter_glob: ".json" }
@@ -2208,11 +2342,19 @@ fn desktop_file_request(mut s: bloodnet.app.State, req: bloodnet.app.FileRequest
             }
         }
         .ImportJson => {
-            let dialog = bloodnet.file_io.FileDialog { title: "Open Petri net", default_name: "", filter_name: "JSON files", filter_glob: ".json" }
+            let dialog = bloodnet.file_io.FileDialog { title: "Open Petri net", default_name: "", filter_name: "Petri net documents (JSON or PNML)", filter_glob: "" }
             if bloodnet.file_io.choose_open(dialog) is .Some(path) {
                 if bloodnet.file_io.read_text(path) is .Some(text) {
-                    let _ = s.import_json(text)
+                    if !s.import_json(text) && !s.import_pnml(text) {
+                        std.sys.Stdio.eprintln("Could not open drawing. Expected Bloodnet JSON or place/transition PNML.")
+                    }
                 }
+            }
+        }
+        .ExportPnml => {
+            let dialog = bloodnet.file_io.FileDialog { title: "Export PNML", default_name: "bloodnet.pnml", filter_name: "PNML files", filter_glob: ".pnml" }
+            if bloodnet.file_io.choose_save(dialog) is .Some(path) {
+                let _ = bloodnet.file_io.write_text(path, s.export_pnml())
             }
         }
         .ExportSvg => {
@@ -2225,7 +2367,7 @@ fn desktop_file_request(mut s: bloodnet.app.State, req: bloodnet.app.FileRequest
 }
 
 /// Update wrapper: forwards the message to the app module's `on`.
-pub fn on(mut s: bloodnet.app.State, move msg: bloodnet.app.Msg, mut cmds: ui.Cmds<bloodnet.app.Msg>) needs { std.sys.Fs, std.sys.Process } {
+pub fn on(mut s: bloodnet.app.State, move msg: bloodnet.app.Msg, mut cmds: ui.Cmds<bloodnet.app.Msg>) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let sink = bloodnet.app.on(mut s, move msg, move cmds)
     if s.take_file_request() is .Some(req) { desktop_file_request(mut s, req) }
     cmds = sink

@@ -58,6 +58,29 @@ pub fn export_surface_svg(handle: u64, mut out: [u8]) -> u32 {
     if n > 4294967295u64 { 4294967295u32 } else { n.to_u32() }
 }
 
+/// Replaces the document with a saved drawing from place/transition PNML.
+@export("load_surface_pnml")
+pub fn load_surface_pnml(handle: u64, data: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return false }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    let text = try { std.text.from_utf8_slice(data)? } catch { std.Malformed => return false }
+    s.model.import_pnml(text)
+}
+
+/// Serializes the drawing as PNML into the host buffer; returns its full size.
+@export("export_surface_pnml")
+pub fn export_surface_pnml(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    let bytes = std.bytes.of_str(s.model.export_pnml())
+    let src = bytes.view_of()
+    let n = src.len()
+    if out.len() >= n && n > 0u64 {
+        let _ = std.slice.copy_from<u8>(mut out, src)
+    }
+    if n > 4294967295u64 { 4294967295u32 } else { n.to_u32() }
+}
+
 /// Numeric code of the currently selected canvas tool (stored in sessionStorage by the host).
 @export("surface_tool")
 pub fn surface_tool(handle: u64) -> u32 {
@@ -74,7 +97,7 @@ pub fn set_surface_tool(handle: u64, code: u32) -> bool {
     s.model.set_tool_code(code)
 }
 
-/// Consumes a pending file action: 0 none, 1 save JSON, 2 import JSON, 3 export SVG.
+/// Consumes a pending file action: 0 none, 1 save JSON, 2 import JSON, 3 export SVG, 4 export PNML.
 @export("take_surface_file_request")
 pub fn take_surface_file_request(handle: u64) -> u32 {
     let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
@@ -84,6 +107,7 @@ pub fn take_surface_file_request(handle: u64) -> u32 {
             .SaveJson => 1u32
             .ImportJson => 2u32
             .ExportSvg => 3u32
+            .ExportPnml => 4u32
         }
         .None => 0u32
     }

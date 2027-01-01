@@ -8,7 +8,10 @@ namespace bloodnet.persist
 /// version 5 adds a `NoTip`/`Single`/`Double` arrowhead kind at each arc end; version 6 adds
 /// freehand annotation strokes; version 7 adds annotation colors; version 8 adds node label sides.
 /// Version 9 adds stroke patterns and opacity. Missing fields retain the previous appearance.
-pub const VERSION: u64 = 9u64
+/// Version 10 preserves PNML initial markings and arc weights.
+/// Version 11 migrates PNML markings and weights into editable inscriptions.
+/// Version 12 adds background frames.
+pub const VERSION: u64 = 12u64
 
 @derive(std.Json)
 pub struct SavedDrawing {
@@ -32,6 +35,22 @@ pub fn decode(text: str) -> Option<bloodnet.model.Net> {
             let stroke = std.num.max<f32>(old.stroke_w, bloodnet.model.EDGE_STROKE_MIN)
             let ratio = std.num.clamp<f32>(old.tip_size / stroke, bloodnet.model.EDGE_TIP_MIN, bloodnet.model.EDGE_TIP_MAX)
             let _ = net.set_arc_tip_size(old.id, ratio)
+        }
+    }
+    if version == 10u64 {
+        for i in 0..net.places.len() {
+            let p = net.places[i].clone()
+            if p.initial_marking == 0u64 { continue }
+            let ins = bloodnet.pnml.numeric_inscription(net, p.id, p.initial_marking)
+            let _ = net.places[i].inscriptions.insert(0u64, move ins) catch { std.NotFound => () }
+            net.places[i].initial_marking = 0u64
+        }
+        for i in 0..net.arcs.len() {
+            let a = net.arcs[i].clone()
+            if a.weight <= 1u64 { continue }
+            let ins = bloodnet.pnml.numeric_inscription(net, a.id, a.weight)
+            let _ = net.arcs[i].inscriptions.insert(0u64, move ins) catch { std.NotFound => () }
+            net.arcs[i].weight = 1u64
         }
     }
     bloodnet.model.Net.ensure_z_order(mut net)

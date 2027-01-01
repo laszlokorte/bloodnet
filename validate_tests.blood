@@ -46,6 +46,50 @@ test "labels must be non-empty unique atom names" {
     assert bloodnet.validate.warnings(d).is_empty()
 }
 
+test "label uniqueness is scoped to closest capturing frame and includes frame labels" {
+    let n = bloodnet.model.Net.new()
+    let left = n.add_frame(bloodnet.model.Vec2.new(100.0, 100.0), 90.0, 70.0)
+    let right = n.add_frame(bloodnet.model.Vec2.new(400.0, 100.0), 90.0, 70.0)
+    n.set_label(left, "scope")
+    n.set_label(right, "other_scope")
+    let lp = n.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let rp = n.add_place(bloodnet.model.Vec2.new(400.0, 100.0))
+    n.set_label(lp, "same")
+    n.set_label(rp, "same")
+    assert bloodnet.validate.warnings(n).is_empty()
+
+    let lp2 = n.add_transition(bloodnet.model.Vec2.new(130.0, 100.0))
+    n.set_label(lp2, "same")
+    let duplicate_nodes = bloodnet.validate.warnings(n)
+    assert duplicate_nodes.len() == 2u64
+    assert has_owner(duplicate_nodes, lp) && has_owner(duplicate_nodes, lp2)
+
+    let child_a = n.add_frame(bloodnet.model.Vec2.new(45.0, 100.0), 20.0, 20.0)
+    let child_b = n.add_frame(bloodnet.model.Vec2.new(155.0, 100.0), 20.0, 20.0)
+    n.set_label(child_a, "child")
+    n.set_label(child_b, "child")
+    let duplicate_frames = bloodnet.validate.warnings(n)
+    assert duplicate_frames.len() == 4u64
+    assert has_owner(duplicate_frames, child_a) && has_owner(duplicate_frames, child_b)
+    assert has_owner(duplicate_frames, lp) && has_owner(duplicate_frames, lp2)
+}
+
+test "nested elements use their closest frame scope rather than every enclosing frame" {
+    let n = bloodnet.model.Net.new()
+    let outer = n.add_frame(bloodnet.model.Vec2.new(200.0, 200.0), 140.0, 100.0)
+    let inner = n.add_frame(bloodnet.model.Vec2.new(200.0, 200.0), 60.0, 50.0)
+    n.set_label(outer, "outer")
+    n.set_label(inner, "shared")
+    let inside = n.add_place(bloodnet.model.Vec2.new(200.0, 200.0))
+    n.set_label(inside, "shared")
+    let sibling = n.add_transition(bloodnet.model.Vec2.new(100.0, 200.0))
+    n.set_label(sibling, "shared")
+    let warnings = bloodnet.validate.warnings(n)
+    assert warnings.len() == 2u64
+    assert has_owner(warnings, inner) && has_owner(warnings, sibling)
+    assert !has_owner(warnings, inside)
+}
+
 test "empty inscriptions do not produce warnings" {
     let n = bloodnet.model.Net.new()
     let p = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))

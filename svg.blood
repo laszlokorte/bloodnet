@@ -177,6 +177,13 @@ fn push_arc(
 pub fn render(n: bloodnet.model.Net) -> str {
     let bounds = Bounds {}
     let identity = bloodnet.model.Transform.identity()
+    for f in n.frames {
+        let pad = f.stroke_w * 0.5
+        bounds.add_rect(f.pos.x - f.half_w - pad, f.pos.y - f.half_h - pad, f.pos.x + f.half_w + pad, f.pos.y + f.half_h + pad)
+        if !f.label.is_empty() && bloodnet.view.label_screen(n, identity, f.id, true) is .Some((x, y)) {
+            bounds.add_rect(x, y, x + bloodnet.view.canvas_text_width(f.label), y + 22.0)
+        }
+    }
     for p in n.places {
         bounds.add_rect(p.pos.x - p.half_w - p.stroke_w, p.pos.y - p.half_h - p.stroke_w, p.pos.x + p.half_w + p.stroke_w, p.pos.y + p.half_h + p.stroke_w)
         if p.label.len() > 0u64 {
@@ -241,6 +248,12 @@ pub fn render(n: bloodnet.model.Net) -> str {
     let out: str = ""
     out.push("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"${num(min_x)} ${num(min_y)} ${num(w)} ${num(h)}\" width=\"${num(w)}\" height=\"${num(h)}\" font-family=\"ui-monospace, SFMono-Regular, Menlo, Consolas, monospace\">")
     out.push("<rect x=\"${num(min_x)}\" y=\"${num(min_y)}\" width=\"${num(w)}\" height=\"${num(h)}\" fill=\"${bloodnet.theme.ground_hex()}\"/>")
+    for f in bloodnet.frames.ordered(n) {
+        let stroke = element_hex(f.color, bloodnet.theme.ink_hex())
+        let fill = node_fill(f.fill, stroke, bloodnet.theme.surface2_hex())
+        out.push("<rect x=\"${num(f.pos.x - f.half_w)}\" y=\"${num(f.pos.y - f.half_h)}\" width=\"${num(f.half_w * 2.0)}\" height=\"${num(f.half_h * 2.0)}\" fill=\"${fill}\" stroke=\"${stroke}\" stroke-width=\"${num(f.stroke_w)}\" stroke-opacity=\"${num(f.stroke_opacity)}\" fill-opacity=\"${num(f.fill_opacity)}\"${dash_attributes(f.stroke_pattern, f.stroke_w)}/>")
+    }
+    for f in n.frames { push_label(n, f.id, f.label, f.color, mut out) }
     for id in bloodnet.model.Net.z_ids(n) {
         if n.find_arc(id) is .Some(a) {
             push_arc(n, a, mut out)

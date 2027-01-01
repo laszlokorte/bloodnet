@@ -2,6 +2,122 @@ namespace bloodnet.layout_tests
 
 fn near(a: f32, b: f32, eps: f32) -> bool { (a - b).abs() <= eps }
 
+fn check_non_capture_layout(n: bloodnet.model.Net, p: bloodnet.model.NodeId, parent: bloodnet.model.Frame, child: bloodnet.model.Frame) {
+    let .Some(pos) = n.node_pos(p) else { assert false; return }
+    let place = n.places[0u64]
+    assert (pos.x - parent.pos.x).abs() + place.half_w + bloodnet.frames.LAYOUT_PADDING <= parent.half_w
+    assert (pos.y - parent.pos.y).abs() + place.half_h + bloodnet.frames.LAYOUT_PADDING <= parent.half_h
+    let clear_x = (pos.x - child.pos.x).abs() >= child.half_w + place.half_w + bloodnet.frames.LAYOUT_PADDING
+    let clear_y = (pos.y - child.pos.y).abs() >= child.half_h + place.half_h + bloodnet.frames.LAYOUT_PADDING
+    assert clear_x || clear_y
+    assert !bloodnet.frames.members(n, child).contains(p)
+}
+
+test "frame layout separates overlaps and moves nested and coincident frames together" {
+    let n = bloodnet.model.Net.new()
+    let _ = n.add_frame(bloodnet.model.Vec2.new(220.0, 200.0), 45.0, 50.0)
+    let root = n.add_frame(bloodnet.model.Vec2.new(150.0, 200.0), 60.0, 65.0)
+    let same = n.add_frame(bloodnet.model.Vec2.new(150.0, 200.0), 60.0, 65.0)
+    let child = n.add_frame(bloodnet.model.Vec2.new(130.0, 180.0), 22.0, 22.0)
+    let p0 = bloodnet.model.Vec2.new(130.0, 180.0)
+    let t0 = bloodnet.model.Vec2.new(155.0, 220.0)
+    let p = n.add_place(p0)
+    let t = n.add_transition(t0)
+    let .Some(arc) = n.add_arc(p, t) else { assert false; return }
+    let wp = bloodnet.model.Vec2.new(140.0, 210.0)
+    let _ = n.insert_waypoint(arc, 0u64, wp)
+    let .Some(plan) = bloodnet.frames.separation_plan(n) else { assert false; return }
+    bloodnet.frames.apply_separation(mut n, move plan)
+    assert bloodnet.frames.invalid(n).is_empty() && bloodnet.frames.separation_plan(n).is_none()
+    let .Some(frame) = n.find_frame(root) else { assert false; return }
+    let .Some(twin) = n.find_frame(same) else { assert false; return }
+    let .Some(nested) = n.find_frame(child) else { assert false; return }
+    let delta = frame.pos.sub(bloodnet.model.Vec2.new(150.0, 200.0))
+    assert delta.x != 0.0 && twin.pos == frame.pos && nested.pos == p0.add(delta)
+    assert n.node_pos(p) == .Some(p0.add(delta)) && n.node_pos(t) == .Some(t0.add(delta))
+    assert n.arcs[0u64].waypoints[0u64] == wp.add(delta)
+}
+
+test "frame layout can split two siblings that cannot separate on their own" {
+    let n = bloodnet.model.Net.new()
+    let center = bloodnet.model.Vec2.new(200.0, 200.0)
+    let _ = n.add_frame(center, 60.0, 40.0)
+    let _ = n.add_frame(bloodnet.model.Vec2.new(190.0, 200.0), 30.0, 30.0)
+    let _ = n.add_frame(bloodnet.model.Vec2.new(210.0, 200.0), 30.0, 30.0)
+    let .Some(plan) = bloodnet.frames.separation_plan(n) else { assert false; return }
+    bloodnet.frames.apply_separation(mut n, move plan)
+    assert n.frames[0u64].pos == center && bloodnet.frames.invalid(n).is_empty()
+    assert n.frames[1u64].pos.x == 170.0 && n.frames[2u64].pos.x == 230.0
+}
+
+test "incremental and one shot node layouts keep captured node bounds padded inside frames" {
+    let n = bloodnet.model.Net.new()
+    let _ = n.add_frame(bloodnet.model.Vec2.new(100.0, 100.0), 80.0, 55.0)
+    let inner = n.add_frame(bloodnet.model.Vec2.new(95.0, 100.0), 35.0, 30.0)
+    let p = n.add_sized_place(bloodnet.model.Vec2.new(95.0, 100.0), 12.0, 8.0)
+    let outside = bloodnet.model.Vec2.new(550.0, 350.0)
+    let t = n.add_transition(outside)
+    let _ = n.add_arc(p, t)
+    let .Some(frame) = n.find_frame(inner) else { assert false; return }
+    let solver = bloodnet.layout.Solver.new(n, [p])
+    while !solver.done() {
+        solver.step(mut n, 1u64)
+        assert bloodnet.frames.members(n, frame).contains(p)
+        let .Some(pos) = n.node_pos(p) else { assert false; return }
+        let node = n.places[0u64]
+        assert (pos.x - frame.pos.x).abs() + node.half_w + bloodnet.frames.LAYOUT_PADDING <= frame.half_w
+        assert (pos.y - frame.pos.y).abs() + node.half_h + bloodnet.frames.LAYOUT_PADDING <= frame.half_h
+        assert n.node_pos(t) == .Some(outside)
+    }
+    bloodnet.layout.Net.auto_layout(mut n)
+    assert bloodnet.frames.members(n, frame).contains(p)
+    assert n.find_frame(inner) is .Some(after) && after.pos == frame.pos
+}
+
+test "subset layout balances selected nodes around their own center instead of the world origin" {
+    let n = bloodnet.model.Net.new()
+    let frame_center = bloodnet.model.Vec2.new(1000.0, 1000.0)
+    let frame_id = n.add_frame(frame_center, 300.0, 240.0)
+    let p = n.add_place(bloodnet.model.Vec2.new(990.0, 1000.0))
+    let t = n.add_transition(bloodnet.model.Vec2.new(1010.0, 1000.0))
+    let outside = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let _ = n.add_arc(p, t)
+    let selected: Vec<bloodnet.model.NodeId> = [p, t]
+    bloodnet.layout.Net.auto_layout_subset(mut n, selected)
+    let .Some(p_after) = n.node_pos(p) else { assert false; return }
+    let .Some(t_after) = n.node_pos(t) else { assert false; return }
+    let group_center = bloodnet.model.Vec2.new((p_after.x + t_after.x) * 0.5, (p_after.y + t_after.y) * 0.5)
+    assert bloodnet.model.Vec2.dist(group_center, frame_center) < 5.0
+    assert bloodnet.model.Vec2.dist(p_after, t_after) > 100.0
+    assert n.node_pos(outside) == .Some(bloodnet.model.Vec2.new(0.0, 0.0))
+    let .Some(frame) = n.find_frame(frame_id) else { assert false; return }
+    let captured = bloodnet.frames.members(n, frame)
+    assert captured.contains(p) && captured.contains(t)
+}
+
+test "node auto layout stays outside non-capturing frames with padding" {
+    let n = bloodnet.model.Net.new()
+    let outer = n.add_frame(bloodnet.model.Vec2.new(100.0, 100.0), 150.0, 110.0)
+    let inner = n.add_frame(bloodnet.model.Vec2.new(100.0, 100.0), 35.0, 35.0)
+    let p = n.add_sized_place(bloodnet.model.Vec2.new(140.0, 100.0), 12.0, 10.0)
+    let outside = bloodnet.model.Vec2.new(500.0, 350.0)
+    let t = n.add_transition(outside)
+    let .Some(edge) = n.add_arc(p, t) else { assert false; return }
+    let _ = n.insert_waypoint(edge, 0u64, bloodnet.model.Vec2.new(260.0, 220.0))
+    let .Some(parent) = n.find_frame(outer) else { assert false; return }
+    let .Some(child) = n.find_frame(inner) else { assert false; return }
+    assert bloodnet.frames.members(n, parent).contains(p)
+    assert !bloodnet.frames.members(n, child).contains(p)
+
+    let solver = bloodnet.layout.Solver.new(n, [])
+    while !solver.done() {
+        solver.step(mut n, 1u64)
+        check_non_capture_layout(n, p, parent, child)
+    }
+    bloodnet.layout.Net.auto_layout(mut n)
+    check_non_capture_layout(n, p, parent, child)
+}
+
 test "layout leaves a single node untouched" {
     let n = bloodnet.model.Net.new()
     let p = n.add_place(bloodnet.model.Vec2.new(42.0, -17.0))
@@ -132,6 +248,82 @@ test "auto layout with a selection affects only selected elements" {
     assert s.net.node_pos(u) == .Some(bloodnet.model.Vec2.new(400.0, 400.0))
     assert s.net.node_pos(p) != .Some(bloodnet.model.Vec2.new(0.0, 0.0))
     assert s.undo.len() == 1 && !s.fit_pending
+}
+
+test "auto layout on a selected frame includes captured nodes and internal arc waypoints" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let frame = s.net.add_frame(bloodnet.model.Vec2.new(0.0, 0.0), 250.0, 180.0)
+    let p = s.net.add_place(bloodnet.model.Vec2.new(-10.0, 0.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(10.0, 0.0))
+    let outside = s.net.add_place(bloodnet.model.Vec2.new(550.0, 400.0))
+    let .Some(arc) = s.net.add_arc(p, t) else { assert false; return }
+    let original_waypoint = bloodnet.model.Vec2.new(0.0, 30.0)
+    let _ = s.net.insert_waypoint(arc, 0u64, original_waypoint)
+    s.select(.Some(frame))
+    send_auto_layout(mut s)
+    let .Some(capture_frame) = s.net.find_frame(frame) else { assert false; return }
+    let captured = bloodnet.frames.members(s.net, capture_frame)
+    assert captured.contains(p) && captured.contains(t)
+    assert s.net.node_pos(p) != .Some(bloodnet.model.Vec2.new(-10.0, 0.0))
+    assert s.net.node_pos(t) != .Some(bloodnet.model.Vec2.new(10.0, 0.0))
+    assert s.net.node_pos(outside) == .Some(bloodnet.model.Vec2.new(550.0, 400.0))
+    let .Some(moved_arc) = s.net.find_arc(arc) else { assert false; return }
+    assert moved_arc.waypoints[0u64] != original_waypoint
+    assert s.undo.len() == 1u64
+}
+
+test "animated auto layout on a selected frame resumes the expanded target without another undo" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let frame = s.net.add_frame(bloodnet.model.Vec2.new(0.0, 0.0), 250.0, 180.0)
+    let p = s.net.add_place(bloodnet.model.Vec2.new(-10.0, 0.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(10.0, 0.0))
+    let _ = s.net.add_arc(p, t)
+    s.select(.Some(frame))
+    let first = ui.Cmds.new<bloodnet.app.Msg>()
+    let first = bloodnet.app.on(mut s, bloodnet.app.Msg.ToggleAutoLayout, first)
+    let _ = first
+    assert s.layout_playing && s.undo.len() == 1u64
+    let pause = ui.Cmds.new<bloodnet.app.Msg>()
+    let pause = bloodnet.app.on(mut s, bloodnet.app.Msg.ToggleAutoLayout, pause)
+    let _ = pause
+    assert !s.layout_playing
+    let resume = ui.Cmds.new<bloodnet.app.Msg>()
+    let resume = bloodnet.app.on(mut s, bloodnet.app.Msg.ToggleAutoLayout, resume)
+    let _ = resume
+    assert s.layout_playing && s.undo.len() == 1u64
+    for _ in 0..80u64 {
+        if !s.layout_playing { break }
+        let tick = ui.Cmds.new<bloodnet.app.Msg>()
+        let tick = bloodnet.app.on(mut s, bloodnet.app.Msg.AutoLayoutTick, tick)
+        let _ = tick
+    }
+    assert !s.layout_playing
+    assert s.net.node_pos(p) != .Some(bloodnet.model.Vec2.new(-10.0, 0.0))
+    assert s.net.node_pos(t) != .Some(bloodnet.model.Vec2.new(10.0, 0.0))
+    assert s.undo.len() == 1u64
+}
+
+test "auto layout realigns inscriptions inside selected frames but not outside them" {
+    let s = bloodnet.app.State.new()
+    let frame = s.net.add_frame(bloodnet.model.Vec2.new(100.0, 100.0), 120.0, 80.0)
+    let inside = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let outside = s.net.add_transition(bloodnet.model.Vec2.new(500.0, 400.0))
+    let _ = s.net.add_inscription(inside, 100.0, 100.0)
+    let _ = s.net.set_inscription_text(inside, 0u64, "tok")
+    let _ = s.net.add_inscription(outside, 100.0, 100.0)
+    let _ = s.net.set_inscription_text(outside, 0u64, "tok")
+    s.select(.Some(frame))
+    let cmds = ui.Cmds.new<bloodnet.app.Msg>()
+    let cmds = bloodnet.app.on(mut s, bloodnet.app.Msg.AutoLayoutInscriptions, cmds)
+    let _ = cmds
+    let .Some(aligned) = s.net.inscription_at(inside, 0u64) else { assert false; return }
+    let .Some(unchanged) = s.net.inscription_at(outside, 0u64) else { assert false; return }
+    assert (aligned.dx + 12.6).abs() < 0.01 && (aligned.dy - 47.1).abs() < 0.01
+    assert unchanged.dx == 100.0 && unchanged.dy == 100.0
 }
 
 test "auto layout message is undoable and skipped for an empty net" {

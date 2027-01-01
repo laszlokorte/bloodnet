@@ -1,9 +1,9 @@
 /// North-up document overview. Coordinates are canvas-local except inside paint.
 namespace bloodnet.minimap
 
-pub const WIDTH: f32 = 192.0
-pub const HEIGHT: f32 = 120.0
-/// Inset between the minimap frame and the fitted document bounds on every side.
+pub const WIDTH: f32 = 216.0
+pub const HEIGHT: f32 = 136.0
+/// Inset between the minimap frame and the fitted overview bounds on every side.
 pub const CONTENT_PADDING: f32 = 16.0
 
 @derive(Copy, Eq, Show)
@@ -39,6 +39,14 @@ pub fn contains(w: f32, h: f32, x: f32, y: f32) -> bool {
 pub fn layout(net: bloodnet.model.Net, w: f32, h: f32) -> Option<MapView> {
     if w < 360.0 || h < 280.0 { return .None }
     let bounds = net.bounds()
+    // Reserve room for the full fitted canvas, including the area behind the inspector.
+    // Use the fit camera rather than the live camera so the map stays fixed while panning.
+    if bounds is .Some(b) {
+        let (fw, fh) = bloodnet.app.fit_viewport(w, h)
+        let fit = bloodnet.model.Transform.fit(b, fw, fh, bloodnet.app.FIT_PADDING)
+        bounds = bloodnet.model.Aabb.include(bounds, fit.to_world(bloodnet.model.Vec2.new(0.0, 0.0)), 0.0)
+        bounds = bloodnet.model.Aabb.include(bounds, fit.to_world(bloodnet.model.Vec2.new(w, h)), 0.0)
+    }
     for arc in net.arcs {
         if bloodnet.view.arc_route(net, arc) is .Some(route) {
             for point in route.points { bounds = bloodnet.model.Aabb.include(bounds, point, 0.0) }

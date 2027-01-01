@@ -675,6 +675,10 @@ pub fn label_screen(
     id: bloodnet.model.NodeId,
     styled: bool,
 ) -> Option<(f32, f32)> {
+    if n.find_frame(id) is .Some(f) {
+        let corner = t.to_screen(bloodnet.model.Vec2.new(f.pos.x - f.half_w, f.pos.y - f.half_h))
+        return .Some((corner.x, corner.y - bloodnet.view.label_line_height(styled, t.zoom) - 4.0))
+    }
     let co = std.f32.cos(t.rotation).abs()
     let si = std.f32.sin(t.rotation).abs()
     let (pos, extent_x, extent_y) = if n.find_place(id) is .Some(p) {

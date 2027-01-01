@@ -1,0 +1,441 @@
+/// Geometric frame membership. Frames are not places, transitions or edge endpoints.
+namespace bloodnet.frames
+
+priv fn area(f: bloodnet.model.Frame) -> f32 { f.half_w * f.half_h }
+
+priv fn contains(f: bloodnet.model.Frame, pos: bloodnet.model.Vec2, hw: f32, hh: f32) -> bool {
+    (pos.x - f.pos.x).abs() + hw <= f.half_w && (pos.y - f.pos.y).abs() + hh <= f.half_h
+}
+
+priv fn intersects(a: bloodnet.model.Frame, b: bloodnet.model.Frame) -> bool {
+    (a.pos.x - b.pos.x).abs() < a.half_w + b.half_w && (a.pos.y - b.pos.y).abs() < a.half_h + b.half_h
+}
+
+priv fn partially_overlaps(a: bloodnet.model.Frame, b: bloodnet.model.Frame) -> bool {
+    if !intersects(a, b) { return false }
+    let ab = contains(a, b.pos, b.half_w, b.half_h)
+    let ba = contains(b, a.pos, a.half_w, a.half_h)
+    !ab && !ba
+}
+
+priv fn paints_above(a: bloodnet.model.Frame, b: bloodnet.model.Frame) -> bool {
+    area(a) < area(b) || (area(a) == area(b) && a.id.raw > b.id.raw)
+}
+
+/// Larger frames paint first so nested frames remain visible.
+pub fn ordered(n: bloodnet.model.Net) -> Vec<bloodnet.model.Frame> {
+    let ordered = n.frames.clone()
+    ordered.sort_by { a, b =>
+        if paints_above(b, a) { .Less }
+        else if paints_above(a, b) { .Greater }
+        else { .Equal }
+    }
+    ordered
+}
+
+/// Flag the upper frame of each partial overlap without disabling capture.
+pub fn invalid_ordered(ordered: Vec<bloodnet.model.Frame>) -> Set<bloodnet.model.NodeId> {
+    let flagged: Set<bloodnet.model.NodeId> = Set.new()
+    for i in 0..ordered.len() {
+        let frame = ordered[i]
+        for j in 0..i {
+            let other = ordered[j]
+            if partially_overlaps(frame, other) {
+                let _ = flagged.insert(frame.id)
+                break
+            }
+        }
+    }
+    flagged
+}
+
+pub fn invalid(n: bloodnet.model.Net) -> Set<bloodnet.model.NodeId> { invalid_ordered(ordered(n)) }
+
+priv fn capture_blockers(n: bloodnet.model.Net, frame: bloodnet.model.Frame) -> Vec<bloodnet.model.Frame> {
+    let blockers: Vec<bloodnet.model.Frame> = []
+    for other in n.frames {
+        if paints_above(other, frame) && partially_overlaps(other, frame) { blockers.push(other.clone()) }
+    }
+    blockers
+}
+
+priv fn captures(frame: bloodnet.model.Frame, blockers: Vec<bloodnet.model.Frame>, pos: bloodnet.model.Vec2, hw: f32, hh: f32) -> bool {
+    if !contains(frame, pos, hw, hh) { return false }
+    for other in blockers { if contains(other, pos, hw, hh) { return false } }
+    true
+}
+
+/// Snapshot the captured contents. Coincident frames share nodes but never capture each other.
+pub fn members(n: bloodnet.model.Net, frame: bloodnet.model.Frame) -> Vec<bloodnet.model.NodeId> {
+    let ids: Vec<bloodnet.model.NodeId> = []
+    let blockers = capture_blockers(n, frame)
+    for f in n.frames {
+        if !contains(f, frame.pos, frame.half_w, frame.half_h) && captures(frame, blockers, f.pos, f.half_w, f.half_h) { ids.push(f.id) }
+    }
+    for p in n.places { if captures(frame, blockers, p.pos, p.half_w, p.half_h) { ids.push(p.id) } }
+    for t in n.transitions { if captures(frame, blockers, t.pos, t.half_w, t.half_h) { ids.push(t.id) } }
+    ids
+}
+
+/// Capture owners by index in the net's frame array, snapshotted before layout.
+pub fn capture_owners(n: bloodnet.model.Net) -> Map<bloodnet.model.NodeId, Vec<u64>> {
+    let owners: Map<bloodnet.model.NodeId, Vec<u64>> = Map.new()
+    for i in 0..n.frames.len() {
+        for id in members(n, n.frames[i]) { owners.push_entry(id, i) }
+    }
+    owners
+}
+
+/// Pick the innermost capturing frame, using paint order to break ties.
+pub fn closest_owner(frames: Vec<bloodnet.model.Frame>, owners: [u64]) -> Option<u64> {
+    if owners.len() == 0u64 { return .None }
+    let top = owners[0u64]
+    for i in owners { if paints_above(frames[i], frames[top]) { top = i } }
+    .Some(top)
+}
+
+/// Minimum inset between a laid-out node and a capturing or non-capturing frame.
+pub const LAYOUT_PADDING: f32 = 12.0
+
+/// Legal node centers are the intersection of its owners' interiors inset by node size and padding.
+pub fn center_limits(frames: Vec<bloodnet.model.Frame>, owners: [u64], hw: f32, hh: f32, padding: f32) -> Option<bloodnet.model.Aabb> {
+    let bounds: Option<bloodnet.model.Aabb> = .None
+    for i in owners {
+        let f = frames[i]
+        let x = f.half_w - hw - padding
+        let y = f.half_h - hh - padding
+        let b = bloodnet.model.Aabb { min_x: f.pos.x - x, max_x: f.pos.x + x, min_y: f.pos.y - y, max_y: f.pos.y + y }
+        if bounds is .Some(old) {
+            bounds = .Some(bloodnet.model.Aabb {
+                min_x: std.num.max(old.min_x, b.min_x), max_x: std.num.min(old.max_x, b.max_x),
+                min_y: std.num.max(old.min_y, b.min_y), max_y: std.num.min(old.max_y, b.max_y)
+            })
+        } else { bounds = .Some(b) }
+    }
+    if bounds is .Some(b) && (b.min_x > b.max_x || b.min_y > b.max_y) { return .None }
+    bounds
+}
+
+/// Expanded boxes of every frame that does not capture the element.
+pub fn exclusion_bounds(frames: Vec<bloodnet.model.Frame>, owners: [u64], hw: f32, hh: f32, padding: f32) -> Vec<bloodnet.model.Aabb> {
+    let out: Vec<bloodnet.model.Aabb> = []
+    for i in 0..frames.len() {
+        let owned = for owner in owners { if owner == i { break true } } else { false }
+        if owned { continue }
+        let f = frames[i]
+        out.push(bloodnet.model.Aabb {
+            min_x: f.pos.x - f.half_w - hw - padding, max_x: f.pos.x + f.half_w + hw + padding,
+            min_y: f.pos.y - f.half_h - hh - padding, max_y: f.pos.y + f.half_h + hh + padding
+        })
+    }
+    out
+}
+
+priv fn point_allowed(pos: bloodnet.model.Vec2, limit: Option<bloodnet.model.Aabb>, exclusions: Vec<bloodnet.model.Aabb>) -> bool {
+    if limit is .Some(b) && (pos.x < b.min_x || pos.x > b.max_x || pos.y < b.min_y || pos.y > b.max_y) { return false }
+    for box in exclusions {
+        if pos.x > box.min_x && pos.x < box.max_x && pos.y > box.min_y && pos.y < box.max_y { return false }
+    }
+    true
+}
+
+/// Project a position into the capturing-frame region while avoiding all other frames.
+pub fn constrain_node_position(pos: bloodnet.model.Vec2, limit: Option<bloodnet.model.Aabb>, exclusions: Vec<bloodnet.model.Aabb>) -> bloodnet.model.Vec2 {
+    let target = if limit is .Some(b) {
+        bloodnet.model.Vec2.new(std.num.clamp(pos.x, b.min_x, b.max_x), std.num.clamp(pos.y, b.min_y, b.max_y))
+    } else { pos }
+    if point_allowed(target, limit, exclusions) { return target }
+    let xs: Vec<f32> = [target.x]
+    let ys: Vec<f32> = [target.y]
+    for b in exclusions {
+        xs.push(b.min_x)
+        xs.push(b.max_x)
+        ys.push(b.min_y)
+        ys.push(b.max_y)
+    }
+    let best: Option<bloodnet.model.Vec2> = .None
+    let best_d: f32 = 0.0
+    for x0 in xs {
+        let x = if limit is .Some(b) { std.num.clamp(x0, b.min_x, b.max_x) } else { x0 }
+        for y0 in ys {
+            let y = if limit is .Some(b) { std.num.clamp(y0, b.min_y, b.max_y) } else { y0 }
+            let candidate = bloodnet.model.Vec2.new(x, y)
+            if !point_allowed(candidate, limit, exclusions) { continue }
+            let dx = x - pos.x
+            let dy = y - pos.y
+            let d = dx * dx + dy * dy
+            if best is .None || d < best_d { best = .Some(candidate); best_d = d }
+        }
+    }
+    best ?? target
+}
+
+priv fn translated(f: bloodnet.model.Frame, delta: bloodnet.model.Vec2) -> bloodnet.model.Frame {
+    bloodnet.model.Frame { pos: f.pos.add(delta), ..f.clone() }
+}
+
+priv fn preserves_relation(a: bloodnet.model.Frame, b: bloodnet.model.Frame, next_a: bloodnet.model.Frame, next_b: bloodnet.model.Frame) -> bool {
+    if contains(b, a.pos, a.half_w, a.half_h) { return contains(next_b, next_a.pos, next_a.half_w, next_a.half_h) }
+    if contains(a, b.pos, b.half_w, b.half_h) { return contains(next_a, next_b.pos, next_b.half_w, next_b.half_h) }
+    !intersects(next_a, next_b) || (partially_overlaps(a, b) && partially_overlaps(next_a, next_b))
+}
+
+// A move must preserve containment and eliminate at least one partial overlap without adding any.
+priv fn separates(frames: Vec<bloodnet.model.Frame>, moving: Vec<bool>, delta: bloodnet.model.Vec2) -> bool {
+    let improved = false
+    for i in 0..frames.len() {
+        if !moving[i] { continue }
+        let before = frames[i]
+        let after = translated(before, delta)
+        for j in 0..frames.len() {
+            if moving[j] { continue }
+            let fixed = frames[j]
+            if !preserves_relation(before, fixed, after, fixed) { return false }
+            if partially_overlaps(before, fixed) && !intersects(after, fixed) { improved = true }
+        }
+    }
+    improved
+}
+
+priv fn separation_step(mut frames: Vec<bloodnet.model.Frame>) -> bool {
+    for rev in 0..frames.len() {
+        let root = frames[frames.len() - 1u64 - rev]
+        let overlap = false
+        for f in frames { if partially_overlaps(root, f) { overlap = true; break } }
+        if !overlap { continue }
+        let moving: Vec<bool> = []
+        for f in frames { moving.push(contains(root, f.pos, f.half_w, f.half_h)) }
+        for gap in [12.0f32, 0.0f32] {
+            let best: Option<bloodnet.model.Vec2> = .None
+            let distance: f32 = 0.0
+            for j in 0..frames.len() {
+                if moving[j] { continue }
+                let other = frames[j]
+                let dx = other.pos.x - root.pos.x
+                let dy = other.pos.y - root.pos.y
+                let x = root.half_w + other.half_w + gap
+                let y = root.half_h + other.half_h + gap
+                for delta in [bloodnet.model.Vec2.new(dx - x, 0.0), bloodnet.model.Vec2.new(dx + x, 0.0), bloodnet.model.Vec2.new(0.0, dy - y), bloodnet.model.Vec2.new(0.0, dy + y)] {
+                    let d = delta.x.abs() + delta.y.abs()
+                    if d > 0.0 && (best.is_none() || d < distance) && separates(frames, moving, delta) {
+                        best = .Some(delta)
+                        distance = d
+                    }
+                }
+            }
+            if best is .Some(delta) {
+                for i in 0..frames.len() {
+                    if moving[i] {
+                        let next = translated(frames[i], delta)
+                        std.mem.replace(mut frames[i], next)
+                    }
+                }
+                return true
+            }
+        }
+    }
+    false
+}
+
+// When siblings are tight against their parent, neither may have room to separate alone.
+priv fn sibling_split(frames: Vec<bloodnet.model.Frame>, i: u64, j: u64, horizontal: bool, gap: f32) -> Option<Vec<bloodnet.model.Frame>> {
+    let a = frames[i]
+    let b = frames[j]
+    let axis_a = if horizontal { a.pos.x } else { a.pos.y }
+    let axis_b = if horizontal { b.pos.x } else { b.pos.y }
+    let half_a = if horizontal { a.half_w } else { a.half_h }
+    let half_b = if horizontal { b.half_w } else { b.half_h }
+    let sign = if axis_a <= axis_b { 1.0f32 } else { -1.0f32 }
+    let distance = half_a + half_b + gap - (axis_b - axis_a).abs()
+    let room_a = distance
+    let room_b = distance
+    for f in frames {
+        let axis = if horizontal { f.pos.x } else { f.pos.y }
+        let half = if horizontal { f.half_w } else { f.half_h }
+        let encloses_a = contains(f, a.pos, a.half_w, a.half_h)
+        let encloses_b = contains(f, b.pos, b.half_w, b.half_h)
+        if encloses_a && !contains(a, f.pos, f.half_w, f.half_h) { room_a = std.num.min(room_a, (axis_a - axis) * sign + half - half_a) }
+        if encloses_b && !contains(b, f.pos, f.half_w, f.half_h) { room_b = std.num.min(room_b, (axis - axis_b) * sign + half - half_b) }
+    }
+    let lo = std.num.max(0.0, distance - room_b)
+    let hi = std.num.min(distance, room_a)
+    if lo > hi { return .None }
+    let part = std.num.clamp(distance * 0.5, lo, hi)
+    let da = -part * sign
+    let db = (distance - part) * sign
+    let next: Vec<bloodnet.model.Frame> = []
+    for f in frames {
+        let in_a = contains(a, f.pos, f.half_w, f.half_h)
+        let in_b = contains(b, f.pos, f.half_w, f.half_h)
+        if in_a && in_b { return .None }
+        let d = if in_a { da } else if in_b { db } else { 0.0 }
+        let delta = if horizontal { bloodnet.model.Vec2.new(d, 0.0) } else { bloodnet.model.Vec2.new(0.0, d) }
+        next.push(translated(f, delta))
+    }
+    if intersects(next[i], next[j]) { return .None }
+    for x in 0..frames.len() {
+        for y in x + 1u64..frames.len() {
+            if !preserves_relation(frames[x], frames[y], next[x], next[y]) { return .None }
+        }
+    }
+    .Some(next)
+}
+
+priv fn separate_siblings(frames: Vec<bloodnet.model.Frame>) -> Option<Vec<bloodnet.model.Frame>> {
+    for i in 0..frames.len() {
+        for j in i + 1u64..frames.len() {
+            if !partially_overlaps(frames[i], frames[j]) { continue }
+            for gap in [12.0f32, 0.0f32] {
+                for horizontal in [true, false] {
+                    if sibling_split(frames, i, j, horizontal, gap) is .Some(next) { return .Some(next) }
+                }
+            }
+        }
+    }
+    .None
+}
+
+/// Separate frames by translating them with their nested and coincident frames.
+pub fn separation_plan(n: bloodnet.model.Net) -> Option<Vec<bloodnet.model.Frame>> {
+    if n.frames.len() < 2u64 { return .None }
+    let frames = n.frames.clone()
+    let changed = false
+    loop {
+        if separation_step(mut frames) {
+            changed = true
+        } else if separate_siblings(frames) is .Some(next) {
+            frames = move next
+            changed = true
+        } else { break }
+    }
+    if changed { .Some(frames) } else { .None }
+}
+
+priv fn captured_position(before: Vec<bloodnet.model.Frame>, after: Vec<bloodnet.model.Frame>, owners: [u64], pos: bloodnet.model.Vec2, hw: f32, hh: f32) -> bloodnet.model.Vec2 {
+    let .Some(top) = closest_owner(before, owners) else { return pos }
+    let target = pos.add(after[top].pos.sub(before[top].pos))
+    let limit: Option<bloodnet.model.Aabb> = if center_limits(after, owners, hw, hh, LAYOUT_PADDING) is .Some(b) {
+        .Some(b)
+    } else { center_limits(after, owners, hw, hh, 0.0) }
+    let exclusions = exclusion_bounds(after, owners, hw, hh, LAYOUT_PADDING)
+    constrain_node_position(target, limit, exclusions)
+}
+
+/// Carry captured nodes with their frames; translate waypoints for edges moving as a unit.
+pub fn apply_separation(mut n: bloodnet.model.Net, move frames: Vec<bloodnet.model.Frame>) {
+    let owners = capture_owners(n)
+    let offsets: Map<bloodnet.model.NodeId, bloodnet.model.Vec2> = Map.new()
+    for i in 0..n.places.len() {
+        let p = n.places[i]
+        if owners.get_view(p.id) is .Some(indices) {
+            let pos = captured_position(n.frames, frames, indices.view_of(), p.pos, p.half_w, p.half_h)
+            offsets.insert(p.id, pos.sub(p.pos))
+            n.places[i].pos = pos
+        }
+    }
+    for i in 0..n.transitions.len() {
+        let t = n.transitions[i]
+        if owners.get_view(t.id) is .Some(indices) {
+            let pos = captured_position(n.frames, frames, indices.view_of(), t.pos, t.half_w, t.half_h)
+            offsets.insert(t.id, pos.sub(t.pos))
+            n.transitions[i].pos = pos
+        }
+    }
+    for i in 0..n.arcs.len() {
+        let a = n.arcs[i]
+        if offsets.lookup(a.from) is .Some(delta) && offsets.lookup(a.to) == .Some(delta) && (delta.x != 0.0 || delta.y != 0.0) {
+            let count = a.waypoints.len()
+            for k in 0..count {
+                let point = n.arcs[i].waypoints[k].add(delta)
+                n.arcs[i].waypoints[k] = point
+            }
+        }
+    }
+    for i in 0..frames.len() { n.frames[i].pos = frames[i].pos }
+}
+
+/// Bounds of the frame's currently captured members and their internal arc routes only.
+pub fn captured_bounds(n: bloodnet.model.Net, frame: bloodnet.model.Frame) -> Option<bloodnet.model.Aabb> {
+    let members = bloodnet.frames.members(n, frame)
+    if members.is_empty() { return .None }
+    let captured: Set<bloodnet.model.NodeId> = Set.new()
+    for id in members { let _ = captured.insert(id) }
+    let bounds: Option<bloodnet.model.Aabb> = .None
+    for f in n.frames {
+        if captured.contains(f.id) { bounds = bloodnet.model.include_rect(bounds, f.pos, f.half_w, f.half_h) }
+    }
+    for p in n.places {
+        if captured.contains(p.id) { bounds = bloodnet.model.include_rect(bounds, p.pos, p.half_w, p.half_h) }
+    }
+    for t in n.transitions {
+        if captured.contains(t.id) { bounds = bloodnet.model.include_rect(bounds, t.pos, t.half_w, t.half_h) }
+    }
+    for arc in n.arcs {
+        if !captured.contains(arc.from) || !captured.contains(arc.to) { continue }
+        if bloodnet.view.arc_route(n, arc) is .Some(route) {
+            for point in route.points { bounds = bloodnet.model.Aabb.include(bounds, point, 0.0) }
+        }
+    }
+    bounds
+}
+
+/// Bounds of all components touched by the frame's contents, ignoring arc direction.
+pub fn connected_bounds(n: bloodnet.model.Net, frame: bloodnet.model.Frame) -> Option<bloodnet.model.Aabb> {
+    let blockers = capture_blockers(n, frame)
+    let pending: Vec<bloodnet.model.NodeId> = []
+    let seen: Set<bloodnet.model.NodeId> = Set.new()
+    for p in n.places {
+        if captures(frame, blockers, p.pos, p.half_w, p.half_h) && seen.insert(p.id) { pending.push(p.id) }
+    }
+    for t in n.transitions {
+        if captures(frame, blockers, t.pos, t.half_w, t.half_h) && seen.insert(t.id) { pending.push(t.id) }
+    }
+    if pending.is_empty() { return .None }
+    let neighbors: Map<bloodnet.model.NodeId, Vec<bloodnet.model.NodeId>> = Map.new()
+    for arc in n.arcs {
+        neighbors.push_entry(arc.from, arc.to)
+        neighbors.push_entry(arc.to, arc.from)
+    }
+    while pending.try_pop() is .Some(id) {
+        if neighbors.get_view(id) is .Some(adjacent) {
+            for next in adjacent {
+                if seen.insert(next) { pending.push(next) }
+            }
+        }
+    }
+    let bounds: Option<bloodnet.model.Aabb> = .None
+    for p in n.places {
+        if seen.contains(p.id) { bounds = bloodnet.model.include_rect(bounds, p.pos, p.half_w, p.half_h) }
+    }
+    for t in n.transitions {
+        if seen.contains(t.id) { bounds = bloodnet.model.include_rect(bounds, t.pos, t.half_w, t.half_h) }
+    }
+    for arc in n.arcs {
+        if seen.contains(arc.from) && seen.contains(arc.to) && bloodnet.view.arc_route(n, arc) is .Some(route) {
+            for point in route.points { bounds = bloodnet.model.Aabb.include(bounds, point, 0.0) }
+        }
+    }
+    bounds
+}
+
+/// Pick the topmost frame whose body or label is under the pointer.
+pub fn hit(n: bloodnet.model.Net, cam: bloodnet.model.Transform, world: bloodnet.model.Vec2, labels: bool, styled: bool) -> Option<bloodnet.model.Frame> {
+    let winner: Option<bloodnet.model.Frame> = .None
+    let tolerance = 7.0 / cam.zoom
+    let screen = cam.to_screen(world)
+    for f in n.frames {
+        let dx = (world.x - f.pos.x).abs()
+        let dy = (world.y - f.pos.y).abs()
+        let body = dx <= f.half_w + tolerance && dy <= f.half_h + tolerance
+        let label = false
+        if labels && !f.label.is_empty() && bloodnet.view.label_screen(n, cam, f.id, styled) is .Some((x, y)) {
+            label = screen.x >= x && screen.x <= x + bloodnet.view.label_text_width(f.label, styled, cam.zoom)
+                && screen.y >= y && screen.y <= y + bloodnet.view.label_line_height(styled, cam.zoom)
+        }
+        if body || label {
+            if winner is .Some(old) && !paints_above(f, old) { continue }
+            winner = .Some(f.clone())
+        }
+    }
+    winner
+}

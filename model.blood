@@ -98,6 +98,8 @@ pub enum LabelSide { North, East, South, West }
 @derive(std.Json, Eq, Show)
 pub struct Place {
     pub id: NodeId
+    /// Legacy JSON v10 field; editable markings live in inscriptions.
+    pub initial_marking: u64 = 0u64
     pub pos: Vec2
     pub half_w: f32 = PLACE_RADIUS
     pub half_h: f32 = PLACE_RADIUS
@@ -174,6 +176,8 @@ pub enum ZMove { Front, Back, Forward, Backward }
 @derive(std.Json, Eq, Show)
 pub struct Arc {
     pub id: NodeId
+    /// Legacy JSON v10 field; editable weights live in inscriptions.
+    pub weight: u64 = 1u64
     pub from: NodeId
     pub to: NodeId
     pub style: EdgeStyle = EdgeStyle.Linear
@@ -203,12 +207,29 @@ pub struct Annotation {
     pub color: u8 = 3u8
 }
 
+/// A world-axis-aligned background frame. Its membership is derived from geometry.
+@derive(std.Json, Eq, Show)
+pub struct Frame {
+    pub id: NodeId
+    pub pos: Vec2
+    pub half_w: f32
+    pub half_h: f32
+    pub label: str = ""
+    pub color: u8 = 0u8
+    pub stroke_w: f32 = NODE_STROKE_DEFAULT
+    pub stroke_pattern: StrokePattern = StrokePattern.Solid
+    pub stroke_opacity: f32 = 1.0
+    pub fill: u8 = FILL_DEFAULT
+    pub fill_opacity: f32 = 1.0
+}
+
 /// The net: node collections plus their arcs and the next id to hand out.
 @derive(std.Json)
 pub struct Net {
     pub places: Vec<Place> = []
     pub transitions: Vec<Transition> = []
     pub arcs: Vec<Arc> = []
+    pub frames: Vec<Frame> = []
     /// Freehand annotation strokes rendered above the graph.
     pub annotations: Vec<Annotation> = []
     /// Bottom-to-top paint and hit-test order for every element. Kept in sync with the
@@ -223,6 +244,24 @@ pub fn Net.alloc_id(mut n: Net) -> NodeId {
     let id = NodeId { raw: n.next_id }
     n.next_id += 1
     id
+}
+
+pub fn Net.add_frame(mut n: Net, pos: Vec2, half_w: f32, half_h: f32) -> NodeId {
+    let id = n.alloc_id()
+    n.frames.push(Frame { id, pos, half_w, half_h })
+    id
+}
+
+pub fn Net.find_frame(n: Net, id: NodeId) -> Option<Frame> {
+    for frame in n.frames { if frame.id == id { return .Some(frame.clone()) } }
+    .None
+}
+
+pub fn Net.remove_frame(mut n: Net, id: NodeId) -> bool {
+    for i in 0..n.frames.len() {
+        if n.frames[i].id == id { let _ = n.frames.try_remove(i); return true }
+    }
+    false
 }
 
 /// Absolute radius of a place's ring, in world units.
@@ -264,17 +303,15 @@ pub fn edge_span_avg(half_w_a: f32, half_h_a: f32, half_w_b: f32, half_h_b: f32)
     (span_a + span_b) * 0.5
 }
 
-/// Proposed default stroke width for an edge between nodes with these half sizes.
-pub fn edge_stroke_for(half_w_a: f32, half_h_a: f32, half_w_b: f32, half_h_b: f32) -> f32 {
-    let avg = edge_span_avg(half_w_a, half_h_a, half_w_b, half_h_b)
-    std.num.max<f32>(1.0, avg * 0.09)
+/// Automatic edge thickness averages the two endpoint outlines.
+pub fn edge_stroke_for(stroke_a: f32, stroke_b: f32) -> f32 {
+    std.num.clamp<f32>((stroke_a + stroke_b) * 0.5, EDGE_STROKE_MIN, EDGE_STROKE_MAX)
 }
 
-/// Proposed default arrowhead length multiplier for an edge between nodes with these half
-/// sizes, preserving the previous absolute arrowhead length relative to the derived stroke.
+/// Default arrowhead length multiplier based on endpoint sizes, independent of auto thickness.
 pub fn edge_tip_for(half_w_a: f32, half_h_a: f32, half_w_b: f32, half_h_b: f32) -> f32 {
     let avg = edge_span_avg(half_w_a, half_h_a, half_w_b, half_h_b)
-    let stroke = edge_stroke_for(half_w_a, half_h_a, half_w_b, half_h_b)
+    let stroke = std.num.max<f32>(1.0, avg * 0.09)
     let length = std.num.max<f32>(4.0, avg * 0.5)
     length / std.num.max<f32>(stroke, 0.0001)
 }
@@ -457,7 +494,7 @@ pub fn Net.add_arc(mut n: Net, from: NodeId, to: NodeId) -> Option<NodeId> {
         .Some(size) => size
         .None => (TRANS_HALF_W, TRANS_HALF_H)
     }
-    let stroke_w = edge_stroke_for(ahw, ahh, bhw, bhh)
+    let stroke_w = edge_stroke_for(n.node_stroke_width(from) ?? NODE_STROKE_DEFAULT, n.node_stroke_width(to) ?? NODE_STROKE_DEFAULT)
     let tip_size = edge_tip_for(ahw, ahh, bhw, bhh)
     n.arcs.push(Arc { id, from, to, style: seed.style, waypoints: seed.waypoints, stroke_w, tip_size })
     // New arcs sit above older arcs but below nodes, preserving the original layer split.
@@ -663,6 +700,7 @@ pub fn Net.set_arc_style(mut n: Net, id: NodeId, style: EdgeStyle) -> bool {
 
 /// Palette color of any place, transition or arc.
 pub fn Net.element_color(n: Net, id: NodeId) -> Option<u8> {
+    if n.find_frame(id) is .Some(f) { return .Some(f.color) }
     if n.find_place(id) is .Some(p) { return .Some(p.color) }
     if n.find_transition(id) is .Some(t) { return .Some(t.color) }
     if n.find_arc(id) is .Some(a) { return .Some(a.color) }
@@ -670,6 +708,13 @@ pub fn Net.element_color(n: Net, id: NodeId) -> Option<u8> {
 }
 
 pub fn Net.set_element_color(mut n: Net, id: NodeId, color: u8) -> bool {
+    for i in 0..n.frames.len() {
+        if n.frames[i].id == id {
+            let old = n.frames[i].clone()
+            std.mem.replace(mut n.frames[i], Frame { color: color, ..old })
+            return true
+        }
+    }
     for i in 0..n.places.len() {
         if n.places[i].id == id {
             let old = n.places[i].clone()
@@ -695,18 +740,27 @@ pub fn Net.set_element_color(mut n: Net, id: NodeId, color: u8) -> bool {
 }
 
 pub fn Net.node_fill(n: Net, id: NodeId) -> Option<u8> {
+    if n.find_frame(id) is .Some(f) { return .Some(f.fill) }
     if n.find_place(id) is .Some(p) { return .Some(p.fill) }
     if n.find_transition(id) is .Some(t) { return .Some(t.fill) }
     .None
 }
 
 pub fn Net.node_stroke_width(n: Net, id: NodeId) -> Option<f32> {
+    if n.find_frame(id) is .Some(f) { return .Some(f.stroke_w) }
     if n.find_place(id) is .Some(p) { return .Some(p.stroke_w) }
     if n.find_transition(id) is .Some(t) { return .Some(t.stroke_w) }
     .None
 }
 
 pub fn Net.set_stroke_pattern(mut n: Net, id: NodeId, value: StrokePattern) -> bool {
+    for i in 0..n.frames.len() {
+        if n.frames[i].id == id {
+            let old = n.frames[i].clone()
+            std.mem.replace(mut n.frames[i], Frame { stroke_pattern: value, ..old })
+            return true
+        }
+    }
     for i in 0..n.places.len() {
         if n.places[i].id == id {
             let old = n.places[i].clone()
@@ -735,6 +789,13 @@ pub fn Net.set_stroke_pattern(mut n: Net, id: NodeId, value: StrokePattern) -> b
 }
 
 pub fn Net.set_stroke_opacity(mut n: Net, id: NodeId, value: f32) -> bool {
+    for i in 0..n.frames.len() {
+        if n.frames[i].id == id {
+            let old = n.frames[i].clone()
+            std.mem.replace(mut n.frames[i], Frame { stroke_opacity: value, ..old })
+            return true
+        }
+    }
     for i in 0..n.places.len() {
         if n.places[i].id == id {
             let old = n.places[i].clone()
@@ -763,6 +824,13 @@ pub fn Net.set_stroke_opacity(mut n: Net, id: NodeId, value: f32) -> bool {
 }
 
 pub fn Net.set_fill_opacity(mut n: Net, id: NodeId, value: f32) -> bool {
+    for i in 0..n.frames.len() {
+        if n.frames[i].id == id {
+            let old = n.frames[i].clone()
+            std.mem.replace(mut n.frames[i], Frame { fill_opacity: value, ..old })
+            return true
+        }
+    }
     for i in 0..n.places.len() {
         if n.places[i].id == id {
             let old = n.places[i].clone()
@@ -783,6 +851,13 @@ pub fn Net.set_fill_opacity(mut n: Net, id: NodeId, value: f32) -> bool {
 }
 
 pub fn Net.set_node_stroke_width(mut n: Net, id: NodeId, width: f32) -> bool {
+    for i in 0..n.frames.len() {
+        if n.frames[i].id == id {
+            let old = n.frames[i].clone()
+            std.mem.replace(mut n.frames[i], Frame { stroke_w: width, ..old })
+            return true
+        }
+    }
     for i in 0..n.places.len() {
         if n.places[i].id == id {
             let old = n.places[i].clone()
@@ -801,6 +876,13 @@ pub fn Net.set_node_stroke_width(mut n: Net, id: NodeId, width: f32) -> bool {
 }
 
 pub fn Net.set_node_fill(mut n: Net, id: NodeId, fill: u8) -> bool {
+    for i in 0..n.frames.len() {
+        if n.frames[i].id == id {
+            let old = n.frames[i].clone()
+            std.mem.replace(mut n.frames[i], Frame { fill: fill, ..old })
+            return true
+        }
+    }
     for i in 0..n.places.len() {
         if n.places[i].id == id {
             let old = n.places[i].clone()
@@ -941,6 +1023,13 @@ pub fn Net.move_node(mut n: Net, id: NodeId, pos: Vec2) {
 
 /// Updates a node's center and dimensions from resize geometry.
 pub fn Net.set_node_box(mut n: Net, id: NodeId, center: Vec2, half_w: f32, half_h: f32) -> bool {
+    for i in 0..n.frames.len() {
+        if n.frames[i].id == id {
+            let old = n.frames[i].clone()
+            std.mem.replace(mut n.frames[i], Frame { pos: center, half_w, half_h, ..old })
+            return true
+        }
+    }
     for i in 0..n.places.len() {
         if n.places[i].id == id {
             let old = n.places[i].clone()
@@ -962,6 +1051,9 @@ pub fn Net.set_node_box(mut n: Net, id: NodeId, center: Vec2, half_w: f32, half_
 
 /// Sets the label text of a node (place or transition).
 pub fn Net.set_label(mut n: Net, id: NodeId, text: str) {
+    for i in 0..n.frames.len() {
+        if n.frames[i].id == id { n.frames[i].label = text.clone(); return }
+    }
     for i in 0..n.places.len() {
         if n.places[i].id == id {
             let old = n.places[i].clone()
@@ -1237,7 +1329,7 @@ pub fn Aabb.include(box: Option<Aabb>, p: Vec2, half: f32) -> Option<Aabb> {
     include_rect(box, p, half, half)
 }
 
-fn include_rect(box: Option<Aabb>, p: Vec2, half_w: f32, half_h: f32) -> Option<Aabb> {
+pub fn include_rect(box: Option<Aabb>, p: Vec2, half_w: f32, half_h: f32) -> Option<Aabb> {
     let lo_x = p.x - half_w
     let lo_y = p.y - half_h
     let hi_x = p.x + half_w
@@ -1256,6 +1348,7 @@ fn include_rect(box: Option<Aabb>, p: Vec2, half_w: f32, half_h: f32) -> Option<
 /// Bounding box of the net's nodes and their inscriptions (empty net -> `.None`).
 pub fn Net.bounds(n: Net) -> Option<Aabb> {
     let acc: Option<Aabb> = .None
+    for f in n.frames { acc = include_rect(acc, f.pos, f.half_w + 24.0, f.half_h + 24.0) }
     for p in n.places {
         acc = include_rect(acc, p.pos, p.half_w + 24.0, p.half_h + 24.0)
         for ins in p.inscriptions {
@@ -1513,6 +1606,7 @@ pub fn Net.clone_net(n: Net) -> Net {
         places: n.places.clone()
         transitions: n.transitions.clone()
         arcs: n.arcs.clone()
+        frames: n.frames.clone()
         annotations: n.annotations.clone()
         z_order: n.z_order.clone()
         next_id: n.next_id
@@ -1522,12 +1616,14 @@ pub fn Net.clone_net(n: Net) -> Net {
 
 /// The inscription of a node, or "" when absent.
 pub fn Net.label_of(n: Net, id: NodeId) -> str {
+    if n.find_frame(id) is .Some(f) { return f.label }
     if n.find_place(id) is .Some(p) { return p.label }
     if n.find_transition(id) is .Some(t) { return t.label }
     ""
 }
 
 pub fn Net.label_side(n: Net, id: NodeId) -> LabelSide {
+    if n.find_frame(id).is_some() { return .East }
     if n.find_place(id) is .Some(p) { return p.label_side }
     if n.find_transition(id) is .Some(t) { return t.label_side }
     LabelSide.South

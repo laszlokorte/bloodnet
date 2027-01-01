@@ -30,7 +30,7 @@ test "custom sizes determine bounds, hits and arc endpoints" {
     assert bloodnet.view.node_boundary(n, n.arcs[0].id, n.places[0].pos) is .None
     let route = (bloodnet.view.arc_route(n, n.arcs[0]) ?? route_default())
     assert route.points[0] == bloodnet.model.Vec2.new(51.0, 20.0)
-    assert approx(route.points[route.points.len() - 1u64].x, 96.975, 0.001)
+    assert approx(route.points[route.points.len() - 1u64].x, 98.0, 0.001)
     assert route.points[route.points.len() - 1u64].y == 20.0
 }
 
@@ -283,15 +283,17 @@ test "arc waypoints drive routing, styles and reversal" {
     assert back.waypoints[0] == bloodnet.model.Vec2.new(100.0, 80.0)
 }
 
-test "new arcs derive stroke width and relative tip size from endpoint sizes" {
+test "new arcs derive stroke width from outlines and tip multiplier from endpoint sizes" {
     let n = bloodnet.model.Net.new()
     let p = n.add_sized_place(bloodnet.model.Vec2.new(0.0, 0.0), 80.0, 40.0)
     let t = n.add_sized_transition(bloodnet.model.Vec2.new(300.0, 0.0), 20.0, 10.0)
+    let _ = n.set_node_stroke_width(p, 0.0)
+    let _ = n.set_node_stroke_width(t, 12.0)
     let .Some(id) = n.add_arc(p, t) else { assert false; return }
     let arc = (n.find_arc(id) ?? arc_default())
     // Average endpoint span is (80 + 20) / 2 = 50.
-    assert (arc.stroke_w - 4.5).abs() < 0.001
-    assert (arc.tip_length() - 25.0).abs() < 0.001
+    assert arc.stroke_w == 6.0
+    assert (arc.tip_size - 25.0 / 4.5).abs() < 0.001
 
     let m = bloodnet.model.Net.new()
     let mp = m.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
@@ -299,8 +301,9 @@ test "new arcs derive stroke width and relative tip size from endpoint sizes" {
     let .Some(mid) = m.add_arc(mp, mt) else { assert false; return }
     let marc = (m.find_arc(mid) ?? arc_default())
     // Default place span 28 and transition span 22 average to 25.
-    assert (marc.stroke_w - 2.25).abs() < 0.001
-    assert (marc.tip_length() - 12.5).abs() < 0.001
+    assert marc.stroke_w == bloodnet.model.NODE_STROKE_DEFAULT
+    assert (marc.tip_size - 12.5 / 2.25).abs() < 0.001
+    assert bloodnet.model.edge_stroke_for(0.0, 0.0) == bloodnet.model.EDGE_STROKE_MIN
     // Tip size is a stroke-width multiplier, so thicker strokes scale the arrowhead.
     let _ = m.set_arc_stroke_width(mid, 4.0)
     let thick = (m.find_arc(mid) ?? arc_default())
@@ -372,12 +375,12 @@ test "step routes use axis ports and expose interior segment grips" {
     let route = (bloodnet.view.arc_route(n, arc) ?? route_default())
     assert route.points.len() == 4u64
     assert route.points[0] == bloodnet.model.Vec2.new(29.0, 0.0)
-    assert approx(route.points[1].x, 102.4375, 0.001) && route.points[1].y == 0.0
-    assert approx(route.points[2].x, 102.4375, 0.001) && route.points[2].y == 80.0
-    assert approx(route.points[3].x, 175.875, 0.001) && route.points[3].y == 80.0
+    assert approx(route.points[1].x, 102.5, 0.001) && route.points[1].y == 0.0
+    assert approx(route.points[2].x, 102.5, 0.001) && route.points[2].y == 80.0
+    assert approx(route.points[3].x, 176.0, 0.001) && route.points[3].y == 80.0
     let grips = bloodnet.view.arc_segments(n, arc)
     assert grips.len() == 1u64
-    assert approx(grips[0].mid.x, 102.4375, 0.001) && grips[0].mid.y == 40.0
+    assert approx(grips[0].mid.x, 102.5, 0.001) && grips[0].mid.y == 40.0
     assert !grips[0].horizontal
     assert bloodnet.view.arc_prototypes(n, arc).is_empty()
 }

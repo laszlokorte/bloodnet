@@ -255,7 +255,19 @@ s = patch(s,
     "if (pointer !== null || !e.isPrimary || e.button < 0 || e.button > 2) return")
 s = patch(s,
     "listen(surface, 'pointerleave', () => { if (pointer === null) send(ev.move, 0, -16, -16) })",
-    "listen(surface, 'pointerleave', () => { if (pointer === null) send(ev.move, 0, -16, -16) })\n    listen(surface, 'contextmenu', e => e.preventDefault())")
+    """listen(surface, 'pointerleave', () => { if (pointer === null) send(ev.move, 0, -16, -16) })
+    listen(surface, 'contextmenu', e => e.preventDefault())
+    listen(surface, 'dragover', e => {
+      if (tornDown || ui.dead || !e.dataTransfer?.types.includes('Files')) return
+      e.preventDefault()
+      e.dataTransfer.dropEffect = 'copy'
+    })
+    listen(surface, 'drop', e => {
+      if (tornDown || ui.dead || !e.dataTransfer?.types.includes('Files')) return
+      e.preventDefault()
+      const file = e.dataTransfer.files[0]
+      if (file) void ui.importFile(file)
+    })""")
 # Forward Delete/Backspace (mapped to the Blood host key codes) both from focused
 # controls and from the canvas so the app can delete the current selection.
 s = patch(s,
@@ -799,24 +811,46 @@ w = patch(w, """  return {
     } catch {}
   }
   let importInput = null
-  function pickImportFile(onText) {
+  function pickImportFile() {
     if (typeof document === 'undefined') return
     if (!importInput) {
       importInput = document.createElement('input')
       importInput.type = 'file'
-      importInput.accept = '.json,application/json'
+      importInput.accept = '.json,.pnml,.xml,application/json,application/xml,text/xml'
       importInput.style.display = 'none'
       document.body.appendChild(importInput)
       importInput.addEventListener('change', () => {
         const file = importInput.files && importInput.files[0]
         importInput.value = ''
-        if (!file || typeof FileReader === 'undefined') return
-        const reader = new FileReader()
-        reader.onload = () => { try { onText(String(reader.result ?? '')) } catch {} }
-        reader.readAsText(file)
+        if (file) void importFile(file)
       })
     }
     importInput.click()
+  }
+  async function importFile(file) {
+    if (dead) return
+    let ok = false
+    try {
+      const bytes = encoder.encode(await file.text())
+      if (dead) return
+      if (bytes.length) {
+        const ptr = alloc(bytes.length)
+        try {
+          new Uint8Array(e.memory.buffer, ptr, bytes.length).set(bytes)
+          ok = !!e.load_surface_json(handle, ptr, bytes.length) || !!e.load_surface_pnml(handle, ptr, bytes.length)
+        } finally {
+          e.blood_free(ptr, bytes.length)
+        }
+      }
+    } catch {}
+    if (dead) return
+    if (!ok) {
+      window.alert('Could not open drawing. Expected Bloodnet JSON or place/transition PNML.')
+      return
+    }
+    lastPersisted = null
+    schedulePersist()
+    if (refresh) refresh()
   }
   function handleFileRequest() {
     if (dead || typeof e.take_surface_file_request !== 'function') return
@@ -828,33 +862,21 @@ w = patch(w, """  return {
       return
     }
     if (action === 2) {
-      pickImportFile(text => {
-        const bytes = encoder.encode(text)
-        if (!bytes.length) return
-        const ptr = alloc(bytes.length)
-        let ok = false
-        try {
-          new Uint8Array(e.memory.buffer, ptr, bytes.length).set(bytes)
-          ok = !!e.load_surface_json(handle, ptr, bytes.length)
-        } finally {
-          e.blood_free(ptr, bytes.length)
-        }
-        if (ok) {
-          lastPersisted = null
-          schedulePersist()
-          if (refresh) refresh()
-        }
-      })
+      pickImportFile()
       return
     }
     if (action === 3) {
       const svg = readExportText(e.export_surface_svg)
       if (svg !== null) downloadText('bloodnet.svg', 'image/svg+xml', svg)
+    } else if (action === 4) {
+      const pnml = readExportText(e.export_surface_pnml)
+      if (pnml !== null) downloadText('bloodnet.pnml', 'application/xml', pnml)
     }
   }
 
   return {
     get dead() { return dead },
+    importFile,
     setRefresh(fn) { refresh = fn },
     edit(now, id, command, anchor, caret, data = '', basis = undefined) {""")
 window_path.write_text(w)

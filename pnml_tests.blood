@@ -1,0 +1,109 @@
+namespace bloodnet.pnml_tests
+
+test "PNML round trips a namespaced PT net with dimensions markings and weights" {
+    let input = """
+    <?xml version="1.0"?>
+    <p:pnml xmlns:p="http://www.pnml.org/version-2009/grammar/pnml">
+      <p:net id="n" type="http://www.pnml.org/version-2009/grammar/ptnet">
+        <p:page id="one">
+          <p:arc id="a" source="p" target="t"><p:inscription><p:text> 4 </p:text></p:inscription><p:graphics><p:position x="12" y="23"/><p:position x="40" y="30"/></p:graphics></p:arc>
+          <p:place id="p"><p:name><p:text>A &lt; B &amp; café</p:text></p:name><p:graphics><p:position x="-1.5" y="2.25"/><p:dimension x="70" y="40"/></p:graphics><p:initialMarking><p:text>3</p:text></p:initialMarking></p:place>
+          <p:page id="two"><p:transition id="t"><p:name><p:text><![CDATA[C > D]]></p:text></p:name></p:transition></p:page>
+        </p:page>
+      </p:net>
+    </p:pnml>
+    """
+    let .Some(n) = bloodnet.pnml.decode(input) else { assert false; return }
+    assert n.places.len() == 1u64 && n.transitions.len() == 1u64 && n.arcs.len() == 1u64
+    let p = n.places[0u64]
+    let t = n.transitions[0u64]
+    let a = n.arcs[0u64]
+    assert p.label == "A < B & café" && t.label == "C > D"
+    assert p.pos == bloodnet.model.Vec2.new(-1.5, 2.25) && p.half_w == 35.0 && p.half_h == 20.0
+    assert p.inscriptions[0u64].text == "3" && a.inscriptions[0u64].text == "4"
+    assert a.from == p.id && a.to == t.id && a.waypoints.len() == 2u64
+    let .Some(back) = bloodnet.pnml.decode(bloodnet.pnml.encode(n)) else { assert false; return }
+    assert back.places[0u64] == p && back.transitions[0u64] == t && back.arcs[0u64] == a
+    let .Some(saved) = bloodnet.persist.decode(bloodnet.persist.encode(n)) else { assert false; return }
+    assert saved.places[0u64].inscriptions[0u64].text == "3" && saved.arcs[0u64].inscriptions[0u64].text == "4"
+}
+
+test "invalid PNML leaves the current document intact" {
+    let s = bloodnet.app.State.new()
+    let p = s.net.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    assert !s.import_pnml("<pnml><net><page><place id='p'/><arc id='a' source='p' target='missing'/></page></net></pnml>")
+    assert !s.import_pnml("<!DOCTYPE pnml><pnml><net/></pnml>")
+    assert !s.import_pnml("<pnml><net><page><place id='p'/><transition id='p'/></page></net></pnml>")
+    assert !s.import_pnml("<pnml><net><page></net></pnml>")
+    assert !s.import_pnml("<pnml><net type='colored'/></pnml>")
+    assert s.net.places.len() == 1u64 && s.net.find_place(p).is_some()
+}
+
+test "editing numeric inscriptions changes PNML markings and weights" {
+    let .Some(n) = bloodnet.pnml.decode("<pnml><net><page><place id='p'/><transition id='t'/><arc id='a' source='p' target='t'/></page></net></pnml>") else { assert false; return }
+    let p = n.places[0u64].id
+    let a = n.arcs[0u64].id
+    assert n.inscription_count(p) == 0u64 && n.inscription_count(a) == 0u64
+    for id in [p, a] {
+        let _ = n.add_inscription(id, 0.0, 0.0)
+        let _ = n.set_inscription_text(id, 0u64, "a note")
+        let _ = n.add_inscription(id, 0.0, 20.0)
+        let _ = n.set_inscription_text(id, 1u64, "0")
+        let _ = n.add_inscription(id, 0.0, 40.0)
+        let _ = n.set_inscription_text(id, 2u64, " 7 ")
+    }
+    let before = bloodnet.pnml.encode(n)
+    assert before.contains("<initialMarking><text>0</text><graphics>")
+    assert before.contains("<inscription><text>7</text><graphics>")
+    let _ = n.set_inscription_text(p, 1u64, "5")
+    let _ = n.set_inscription_text(a, 2u64, "1")
+    let .Some(back) = bloodnet.pnml.decode(bloodnet.pnml.encode(n)) else { assert false; return }
+    assert back.places[0u64].inscriptions[0u64].text == "5"
+    assert back.arcs[0u64].inscriptions[0u64].text == "1"
+}
+
+test "legacy JSON markings and weights migrate to inscriptions once" {
+    let n = bloodnet.model.Net.new()
+    let p = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let t = n.add_transition(bloodnet.model.Vec2.new(100.0, 0.0))
+    let .Some(a) = n.add_arc(p, t) else { assert false; return }
+    n.places[0u64].initial_marking = 3u64
+    n.arcs[0u64].weight = 8u64
+    let _ = n.add_inscription(a, 0.0, 20.0)
+    let _ = n.set_inscription_text(a, 0u64, "9")
+    let old = std.json.encode(bloodnet.persist.SavedDrawing { version: 10u64, net: move n })
+    let .Some(migrated) = bloodnet.persist.decode(old) else { assert false; return }
+    assert migrated.places[0u64].inscriptions[0u64].text == "3"
+    assert migrated.arcs[0u64].inscriptions[0u64].text == "8"
+    assert migrated.arcs[0u64].inscriptions[1u64].text == "9"
+    let .Some(reloaded) = bloodnet.persist.decode(bloodnet.persist.encode(migrated)) else { assert false; return }
+    assert reloaded.arcs[0u64].inscriptions.len() == 2u64
+}
+
+test "PNML maps element and numeric inscription graphics in both directions" {
+    let text = """
+      <pnml><net><page>
+        <place id="p"><graphics><fill color="#67D68B"/><line color="red" width="4.5" style="dash"/></graphics>
+          <initialMarking><text>2</text><graphics><offset x="-8" y="32"/><line color="#5fa8ff"/><font size="18pt" weight="700" style="italic" decoration="underline"/></graphics></initialMarking>
+        </place>
+        <transition id="t"><graphics><fill color="transparent"/><line width="0"/></graphics></transition>
+        <arc id="a" source="p" target="t"><graphics><line color="#a78bfa" width="3" style="dot"/></graphics>
+          <inscription><text>3</text><graphics><font size="20" weight="bold"/></graphics></inscription>
+        </arc>
+      </page></net></pnml>
+    """
+    let .Some(n) = bloodnet.pnml.decode(text) else { assert false; return }
+    let p = n.places[0u64]
+    let t = n.transitions[0u64]
+    let a = n.arcs[0u64]
+    assert p.fill == bloodnet.model.FILL_COLOR_BASE + 4u8 && p.color == 1u8
+    assert p.stroke_w == 4.5 && p.stroke_pattern == .Dashed
+    assert t.fill == bloodnet.model.FILL_NONE && t.stroke_w == 0.0
+    assert a.color == 7u8 && a.stroke_w == 3.0 && a.stroke_pattern == .Dotted
+    let mark = p.inscriptions[0u64]
+    assert mark.dx == -8.0 && mark.dy == 32.0 && mark.color == 6u8 && mark.font_size == 18.0
+    assert mark.bold && mark.italic && mark.underline
+    assert a.inscriptions[0u64].font_size == 20.0 && a.inscriptions[0u64].bold
+    let .Some(back) = bloodnet.pnml.decode(bloodnet.pnml.encode(n)) else { assert false; return }
+    assert back.places[0u64] == p && back.transitions[0u64] == t && back.arcs[0u64] == a
+}

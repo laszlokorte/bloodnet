@@ -1,5 +1,4 @@
-/// Validation of labels and inscriptions. Invalid text is allowed in the model; the
-/// validator reports warnings that are marked on the canvas and explained in the sidebar.
+/// Document validation. Warnings are marked on the canvas and explained in the sidebar.
 namespace bloodnet.validate
 
 @derive(Copy, Eq, Show)
@@ -7,6 +6,7 @@ pub enum WarningTarget {
     Label
     Inscription { index: u64 }
     Arc
+    FrameOverlap
 }
 
 @derive(Eq, Show)
@@ -70,28 +70,49 @@ priv fn is_blank(text: str) -> bool {
     text.trim().len() == 0u64
 }
 
+priv struct ScopedLabel {
+    id: bloodnet.model.NodeId
+    scope: u64
+    label: str
+}
+
+priv fn label_scope(n: bloodnet.model.Net, owners: Map<bloodnet.model.NodeId, Vec<u64>>, id: bloodnet.model.NodeId) -> u64 {
+    if owners.get_view(id) is .Some(indices) {
+        if bloodnet.frames.closest_owner(n.frames, indices.view_of()) is .Some(index) { return index }
+    }
+    n.frames.len()
+}
+
 priv fn push_duplicate_label_warnings(mut out: Vec<Warning>, n: bloodnet.model.Net) {
-    let ids: Vec<bloodnet.model.NodeId> = []
-    let labels: Vec<str> = []
+    let owners = bloodnet.frames.capture_owners(n)
+    let labels: Vec<ScopedLabel> = []
+    for f in n.frames {
+        if !is_blank(f.label) { labels.push(ScopedLabel { id: f.id, scope: label_scope(n, owners, f.id), label: f.label.clone() }) }
+    }
     for p in n.places {
-        ids.push(p.id)
-        labels.push(p.label.clone())
+        if !is_blank(p.label) { labels.push(ScopedLabel { id: p.id, scope: label_scope(n, owners, p.id), label: p.label.clone() }) }
     }
     for t in n.transitions {
-        ids.push(t.id)
-        labels.push(t.label.clone())
+        if !is_blank(t.label) { labels.push(ScopedLabel { id: t.id, scope: label_scope(n, owners, t.id), label: t.label.clone() }) }
     }
-    for i in 0..ids.len() {
-        let label = labels[i]
-        if label.len() == 0u64 { continue }
-        let count = 0u64
-        for j in 0..labels.len() {
-            if labels[j] == label { count += 1u64 }
+    labels.sort_by { a, b =>
+        if a.scope < b.scope { .Less }
+        else if a.scope > b.scope { .Greater }
+        else { std.text.cmp(a.label, b.label) }
+    }
+    let start = 0u64
+    while start < labels.len() {
+        let first = labels[start]
+        let end = start + 1u64
+        while end < labels.len() && labels[end].scope == first.scope && labels[end].label == first.label { end += 1u64 }
+        if end > start + 1u64 {
+            let scope = if first.scope == n.frames.len() { "at the document level" }
+                else if n.frames[first.scope].label.trim().is_empty() { "inside the same frame" }
+                else { "inside frame '${n.frames[first.scope].label}'" }
+            let msg = "Label '${first.label}' is not unique ${scope}."
+            for i in start..end { push_warning(mut out, labels[i].id, .Label, msg) }
         }
-        if count > 1u64 {
-            let msg = "Label '${label}' is not unique; each node must have a distinct label."
-            push_warning(mut out, ids[i], .Label, msg)
-        }
+        start = end
     }
 }
 
@@ -166,6 +187,14 @@ priv fn check_expression_inscriptions(
 /// All validation warnings for a net, in deterministic walk order.
 pub fn warnings(n: bloodnet.model.Net) -> Vec<Warning> {
     let out: Vec<Warning> = []
+    if !n.frames.is_empty() {
+        let invalid = bloodnet.frames.invalid(n)
+        for frame in n.frames {
+            if invalid.contains(frame.id) {
+                push_warning(mut out, frame.id, .FrameOverlap, "This frame partially overlaps another frame. Shared elements are captured by the topmost frame.")
+            }
+        }
+    }
 
     for p in n.places {
         let label_err = label_warning_text(p.label)

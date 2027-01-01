@@ -24,6 +24,7 @@ priv enum ToolbarIcon {
     LayoutInscriptionsPause
     Layout
     LayoutPause
+    LayoutFrames
     Undo
     Redo
     Cut
@@ -41,7 +42,7 @@ priv enum ToolbarIcon {
     BackwardReplace
 }
 
-const EXAMPLE_LABELS: [str; 4] = ["Chain", "Producer / consumer", "Pipeline", "Dining philosophers"]
+const EXAMPLE_LABELS: [str; 5] = ["Chain", "Producer / consumer", "Pipeline", "Dining philosophers", "Components"]
 
 priv const BRAND_ICON_PT: f32 = 24.0
 
@@ -154,9 +155,15 @@ priv fn topbar_brand(s: bloodnet.app.State, vp_w: f32, mut v: ui.View<bloodnet.a
 priv fn topbar_file(s: bloodnet.app.State, side: f32, mut v: ui.View<bloodnet.app.Msg>) {
     let grp = v.style(bloodnet.theme.topbar_group_style())
     v.row("grp_file", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center, style: grp }) { mut v =>
-        toolbar_button(s, mut v, side, 0.0, 0.0, "b_open_json", "Open JSON", .FileOpen)
+        toolbar_button(s, mut v, side, 0.0, 0.0, "b_open_json", "Open JSON or PNML", .FileOpen)
         toolbar_button(s, mut v, side, 0.0, 0.0, "b_save_json", "Save JSON", .FileSave)
         toolbar_button(s, mut v, side, 0.0, 0.0, "b_export_svg", "Export SVG", .FileSvg)
+        let st = bloodnet.theme.button_style(false)
+        st.pad = ui.Insets.zero()
+        st.font = bloodnet.theme.font_label(10.0)
+        let style = v.style(st)
+        v.button_box("b_export_pnml", "PNML", .Fixed { pt: side }, .Fixed { pt: side }, style, bloodnet.app.Msg.ExportPnml)
+        bloodnet.tooltip("Export PNML", mut v)
     }
 }
 
@@ -199,6 +206,7 @@ priv fn topbar_layout(s: bloodnet.app.State, side: f32, mut v: ui.View<bloodnet.
         let layout_ins_icon = if s.layout_playing && s.layout_realign { ToolbarIcon.LayoutInscriptionsPause } else { ToolbarIcon.LayoutInscriptions }
         toolbar_button(s, mut v, side, 0.0, 0.0, "b_layout", "Auto layout", layout_icon)
         toolbar_button(s, mut v, side, 0.0, 0.0, "b_layout_inscriptions", "Auto layout + realign inscriptions", layout_ins_icon)
+        toolbar_button(s, mut v, side, 0.0, 0.0, "b_layout_frames", "Auto layout frames · separate partial overlaps", .LayoutFrames)
     }
 }
 
@@ -263,8 +271,7 @@ pub fn tool_options(s: bloodnet.app.State, mut v: ui.View<bloodnet.app.Msg>) {
             }, mut v)
         }
     } else if s.tool == bloodnet.app.Tool.Place || s.tool == bloodnet.app.Tool.Transition {
-        let kind = if s.tool == bloodnet.app.Tool.Place { bloodnet.model.NodeKind.Place } else { bloodnet.model.NodeKind.Transition }
-        tool_node_options(s, kind, bloodnet.app.State.node_tool_appearance(s, kind), mut v)
+        tool_node_options(s, mut v)
     } else if s.tool == bloodnet.app.Tool.Arc {
         tool_arc_options(s, mut v)
     } else if s.tool == bloodnet.app.Tool.Select {
@@ -322,7 +329,7 @@ priv fn tool_small_button(key: str, label: str, active: bool, move msg: bloodnet
 }
 
 @derive(Copy, Eq, Show)
-priv enum ToolColorTarget { Place, Transition, Edge }
+priv enum ToolColorTarget { Node, Edge }
 
 priv fn tool_color_swatches(target: ToolColorTarget, current: u8, enabled: bool, mut v: ui.View<bloodnet.app.Msg>) {
     let width = swatch_row_width(if target == .Edge { 10.0 } else { 9.0 })
@@ -346,8 +353,7 @@ priv fn tool_color_swatches(target: ToolColorTarget, current: u8, enabled: bool,
             let swatch = v.style(sw)
             if enabled {
                 let msg: bloodnet.app.Msg = match target {
-                    .Place => .SetNodeToolColor { kind: .Place, color: index }
-                    .Transition => .SetNodeToolColor { kind: .Transition, color: index }
+                    .Node => .SetNodeToolColor { color: index }
                     .Edge => .SetArcToolColor { color: index }
                 }
                 v.button_box("c${index}", "${bloodnet.theme.palette_name(index)} stroke", .Fixed { pt: TOOL_SWATCH_PT }, .Fixed { pt: TOOL_SWATCH_PT }, swatch, move msg)
@@ -359,16 +365,16 @@ priv fn tool_color_swatches(target: ToolColorTarget, current: u8, enabled: bool,
     }
 }
 
-priv fn tool_fill_group(kind: bloodnet.model.NodeKind, current: u8, enabled: bool, mut v: ui.View<bloodnet.app.Msg>) {
+priv fn tool_fill_group(current: u8, enabled: bool, mut v: ui.View<bloodnet.app.Msg>) {
     let fade = tool_fade(enabled, mut v)
     let width = captioned_width("Fill", swatch_row_width(13.0), mut v)
     v.row("fill_group", ui.Box { w: .Fixed { pt: width }, gap: TOOL_CAPTION_GAP, align: .Center, style: fade }) { mut v =>
         tool_group_caption("Fill", mut v)
         v.row("control", ui.Box { w: .Fixed { pt: swatch_row_width(13.0) }, gap: TOOL_SWATCH_GAP, align: .Center }) { mut v =>
             v.row("fill_modes", ui.Box { w: .Fixed { pt: swatch_row_width(3.0) }, gap: TOOL_SWATCH_GAP }) { mut v =>
-                bloodnet.mode_swatch("default", "Default fill", .Default, current == bloodnet.model.FILL_DEFAULT, enabled, TOOL_SWATCH_PT, 3.0, bloodnet.app.Msg.SetNodeToolFill { kind, fill: bloodnet.model.FILL_DEFAULT }, mut v)
-                bloodnet.mode_swatch("none", "No fill", .None, current == bloodnet.model.FILL_NONE, enabled, TOOL_SWATCH_PT, 3.0, bloodnet.app.Msg.SetNodeToolFill { kind, fill: bloodnet.model.FILL_NONE }, mut v)
-                bloodnet.mode_swatch("stroke", "Match stroke color", .MatchStroke, current == bloodnet.model.FILL_STROKE, enabled, TOOL_SWATCH_PT, 3.0, bloodnet.app.Msg.SetNodeToolFill { kind, fill: bloodnet.model.FILL_STROKE }, mut v)
+                bloodnet.mode_swatch("default", "Default fill", .Default, current == bloodnet.model.FILL_DEFAULT, enabled, TOOL_SWATCH_PT, 3.0, bloodnet.app.Msg.SetNodeToolFill { fill: bloodnet.model.FILL_DEFAULT }, mut v)
+                bloodnet.mode_swatch("none", "No fill", .None, current == bloodnet.model.FILL_NONE, enabled, TOOL_SWATCH_PT, 3.0, bloodnet.app.Msg.SetNodeToolFill { fill: bloodnet.model.FILL_NONE }, mut v)
+                bloodnet.mode_swatch("stroke", "Match stroke color", .MatchStroke, current == bloodnet.model.FILL_STROKE, enabled, TOOL_SWATCH_PT, 3.0, bloodnet.app.Msg.SetNodeToolFill { fill: bloodnet.model.FILL_STROKE }, mut v)
             }
             v.row("fill_swatches", ui.Box { w: .Fixed { pt: swatch_row_width(10.0) }, gap: TOOL_SWATCH_GAP, align: .Center }) { mut v =>
                 for i in 0..10u64 {
@@ -389,7 +395,7 @@ priv fn tool_fill_group(kind: bloodnet.model.NodeKind, current: u8, enabled: boo
                     }
                     let swatch = v.style(sw)
                     if enabled {
-                        v.button_box("f${index}", "${bloodnet.theme.palette_name(index)} fill", .Fixed { pt: TOOL_SWATCH_PT }, .Fixed { pt: TOOL_SWATCH_PT }, swatch, bloodnet.app.Msg.SetNodeToolFill { kind, fill })
+                        v.button_box("f${index}", "${bloodnet.theme.palette_name(index)} fill", .Fixed { pt: TOOL_SWATCH_PT }, .Fixed { pt: TOOL_SWATCH_PT }, swatch, bloodnet.app.Msg.SetNodeToolFill { fill })
                         bloodnet.tooltip("${bloodnet.theme.palette_name(index)} fill", mut v)
                     } else {
                         v.rect("f${index}", ui.Box { w: .Fixed { pt: TOOL_SWATCH_PT }, h: .Fixed { pt: TOOL_SWATCH_PT }, style: swatch })
@@ -408,13 +414,13 @@ priv fn options_strip(mut v: ui.View<bloodnet.app.Msg>, widths: [f32], body: |mu
     let style = bloodnet.theme.tool_options_style()
     let inner = available - style.pad.left - style.pad.right
     let panel = v.style(style)
-    let row = ui.Box { w: .Hug, h: .Hug, gap: TOOL_GROUP_GAP, align: .Center }
+    let row = ui.Box { w: .Hug, h: .Fixed { pt: bloodnet.app.TOOL_OPTIONS_H - style.pad.top - style.pad.bottom }, gap: TOOL_GROUP_GAP, align: .Center }
     let total: f32 = 0.0
     for i in 0..widths.len() {
         total += widths[i] + (if i == 0u64 { 0.0 } else { TOOL_GROUP_GAP })
     }
     if total <= inner {
-        v.row("tool_options", ui.Box { style: panel, ..row }) { mut v =>
+        v.row("tool_options", ui.Box { h: .Fixed { pt: bloodnet.app.TOOL_OPTIONS_H }, style: panel, ..row }) { mut v =>
             for i in 0..widths.len() { body(mut v, i) }
         }
     } else {
@@ -508,12 +514,13 @@ priv fn slider_popup(s: bloodnet.app.State, body: |mut ui.View<bloodnet.app.Msg>
     }
 }
 
-priv fn tool_node_options(s: bloodnet.app.State, kind: bloodnet.model.NodeKind, defaults: bloodnet.app.NodeAppearance, mut v: ui.View<bloodnet.app.Msg>) {
+priv fn tool_node_options(s: bloodnet.app.State, mut v: ui.View<bloodnet.app.Msg>) {
+    let defaults = s.node_defaults
     let enabled = s.show_styles
     let fade = tool_fade(enabled, mut v)
-    let width_target: bloodnet.app.AdjustTarget = if kind == .Place { .PlaceToolStroke } else { .TransitionToolStroke }
-    let stroke_target = bloodnet.app.AdjustTarget.Opacity { scope: .NodeTool(kind), fill: false }
-    let fill_target = bloodnet.app.AdjustTarget.Opacity { scope: .NodeTool(kind), fill: true }
+    let width_target = bloodnet.app.AdjustTarget.NodeToolStroke
+    let stroke_target = bloodnet.app.AdjustTarget.Opacity { scope: .NodeTool, fill: false }
+    let fill_target = bloodnet.app.AdjustTarget.Opacity { scope: .NodeTool, fill: true }
     let stroke_w = captioned_width("Stroke", swatch_row_width(11.0), mut v)
     let fill_w = captioned_width("Fill", swatch_row_width(13.0), mut v)
     options_strip(mut v, [stroke_w, fill_w, TOOL_PATTERN_W, TOOL_METRICS_W]) { mut v, index =>
@@ -522,19 +529,18 @@ priv fn tool_node_options(s: bloodnet.app.State, kind: bloodnet.model.NodeKind, 
                 v.row("color_group", ui.Box { w: .Fixed { pt: stroke_w }, gap: TOOL_CAPTION_GAP, align: .Center, style: fade }) { mut v =>
                     tool_group_caption("Stroke", mut v)
                     v.row("control", ui.Box { w: .Fixed { pt: swatch_row_width(11.0) }, gap: TOOL_SWATCH_GAP, align: .Center }) { mut v =>
-                        let color_target: ToolColorTarget = if kind == .Place { .Place } else { .Transition }
                         let visible = defaults.stroke_w > 0.0
-                        bloodnet.mode_swatch("stroke_default", "Default stroke", .Default, visible && defaults.color == 0u8, enabled, TOOL_SWATCH_PT, 3.0, bloodnet.app.Msg.SetNodeToolColor { kind, color: 0u8 }, mut v)
-                        bloodnet.mode_swatch("stroke_none", "No stroke", .None, !visible, enabled, TOOL_SWATCH_PT, 3.0, bloodnet.app.Msg.SetNodeToolStrokeWidth { kind, width: 0.0 }, mut v)
-                        tool_color_swatches(color_target, if visible { defaults.color } else { 255u8 }, enabled, mut v)
+                        bloodnet.mode_swatch("stroke_default", "Default stroke", .Default, visible && defaults.color == 0u8, enabled, TOOL_SWATCH_PT, 3.0, bloodnet.app.Msg.SetNodeToolColor { color: 0u8 }, mut v)
+                        bloodnet.mode_swatch("stroke_none", "No stroke", .None, !visible, enabled, TOOL_SWATCH_PT, 3.0, bloodnet.app.Msg.SetNodeToolStrokeWidth { width: 0.0 }, mut v)
+                        tool_color_swatches(.Node, if visible { defaults.color } else { 255u8 }, enabled, mut v)
                     }
                 }
             }
             1u64 => {
-                tool_fill_group(kind, defaults.fill, enabled, mut v)
+                tool_fill_group(defaults.fill, enabled, mut v)
             }
             2u64 => {
-                bloodnet.stroke_pattern_row(defaults.stroke_pattern, .NodeTool(kind), TOOL_PATTERN_W, enabled, mut v)
+                bloodnet.stroke_pattern_row(defaults.stroke_pattern, .NodeTool, TOOL_PATTERN_W, enabled, mut v)
             }
             3u64 => {
                 v.row("metrics", ui.Box { w: .Fixed { pt: TOOL_METRICS_W }, gap: TOOL_METRIC_GAP, align: .Center }) { mut v =>
@@ -755,13 +761,15 @@ priv fn fill_icon_disc(cx: f32, cy: f32, r: f32, ink: ui.Color, mut c: ui.canvas
 /// Floating vertical tool rail on the left edge.
 pub fn toolbar(s: bloodnet.app.State, vp_w: f32, vp_h: f32, mut v: ui.View<bloodnet.app.Msg>) {
     let side: f32 = 36.0
-    v.col("toolbar", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center, style: v.style(bloodnet.theme.toolbar_style()) }) { mut v =>
+    v.col("toolbar", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center, style: v.style(bloodnet.theme.toolbar_style()) }) { mut v =>
         toolbar_button(s, mut v, side, vp_w, vp_h, "b_select", "Select", .Draw(.Select))
         toolbar_button(s, mut v, side, vp_w, vp_h, "b_lasso", "Lasso select", .Draw(.Lasso))
         toolbar_button(s, mut v, side, vp_w, vp_h, "b_place", "Place", .Draw(.Place))
         toolbar_button(s, mut v, side, vp_w, vp_h, "b_trans", "Transition", .Draw(.Transition))
         toolbar_button(s, mut v, side, vp_w, vp_h, "b_arc", "Arc", .Draw(.Arc))
+        toolbar_button(s, mut v, side, vp_w, vp_h, "b_frame", "Frame · draw, move or resize · Alt-drag to draw inside a frame", .Draw(.Frame))
         toolbar_button(s, mut v, side, vp_w, vp_h, "b_spacer", "Spacer", .Draw(.Spacer))
+        toolbar_button(s, mut v, side, vp_w, vp_h, "b_radial_spacer", "Radial spacer · drag outward; Shift-drag inward", .Draw(.RadialSpacer))
         toolbar_button(s, mut v, side, vp_w, vp_h, "b_annotate", "Annotate", .Draw(.Annotate))
         rail_divider("sep_edit", mut v)
         toolbar_button(s, mut v, side, vp_w, vp_h, "b_magnifier", "Magnifier", .Draw(.Magnifier))
@@ -835,6 +843,7 @@ priv fn toolbar_button(
         .Fit => (false, true)
         .Layout | .LayoutPause => (s.layout_playing && !s.layout_realign, !s.net.places.is_empty() || !s.net.transitions.is_empty())
         .LayoutInscriptions | .LayoutInscriptionsPause => (s.layout_playing && s.layout_realign, !s.net.places.is_empty() || !s.net.transitions.is_empty())
+        .LayoutFrames => (false, s.net.frames.len() > 1u64)
         .Undo => (false, !s.undo.is_empty())
         .Redo => (false, !s.redo.is_empty())
         .Cut => (false, s.selection.is_some())
@@ -876,6 +885,7 @@ priv fn toolbar_button(
                 .Fit => .FitView
                 .Layout | .LayoutPause => .ToggleAutoLayout
                 .LayoutInscriptions | .LayoutInscriptionsPause => .ToggleAutoLayoutInscriptions
+                .LayoutFrames => .AutoLayoutFrames
                 .Undo => .Undo
                 .Redo => .Redo
                 .Cut => .CutSelection
@@ -1004,6 +1014,17 @@ priv fn paint_toolbar_icon(icon: ToolbarIcon, ink: ui.Color, mut c: ui.canvas.Ct
             c.arc(ui.canvas.Pt.new(7.2, 9.2), 1.1, 0.0, 6.2831853, st)
         }
         .Draw(.Place) => c.arc(ui.canvas.Pt.new(10.0, 10.0), 7.5, 0.0, 6.2831853, st)
+        .Draw(.Frame) => {
+            let a = ui.canvas.Pt.new(2.5, 4.0)
+            let b = ui.canvas.Pt.new(17.5, 4.0)
+            let d = ui.canvas.Pt.new(2.5, 16.0)
+            let e = ui.canvas.Pt.new(17.5, 16.0)
+            c.line(a, b, st)
+            c.line(b, e, st)
+            c.line(e, d, st)
+            c.line(d, a, st)
+            c.arc(ui.canvas.Pt.new(8.0, 10.0), 2.0, 0.0, 6.2831853, st)
+        }
         .Draw(.Transition) => {
             for x in [3.0f32, 17.0f32] {
                 c.line(ui.canvas.Pt.new(x, 4.0), ui.canvas.Pt.new(x, 16.0), st)
@@ -1024,6 +1045,13 @@ priv fn paint_toolbar_icon(icon: ToolbarIcon, ink: ui.Color, mut c: ui.canvas.Ct
             c.line(ui.canvas.Pt.new(6.0, 10.0), ui.canvas.Pt.new(14.0, 10.0), st)
             c.line(ui.canvas.Pt.new(10.8, 7.4), ui.canvas.Pt.new(14.0, 10.0), st)
             c.line(ui.canvas.Pt.new(10.8, 12.6), ui.canvas.Pt.new(14.0, 10.0), st)
+        }
+        .Draw(.RadialSpacer) => {
+            let center = ui.canvas.Pt.new(9.0, 11.0)
+            c.arc(center, 5.7, 0.0, 6.2831853, st)
+            c.line(center, ui.canvas.Pt.new(16.5, 3.5), st)
+            c.line(ui.canvas.Pt.new(12.7, 3.7), ui.canvas.Pt.new(16.5, 3.5), st)
+            c.line(ui.canvas.Pt.new(16.5, 3.5), ui.canvas.Pt.new(16.2, 7.3), st)
         }
         .Draw(.Annotate) => {
             c.line(ui.canvas.Pt.new(3.0, 13.5), ui.canvas.Pt.new(6.0, 8.5), st)
@@ -1216,6 +1244,11 @@ priv fn paint_toolbar_icon(icon: ToolbarIcon, ink: ui.Color, mut c: ui.canvas.Ct
         .LayoutInscriptionsPause => paint_layout_badge_icon(true, true, ink, mut c)
         .Layout => paint_layout_badge_icon(false, false, ink, mut c)
         .LayoutPause => paint_layout_badge_icon(true, false, ink, mut c)
+        .LayoutFrames => {
+            for points in [icon_round_rect_points(2.0, 3.0, 7.0, 9.0, 1.0), icon_round_rect_points(11.0, 8.0, 7.0, 9.0, 1.0)] {
+                for i in 0..points.len() { c.line(points[i], points[(i + 1u64) % points.len()], st) }
+            }
+        }
         .Hull => {
             let n0 = ui.canvas.Pt.new(3.5, 10.5)
             let n1 = ui.canvas.Pt.new(8.0, 5.5)

@@ -172,6 +172,32 @@ test "window shortcuts select all and delete while a toolbar button has focus" {
     assert app.net.places.is_empty() && app.net.transitions.is_empty() && app.net.arcs.is_empty()
 }
 
+test "frame delete shortcut and inspector distinguish keeping and removing contents" {
+    let app = bloodnet.app.State.new()
+    let frame = app.net.add_frame(bloodnet.model.Vec2.new(250.0, 300.0), 80.0, 60.0)
+    let p = app.net.add_place(bloodnet.model.Vec2.new(250.0, 300.0))
+    app.select(.Some(frame))
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    w.input_with(mut app, ui.Input.Key { key: ui.KeyIn.Delete }, view_draw, view_on)
+    assert app.net.frames.is_empty() && app.net.find_place(p).is_some()
+    app.undo_step()
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    w.input_with(mut app, ui.Input.Key { key: ui.KeyIn.Delete, mods: ui.Mods { shift: true } }, view_draw, view_on)
+    assert app.net.frames.is_empty() && app.net.places.is_empty()
+    app.undo_step()
+    assert app.selection == .Some(frame)
+    let inspector = ui.Scene.open<bloodnet.app.Msg>(129u64, 1100.0, 900.0)
+    inspector.prefer(.Instant)
+    let _ = inspector.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let button = ui.key("root").child("inspector_slot").child("inspector").child("framesel").child("delete_contents")
+    assert inspector.rect_of(button).is_some()
+    inspector.input_with(mut app, ui.Input.Activate { id: button }, view_draw, view_on)
+    assert app.net.frames.is_empty() && app.net.places.is_empty()
+}
+
 test "inspector renders editable fields for a selected node label and inscriptions" {
     let app = bloodnet.app.State.new()
     let p = app.net.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
@@ -494,7 +520,7 @@ test "dragging the arc stroke scale changes the stroke width in one undo step" {
     w.input_with(mut app, ui.Input.Move { x: cx - 20.0, y: cy }, view_draw, view_on)
     w.input_with(mut app, ui.Input.Up { x: cx - 20.0, y: cy }, view_draw, view_on)
     let .Some(arc) = app.net.find_arc(a) else { assert false; return }
-    assert (arc.stroke_w - 7.3).abs() < 0.001
+    assert (arc.stroke_w - 7.0).abs() < 0.001
     assert app.undo.len() == 1u64
 }
 
@@ -562,10 +588,11 @@ test "inscription rows expose size and color dropdowns plus style toggles" {
     w.input_with(mut app, ui.Input.Up { x: cx, y: cy }, view_draw, view_on)
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
     let color_menu = ui.key("root").child("inscription_picker_layer").child("picker_at").child("picker_menu").child("menu")
-    assert w.rect_of(color_menu.index(2u64).child("item")) is .Some(_)
+    assert w.rect_of(color_menu.index(2u64).child("choice").child("item")).is_some()
+    assert w.rect_of(color_menu.index(2u64).child("choice").child("chip").child("swatch")).is_some()
     let .Some(below_color_open) = w.rect_of(below) else { assert false; return }
     assert (below_color_open.y - below_before.y).abs() < 0.01
-    w.input_with(mut app, ui.Input.Activate { id: color_menu.index(2u64).child("item") }, view_draw, view_on)
+    w.input_with(mut app, ui.Input.Activate { id: color_menu.index(2u64).child("choice").child("item") }, view_draw, view_on)
     let .Some(ins2) = app.net.inscription_at(p, 0u64) else { assert false; return }
     assert ins2.color == 1u8 && app.open_inscription_picker is .None
 }
@@ -795,6 +822,10 @@ test "file action buttons appear in the topbar" {
     assert w.rect_of(grp.child("b_open_json").child("action")) is .Some(_)
     assert w.rect_of(grp.child("b_save_json").child("action")) is .Some(_)
     assert w.rect_of(grp.child("b_export_svg").child("action")) is .Some(_)
+    let pnml = grp.child("b_export_pnml")
+    assert w.rect_of(pnml).is_some()
+    w.input_with(mut app, ui.Input.Activate { id: pnml }, view_draw, view_on)
+    assert app.file_request is .Some(.ExportPnml)
 }
 
 test "selected arc properties panel exposes clear waypoints" {
@@ -822,7 +853,7 @@ test "selected element properties panel exposes realign inscriptions" {
     w.prefer(.Instant)
     let sh = ui.FakeShell {}
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
-    let key = ui.key("root").child("inspector_slot").child("inspector").child("nodesel").child("inscriptions").child("realign")
+    let key = ui.key("root").child("inspector_slot").child("inspector").child("nodesel").child("inscriptions").child("header").child("realign").child("action")
     assert w.rect_of(key) is .Some(_)
 }
 
@@ -926,6 +957,25 @@ test "warnings panel lists up to twenty rows then summarises the rest" {
     assert w.rect_of(ui.key("root").child("warning_panel_slot").child("warning_panel").child("more")) is .Some(_)
 }
 
+test "document warnings list overlapping frames and select them on activation" {
+    let app = bloodnet.app.State.new()
+    let _ = app.net.add_frame(bloodnet.model.Vec2.new(200.0, 200.0), 100.0, 80.0)
+    let invalid = app.net.add_frame(bloodnet.model.Vec2.new(285.0, 200.0), 30.0, 40.0)
+    let _ = app.net.add_frame(bloodnet.model.Vec2.new(170.0, 200.0), 25.0, 25.0)
+    app.net.set_label(invalid, "component 2")
+    let warnings = bloodnet.validate.warnings(app.net)
+    assert warnings.len() == 1u64 && warnings[0].owner == invalid && warnings[0].target == .FrameOverlap
+    app.show_warning_panel = true
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let row = ui.key("root").child("warning_panel_slot").child("warning_panel").child("wgroup0")
+    assert w.rect_of(row.child("w0")).is_some()
+    w.input_with(mut app, ui.Input.Activate { id: row.child("elem0") }, view_draw, view_on)
+    assert app.selection == .Some(invalid)
+}
+
 test "warnings panel groups warnings by element and caps at twenty" {
     let app = bloodnet.app.State.new()
     for i in 0..25u64 {
@@ -942,6 +992,22 @@ test "warnings panel groups warnings by element and caps at twenty" {
     assert w.rect_of(base.child("wgroup19").child("w19")) is .Some(_)
     assert w.rect_of(base.child("wgroup20")) is .None
     assert w.rect_of(base.child("more")) is .Some(_)
+}
+
+test "frame auto layout toolbar button separates frames in one undo step" {
+    let app = bloodnet.app.State.new()
+    let _ = app.net.add_frame(bloodnet.model.Vec2.new(180.0, 220.0), 60.0, 50.0)
+    let _ = app.net.add_frame(bloodnet.model.Vec2.new(255.0, 220.0), 60.0, 50.0)
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let button = ui.key("root").child("topbar_slot").child("topbar").child("row1").child("grp_layout").child("b_layout_frames").child("action")
+    assert w.rect_of(button).is_some()
+    w.input_with(mut app, ui.Input.Activate { id: button }, view_draw, view_on)
+    assert bloodnet.frames.invalid(app.net).is_empty() && app.undo.len() == 1u64
+    app.undo_step()
+    assert !bloodnet.frames.invalid(app.net).is_empty()
 }
 
 test "top bar auto layout button toggles play and pause" {
@@ -1175,7 +1241,7 @@ test "place and transition tool options edit initial appearance" {
     assert (dashes.x - fill_end.x - fill_end.w - 10.0).abs() < 0.01
     assert (toggle.x - dashes.x - dashes.w - 10.0).abs() < 0.01
     w.input_with(mut app, ui.Input.Activate { id: color }, view_draw, view_on)
-    assert app.place_defaults.color == 4u8
+    assert app.node_defaults.color == 4u8
     let stroke_none = base.child("color_group").child("control").child("stroke_none").child("action")
     let stroke_default = base.child("color_group").child("control").child("stroke_default").child("action")
     let .Some(color_rect) = w.rect_of(color) else { assert false; return }
@@ -1185,19 +1251,19 @@ test "place and transition tool options edit initial appearance" {
     assert none_rect.w == color_rect.w && none_rect.h == color_rect.h
     assert fill_none_rect.w == fill_rect.w && fill_none_rect.h == fill_rect.h
     w.input_with(mut app, ui.Input.Activate { id: stroke_none }, view_draw, view_on)
-    assert app.place_defaults.stroke_w == 0.0
+    assert app.node_defaults.stroke_w == 0.0
     w.input_with(mut app, ui.Input.Activate { id: stroke_default }, view_draw, view_on)
-    assert app.place_defaults.stroke_w == bloodnet.model.NODE_STROKE_DEFAULT && app.place_defaults.color == 0u8
+    assert app.node_defaults.stroke_w == bloodnet.model.NODE_STROKE_DEFAULT && app.node_defaults.color == 0u8
     w.input_with(mut app, ui.Input.Activate { id: color }, view_draw, view_on)
     w.input_with(mut app, ui.Input.Activate { id: fill_none }, view_draw, view_on)
-    assert app.place_defaults.fill == bloodnet.model.FILL_NONE
+    assert app.node_defaults.fill == bloodnet.model.FILL_NONE
     w.input_with(mut app, ui.Input.Activate { id: fill_swatch }, view_draw, view_on)
-    assert app.place_defaults.fill == bloodnet.model.FILL_COLOR_BASE + 6u8
+    assert app.node_defaults.fill == bloodnet.model.FILL_COLOR_BASE + 6u8
     let pattern = base.child("stroke_patterns").child("pattern3").child("action")
     let opacity = menu.child("fill_opacity_control").child("fill_opacity_slider").child("action")
     assert w.rect_of(pattern) is .Some(_)
     w.input_with(mut app, ui.Input.Activate { id: pattern }, view_draw, view_on)
-    assert app.place_defaults.stroke_pattern == .DashDotted
+    assert app.node_defaults.stroke_pattern == .DashDotted
     let fill_toggle = base.child("metrics").child("fill_opacity")
     let .Some(tr) = w.rect_of(fill_toggle) else { assert false; return }
     let tx = tr.x + tr.w * 0.5
@@ -1205,7 +1271,7 @@ test "place and transition tool options edit initial appearance" {
     w.input_with(mut app, ui.Input.Down { x: tx, y: ty }, view_draw, view_on)
     w.input_with(mut app, ui.Input.Up { x: tx, y: ty }, view_draw, view_on)
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
-    assert app.tool_slider_menu == .Some(.Opacity { scope: .NodeTool(.Place), fill: true })
+    assert app.tool_slider_menu == .Some(.Opacity { scope: .NodeTool, fill: true })
     assert w.rect_of(slider).is_none()
     let .Some(op) = w.rect_of(opacity) else { assert false; return }
     let .Some(panel) = w.rect_of(menu) else { assert false; return }
@@ -1216,13 +1282,13 @@ test "place and transition tool options edit initial appearance" {
     w.input_with(mut app, ui.Input.Down { x: ox, y: oy }, view_draw, view_on)
     w.input_with(mut app, ui.Input.Move { x: ox + 24.0, y: oy }, view_draw, view_on)
     w.input_with(mut app, ui.Input.Up { x: ox + 24.0, y: oy }, view_draw, view_on)
-    assert app.place_defaults.fill_opacity == 0.8 && app.place_defaults.stroke_opacity == 1.0
+    assert app.node_defaults.fill_opacity == 0.8 && app.node_defaults.stroke_opacity == 1.0
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
     let .Some(after) = w.rect_of(opacity) else { assert false; return }
     assert after.x == op.x && after.y == op.y && after.w == op.w && after.h == op.h
     w.input_with(mut app, ui.Input.Activate { id: base.child("metrics").child("width").child("action") }, view_draw, view_on)
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
-    assert app.tool_slider_menu == .Some(.PlaceToolStroke) && w.rect_of(opacity).is_none()
+    assert app.tool_slider_menu == .Some(.NodeToolStroke) && w.rect_of(opacity).is_none()
     let .Some(r) = w.rect_of(slider) else { assert false; return }
     let cx = r.x + r.w * 0.5
     let cy = r.y + r.h * 0.5
@@ -1230,7 +1296,7 @@ test "place and transition tool options edit initial appearance" {
     w.input_with(mut app, ui.Input.Down { x: cx, y: cy }, view_draw, view_on)
     w.input_with(mut app, ui.Input.Move { x: cx - 12.0, y: cy }, view_draw, view_on)
     w.input_with(mut app, ui.Input.Up { x: cx - 12.0, y: cy }, view_draw, view_on)
-    assert app.place_defaults.stroke_w > bloodnet.model.NODE_STROKE_DEFAULT
+    assert app.node_defaults.stroke_w > bloodnet.model.NODE_STROKE_DEFAULT
     w.input_with(mut app, ui.Input.Activate { id: base.child("metrics").child("width").child("action") }, view_draw, view_on)
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
     assert w.rect_of(slider).is_none()
@@ -1242,7 +1308,8 @@ test "place and transition tool options edit initial appearance" {
     let tcolor = base.child("color_group").child("control").child("swatches").child("c2")
     assert w2.rect_of(tcolor) is .Some(_)
     w2.input_with(mut app, ui.Input.Activate { id: tcolor }, view_draw, view_on)
-    assert app.transition_defaults.color == 2u8 && app.place_defaults.color == 4u8
+    assert app.node_defaults.color == 2u8
+    assert app.node_defaults.fill_opacity == 0.8 && app.node_defaults.stroke_pattern == .DashDotted
 }
 
 test "edge tool options edit style tips color and automatic metrics" {
@@ -1406,6 +1473,8 @@ test "search results list is scrollable and includes every match" {
         let p = app.net.add_place(bloodnet.model.Vec2.new(100.0 + i.to_f32() * 40.0, 100.0))
         app.net.set_label(p, "match${i}")
     }
+    let frame = app.net.add_frame(bloodnet.model.Vec2.new(500.0, 300.0), 80.0, 50.0)
+    app.net.set_label(frame, "match frame")
     app.show_search_panel = true
     app.search_field.set("match")
     let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
@@ -1414,9 +1483,9 @@ test "search results list is scrollable and includes every match" {
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
     let results = ui.key("root").child("search_slot").child("search_panel").child("results")
     let .Some(rect) = w.rect_of(results) else { assert false; return }
-    assert (rect.h - bloodnet.app.search_results_height(8u64)).abs() < 0.01
+    assert (rect.h - bloodnet.app.search_results_height(9u64)).abs() < 0.01
     assert w.rect_of(results.child("result0")) is .Some(_)
-    assert w.rect_of(results.child("result7")) is .Some(_)
+    assert w.rect_of(results.child("result8")) is .Some(_)
 }
 
 test "search highlights every visible match and arrow keys navigate results" {
@@ -1614,4 +1683,39 @@ test "canvas labels keep one line while crossing either horizontal edge" {
     let _ = left_scene.step_with(app, mut sh, ui.OutlineText {}, view_draw)
     let .Some(left) = left_scene.rect_of(label) else { assert false; return }
     assert left.x < 0.0 && left.x + left.w > 0.0 && left.w == mid.w && left.h == mid.h
+}
+
+test "single-row tool options use a consistent panel height" {
+    for tool in [bloodnet.app.Tool.Select, bloodnet.app.Tool.Annotate, bloodnet.app.Tool.Place, bloodnet.app.Tool.Transition, bloodnet.app.Tool.Arc] {
+        let app = bloodnet.app.State.new()
+        app.tool = tool
+        let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1440.0, 900.0)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+        let id = ui.key("root").child("tool_options_slot").child("tool_options")
+        let .Some(panel) = w.rect_of(id) else { assert false; return }
+        assert panel.h == bloodnet.app.TOOL_OPTIONS_H
+    }
+}
+
+test "selected frames expose node-like appearance and label controls" {
+    let app = bloodnet.app.State.new()
+    let frame = app.net.add_frame(bloodnet.model.Vec2.new(350.0, 360.0), 120.0, 80.0)
+    app.net.set_label(frame, "Frame A")
+    app.select(.Some(frame))
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 900.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let root = ui.key("root")
+    let base = root.child("inspector_slot").child("inspector").child("framesel")
+    let color = base.child("color_section").child("swatches").child("c4")
+    assert w.rect_of(base.child("label")).is_some()
+    assert w.rect_of(base.child("fit_component")).is_some()
+    assert w.rect_of(base.child("fit_contents")).is_some()
+    assert w.rect_of(base.child("stroke_section").child("stroke_patterns").child("pattern2").child("action")).is_some()
+    assert w.rect_of(base.child("fill_opacity_control").child("fill_opacity_slider").child("action")).is_some()
+    w.input_with(mut app, ui.Input.Activate { id: color }, view_draw, view_on)
+    assert app.net.frames[0u64].color == 4u8
 }

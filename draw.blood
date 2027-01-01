@@ -601,6 +601,8 @@ pub fn paint_warnings(
     let targets: Vec<bloodnet.validate.WarningTarget> = []
     for i in 0..warnings.len() {
         let w = warnings[i]
+        // Frame warnings are already drawn with the frame itself.
+        if w.target == .FrameOverlap { continue }
         let duplicate = false
         for j in 0..owners.len() {
             if owners[j] == w.owner && targets[j] == w.target { duplicate = true }
@@ -631,6 +633,7 @@ pub fn paint_warnings(
                 let marker = bloodnet.view.rotate_offset(pos, width + 9.0, 0.0, rot)
                 .Some((marker.x, marker.y))
             }
+            .FrameOverlap => .None
             .Arc => {
                 let .Some(arc) = n.find_arc(w.owner) else { continue }
                 let .Some(mid) = bloodnet.view.arc_midpoint(n, arc) else { continue }
@@ -658,10 +661,41 @@ priv fn draw_warning_marker(x: f32, y: f32, mut c: ui.canvas.Ctx) {
     disc(ui.canvas.Pt.new(x, y + 2.6), 0.9, ink, mut c)
 }
 
-/// Draws slightly thicker translucent red outlines over every selected element.
+priv fn paint_node_highlight(s: bloodnet.app.State, id: bloodnet.model.NodeId, cam: bloodnet.model.Transform, highlight: ui.Color, extra_width: f32, mut c: ui.canvas.Ctx) {
+    if s.net.find_place(id) is .Some(p) {
+        let center = screen(cam, p.pos)
+        let rx = p.half_w * cam.zoom
+        let ry = p.half_h * cam.zoom
+        let stroke_w = if s.show_styles { p.stroke_w } else { bloodnet.model.NODE_STROKE_DEFAULT }
+        let line_w = std.num.max<f32>(0.45, stroke_w * cam.zoom) + extra_width
+        let st = ui.canvas.StrokeStyle { width: line_w, ink: highlight, ..ui.canvas.StrokeStyle.plain(highlight) }
+        if ((p.half_w - p.half_h) * cam.zoom).abs() < 0.01 {
+            c.arc(center, rx, 0.0, 6.283185307179586, st)
+        } else {
+            ellipse_ring(center, rx, ry, cam.rotation, st, mut c)
+        }
+    } else if s.net.find_transition(id) is .Some(tr) {
+        let hw = tr.half_w
+        let hh = tr.half_h
+        let a = screen(cam, bloodnet.model.Vec2.new(tr.pos.x - hw, tr.pos.y - hh))
+        let b = screen(cam, bloodnet.model.Vec2.new(tr.pos.x + hw, tr.pos.y - hh))
+        let c1 = screen(cam, bloodnet.model.Vec2.new(tr.pos.x + hw, tr.pos.y + hh))
+        let d = screen(cam, bloodnet.model.Vec2.new(tr.pos.x - hw, tr.pos.y + hh))
+        let stroke_w = if s.show_styles { tr.stroke_w } else { bloodnet.model.NODE_STROKE_DEFAULT }
+        let line_w = std.num.max<f32>(0.45, stroke_w * cam.zoom) + extra_width
+        let st = ui.canvas.StrokeStyle { width: line_w, ink: highlight, ..ui.canvas.StrokeStyle.plain(highlight) }
+        let path: Vec<ui.canvas.Pt> = []
+        path.push(a)
+        path.push(b)
+        path.push(c1)
+        path.push(d)
+        stroke_path(path, true, st, mut c)
+    }
+}
+
+/// Draws selected outlines plus transient hints for nodes entering or leaving a frame.
 pub fn paint_selection_highlights(s: bloodnet.app.State, cam: bloodnet.model.Transform, mut c: ui.canvas.Ctx) {
     let ids = s.selected_ids()
-    if ids.is_empty() { return }
     let highlight = ui.Color.srgb(255u8, 66u8, 88u8, 0.5)
     for id in ids {
         if s.net.find_arc(id) is .Some(a) {
@@ -678,35 +712,16 @@ pub fn paint_selection_highlights(s: bloodnet.app.State, cam: bloodnet.model.Tra
             let prev_w = route.points[route.points.len() - 2u64]
             let tip = if s.show_styles { bloodnet.model.Arc.tip_length(a) } else { bloodnet.model.ARROW_LEN }
             paint_arc_tips(cam, start_w, next_w, end_w, prev_w, a.tip_from, a.tip_to, highlight, line_w, tip, mut c)
-        } else if s.net.find_place(id) is .Some(p) {
-            let center = screen(cam, p.pos)
-            let rx = p.half_w * cam.zoom
-            let ry = p.half_h * cam.zoom
-            let stroke_w = if s.show_styles { p.stroke_w } else { bloodnet.model.NODE_STROKE_DEFAULT }
-            let line_w = std.num.max<f32>(0.45, stroke_w * cam.zoom) + 2.5
-            let st = ui.canvas.StrokeStyle { width: line_w, ink: highlight, ..ui.canvas.StrokeStyle.plain(highlight) }
-            if ((p.half_w - p.half_h) * cam.zoom).abs() < 0.01 {
-                c.arc(center, rx, 0.0, 6.283185307179586, st)
-            } else {
-                ellipse_ring(center, rx, ry, cam.rotation, st, mut c)
-            }
-        } else if s.net.find_transition(id) is .Some(tr) {
-            let hw = tr.half_w
-            let hh = tr.half_h
-            let a = screen(cam, bloodnet.model.Vec2.new(tr.pos.x - hw, tr.pos.y - hh))
-            let b = screen(cam, bloodnet.model.Vec2.new(tr.pos.x + hw, tr.pos.y - hh))
-            let c1 = screen(cam, bloodnet.model.Vec2.new(tr.pos.x + hw, tr.pos.y + hh))
-            let d = screen(cam, bloodnet.model.Vec2.new(tr.pos.x - hw, tr.pos.y + hh))
-            let stroke_w = if s.show_styles { tr.stroke_w } else { bloodnet.model.NODE_STROKE_DEFAULT }
-            let line_w = std.num.max<f32>(0.45, stroke_w * cam.zoom) + 2.5
-            let st = ui.canvas.StrokeStyle { width: line_w, ink: highlight, ..ui.canvas.StrokeStyle.plain(highlight) }
-            let path: Vec<ui.canvas.Pt> = []
-            path.push(a)
-            path.push(b)
-            path.push(c1)
-            path.push(d)
-            stroke_path(path, true, st, mut c)
+        } else {
+            paint_node_highlight(s, id, cam, highlight, 2.5, mut c)
         }
+    }
+    for (id, change) in bloodnet.app.State.frame_capture_changes(s) {
+        let hint = match change {
+            .Entering => bloodnet.theme.palette_color_alpha(4u8, 0.95)
+            .Leaving => bloodnet.theme.palette_color_alpha(2u8, 0.95)
+        }
+        paint_node_highlight(s, id, cam, hint, 4.0, mut c)
     }
 }
 
@@ -846,35 +861,46 @@ priv fn clip_line_to_viewport(center: ui.canvas.Pt, dir: ui.canvas.Pt, vw: f32, 
     .Some((a, b))
 }
 
-/// Draws the spacer drag vector with a dashed cut line perpendicular to the vector through the
-/// anchor (tail, or tip in the Shift behind-tip mode), extending to the canvas edges.
+/// Draws the linear cut line or the radial expansion ring for the active spacer gesture.
 priv fn draw_spacer_vector(cam: bloodnet.model.Transform, plan: bloodnet.app.SpacerPlan, vw: f32, vh: f32, mut c: ui.canvas.Ctx) {
     let ink = ui.Color.srgb(255u8, 66u8, 88u8, 0.85)
     let len = bloodnet.model.Vec2.length(plan.delta)
-    if len > 0.0001 {
-        let anchor = if plan.behind { plan.tip } else { plan.tail }
-        let nx = -plan.delta.y / len
-        let ny = plan.delta.x / len
-        let guide = ui.canvas.StrokeStyle { width: 1.2, ink: ui.Color.srgb(255u8, 66u8, 88u8, 0.35), caps: ui.CAP_DASH, dash_period: 8.0, dash_duty: 0.6 }
-        let center = screen(cam, anchor)
-        if vw > 0.0 && vh > 0.0 {
-            let sample = screen(cam, bloodnet.model.Vec2.new(anchor.x + nx, anchor.y + ny))
-            let dx = sample.x - center.x
-            let dy = sample.y - center.y
-            if clip_line_to_viewport(center, ui.canvas.Pt.new(dx, dy), vw, vh) is .Some(bounds) {
-                let (a, b) = bounds
-                c.line(a, b, guide)
-            }
-        } else {
-            let extent = 30.0 / std.num.max<f32>(cam.zoom, 0.01)
-            let a = bloodnet.model.Vec2.new(anchor.x + nx * extent, anchor.y + ny * extent)
-            let b = bloodnet.model.Vec2.new(anchor.x - nx * extent, anchor.y - ny * extent)
-            c.line(screen(cam, a), screen(cam, b), guide)
+    if plan.mode == .Radial {
+        if len > 0.0001 {
+            let center = screen(cam, plan.tail)
+            let pointer = screen(cam, plan.tip)
+            let ring = ui.canvas.StrokeStyle { width: 1.2, ink: ui.Color.srgb(255u8, 66u8, 88u8, 0.35), caps: ui.CAP_DASH, dash_period: 8.0, dash_duty: 0.6 }
+            c.arc(center, len * cam.zoom, 0.0, 6.2831853, ring)
+            c.line(center, pointer, ui.canvas.StrokeStyle { width: 1.2, ink, caps: ui.CAP_ROUND })
+            c.arc(pointer, 3.0, 0.0, 6.2831853, ui.canvas.StrokeStyle { width: 1.4, ink, caps: ui.CAP_ROUND })
         }
+        c.arc(screen(cam, plan.tail), 4.5, 0.0, 6.2831853, ui.canvas.StrokeStyle { width: 1.6, ink, caps: ui.CAP_ROUND })
+    } else {
+        if len > 0.0001 {
+            let anchor = if plan.behind { plan.tip } else { plan.tail }
+            let nx = -plan.delta.y / len
+            let ny = plan.delta.x / len
+            let guide = ui.canvas.StrokeStyle { width: 1.2, ink: ui.Color.srgb(255u8, 66u8, 88u8, 0.35), caps: ui.CAP_DASH, dash_period: 8.0, dash_duty: 0.6 }
+            let center = screen(cam, anchor)
+            if vw > 0.0 && vh > 0.0 {
+                let sample = screen(cam, bloodnet.model.Vec2.new(anchor.x + nx, anchor.y + ny))
+                let dx = sample.x - center.x
+                let dy = sample.y - center.y
+                if clip_line_to_viewport(center, ui.canvas.Pt.new(dx, dy), vw, vh) is .Some(bounds) {
+                    let (a, b) = bounds
+                    c.line(a, b, guide)
+                }
+            } else {
+                let extent = 30.0 / std.num.max<f32>(cam.zoom, 0.01)
+                let a = bloodnet.model.Vec2.new(anchor.x + nx * extent, anchor.y + ny * extent)
+                let b = bloodnet.model.Vec2.new(anchor.x - nx * extent, anchor.y - ny * extent)
+                c.line(screen(cam, a), screen(cam, b), guide)
+            }
+        }
+        let tip_size = 11.0 / std.num.max<f32>(cam.zoom, 0.01)
+        arrow(cam, plan.tail, plan.tip, ink, 2.0, tip_size, mut c)
+        c.arc(screen(cam, plan.tail), 4.5, 0.0, 6.2831853, ui.canvas.StrokeStyle { width: 1.6, ink, caps: ui.CAP_ROUND })
     }
-    let tip_size = 11.0 / std.num.max<f32>(cam.zoom, 0.01)
-    arrow(cam, plan.tail, plan.tip, ink, 2.0, tip_size, mut c)
-    c.arc(screen(cam, plan.tail), 4.5, 0.0, 6.2831853, ui.canvas.StrokeStyle { width: 1.6, ink, caps: ui.CAP_ROUND })
 }
 
 priv fn draw_polar_guide(px: f32, py: f32, x: f32, y: f32, ink: ui.Color, line_ink: ui.Color, mut c: ui.canvas.Ctx) {
@@ -983,7 +1009,9 @@ priv fn preview(
                     .Some(size) => size
                     .None => (bloodnet.model.PLACE_RADIUS, bloodnet.model.PLACE_RADIUS)
                 }
-                let (stroke_w, tip_size) = bloodnet.app.edge_tool_metrics(defaults, ahw, ahh, bhw, bhh)
+                let stroke_a = s.net.node_stroke_width(from) ?? bloodnet.model.NODE_STROKE_DEFAULT
+                let stroke_b = s.net.node_stroke_width(to) ?? bloodnet.model.NODE_STROKE_DEFAULT
+                let (stroke_w, tip_size) = bloodnet.app.edge_tool_metrics(defaults, ahw, ahh, bhw, bhh, stroke_a, stroke_b)
                 let temp = bloodnet.model.Arc {
                     id: bloodnet.model.NodeId.new(0u64),
                     from,
@@ -1016,7 +1044,7 @@ priv fn preview(
                 .Transition => (bloodnet.model.TRANS_HALF_W, bloodnet.model.TRANS_HALF_H)
             }
         }
-        let ghost_appearance = bloodnet.app.State.node_tool_appearance(s, plan.kind)
+        let ghost_appearance = s.node_defaults
         for source in sources {
             preview_ghost_route(s, cam, source, plan, route_waypoints.clone(), ghost_hw, ghost_hh, ghost_appearance, arc_ink, styled, mut c)
         }
@@ -1081,7 +1109,8 @@ priv fn preview_ghost_route(
         .Some(size) => size
         .None => (ghost_hw, ghost_hh)
     }
-    let (world_w, tip_mult) = bloodnet.app.edge_tool_metrics(defaults, shw, shh, ghost_hw, ghost_hh)
+    let source_stroke = s.net.node_stroke_width(source) ?? bloodnet.model.NODE_STROKE_DEFAULT
+    let (world_w, tip_mult) = bloodnet.app.edge_tool_metrics(defaults, shw, shh, ghost_hw, ghost_hh, source_stroke, ghost_appearance.stroke_w)
     let edge_w = if styled { world_w } else { 2.0 }
     let edge_half = edge_w * 0.5
     let src_half = bloodnet.view.node_stroke_half_styled(s.net, source, styled)
@@ -1305,10 +1334,18 @@ priv fn arrow(
     arrow_head(t, start_w, end_w, ink, line_w, tip_size, mut c)
 }
 
+priv fn handle_emphasis(active: Option<bloodnet.app.CanvasHandle>, hover: Option<bloodnet.app.CanvasHandle>, handle: bloodnet.app.CanvasHandle) -> f32 {
+    if active == .Some(handle) { 2.0 }
+    else if active.is_none() && hover == .Some(handle) { 1.0 }
+    else { 0.0 }
+}
+
 /// Draws editable waypoint handles and midpoint prototypes for the selected arc.
 pub fn paint_waypoints(s: bloodnet.app.State, cam: bloodnet.model.Transform, mut c: ui.canvas.Ctx) {
     if !s.show_waypoints { return }
     if !bloodnet.app.State.edge_handles_visible(s) { return }
+    let active = s.active_canvas_handle()
+    let hover = s.hover_handle
     let red = bloodnet.theme.red_bright()
     let ring = ui.canvas.StrokeStyle { width: 2.0, ink: red, caps: ui.CAP_ROUND }
     let proto_fill = ui.Color.srgb(255u8, 66u8, 88u8, 0.24)
@@ -1316,16 +1353,21 @@ pub fn paint_waypoints(s: bloodnet.app.State, cam: bloodnet.model.Transform, mut
     let proto_plus = ui.canvas.StrokeStyle { width: 1.8, ink: red, caps: ui.CAP_ROUND }
     for id in s.selected_ids() {
         let .Some(arc) = s.net.find_arc(id) else { continue }
-        for point in arc.waypoints {
-            let center = screen(cam, point)
-            disc(center, 5.5, bloodnet.theme.surface(), mut c)
-            c.arc(center, 4.0, 0.0, 6.2831853, ring)
+        for index in 0..arc.waypoints.len() {
+            let center = screen(cam, arc.waypoints[index])
+            let extra = handle_emphasis(active, hover, .Waypoint { arc: id, index })
+            disc(center, 5.5 + extra, bloodnet.theme.surface(), mut c)
+            if extra > 0.0 { disc(center, 4.0 + extra, if extra == 2.0 { red } else { proto_fill }, mut c) }
+            c.arc(center, 4.0 + extra, 0.0, 6.2831853, ring)
         }
         if arc.style == .Step {
             let halo = ui.canvas.StrokeStyle { width: 6.0, ink: bloodnet.theme.surface(), caps: ui.CAP_ROUND }
             let grip = ui.canvas.StrokeStyle { width: 3.0, ink: ui.Color.srgb(255u8, 66u8, 88u8, 0.92), caps: ui.CAP_ROUND }
             for handle in bloodnet.view.arc_segments(s.net, arc) {
                 let center = screen(cam, handle.mid)
+                let extra = handle_emphasis(active, hover, .Segment { arc: id, index: handle.index })
+                let halo = ui.canvas.StrokeStyle { width: halo.width + extra * 2.0, ..halo }
+                let grip = ui.canvas.StrokeStyle { width: grip.width + extra * 2.0, ink: if extra == 2.0 { bloodnet.theme.ink() } else { grip.ink }, ..grip }
                 let a = if handle.horizontal { ui.canvas.Pt.new(center.x - 5.5, center.y) } else { ui.canvas.Pt.new(center.x, center.y - 5.5) }
                 let b = if handle.horizontal { ui.canvas.Pt.new(center.x + 5.5, center.y) } else { ui.canvas.Pt.new(center.x, center.y + 5.5) }
                 c.line(a, b, halo)
@@ -1334,11 +1376,13 @@ pub fn paint_waypoints(s: bloodnet.app.State, cam: bloodnet.model.Transform, mut
         } else {
             for handle in bloodnet.view.arc_prototypes(s.net, arc) {
                 let center = screen(cam, handle.pos)
-                disc(center, 6.5, bloodnet.theme.surface(), mut c)
-                disc(center, 5.0, proto_fill, mut c)
-                c.arc(center, 5.0, 0.0, 6.2831853, proto_ring)
-                c.line(ui.canvas.Pt.new(center.x - 2.8, center.y), ui.canvas.Pt.new(center.x + 2.8, center.y), proto_plus)
-                c.line(ui.canvas.Pt.new(center.x, center.y - 2.8), ui.canvas.Pt.new(center.x, center.y + 2.8), proto_plus)
+                let extra = handle_emphasis(active, hover, .Prototype { arc: id, index: handle.index })
+                disc(center, 6.5 + extra, bloodnet.theme.surface(), mut c)
+                disc(center, 5.0 + extra, if extra == 2.0 { red } else { proto_fill }, mut c)
+                c.arc(center, 5.0 + extra, 0.0, 6.2831853, proto_ring)
+                let plus = ui.canvas.StrokeStyle { ink: if extra == 2.0 { bloodnet.theme.ink() } else { proto_plus.ink }, ..proto_plus }
+                c.line(ui.canvas.Pt.new(center.x - 2.8, center.y), ui.canvas.Pt.new(center.x + 2.8, center.y), plus)
+                c.line(ui.canvas.Pt.new(center.x, center.y - 2.8), ui.canvas.Pt.new(center.x, center.y + 2.8), plus)
             }
         }
     }
@@ -1537,25 +1581,78 @@ pub fn paint_inscriptions(s: bloodnet.app.State, cam: bloodnet.model.Transform, 
 
 /// Draws the nine resize handles around every selected node (including multi-selection).
 pub fn paint_resize_handles(s: bloodnet.app.State, cam: bloodnet.model.Transform, mut c: ui.canvas.Ctx) {
-    if s.tool != .Select && s.tool != .Lasso { return }
+    if s.tool != .Select && s.tool != .Lasso && s.tool != .Frame { return }
     if !bloodnet.app.State.node_handles_visible(s) { return }
     if !s.show_resize_handles && !s.show_connector_socket { return }
+    let active = s.active_canvas_handle()
+    let hover = s.hover_handle
     let red = bloodnet.theme.red_bright()
     let ring = ui.canvas.StrokeStyle { width: 1.6, ink: ui.Color.srgb(255u8, 66u8, 88u8, 0.8), caps: ui.CAP_ROUND }
     for id in s.selected_ids() {
-        if bloodnet.app.Net.is_arc_id(s.net, id) { continue }
+        if bloodnet.app.Net.is_arc_id(s.net, id) || (s.tool == .Frame && s.net.find_frame(id).is_none()) { continue }
         let .Some(box) = s.net.node_box(id) else { continue }
         for (handle, _) in box.handles() {
             let sc = box.handle_screen(cam, handle, bloodnet.resize.HANDLE_OFFSET)
             let center = ui.canvas.Pt.new(sc.x, sc.y)
             if handle == .Center {
-                if s.show_connector_socket { c.arc(center, 5.0, 0.0, 6.2831853, ring) }
+                if s.show_connector_socket && s.net.find_frame(id).is_none() {
+                    let extra = handle_emphasis(active, hover, .Connector(id))
+                    let st = ui.canvas.StrokeStyle { width: ring.width + extra * 0.4, ink: if extra == 2.0 { bloodnet.theme.ink() } else { ring.ink }, ..ring }
+                    c.arc(center, 5.0 + extra, 0.0, 6.2831853, st)
+                }
             } else if s.show_resize_handles {
-                disc(center, 5.5, bloodnet.theme.surface(), mut c)
-                disc(center, 3.2, red, mut c)
+                let extra = handle_emphasis(active, hover, .Resize { id, handle })
+                disc(center, 5.5 + extra, bloodnet.theme.surface(), mut c)
+                disc(center, 3.2 + extra, if extra == 2.0 { bloodnet.theme.ink() } else { red }, mut c)
             }
         }
     }
+}
+
+/// Paints a spacer ghost for a moved or reshaped frame.
+pub fn paint_spacer_frame_preview(frame: bloodnet.model.Frame, cam: bloodnet.model.Transform, mut c: ui.canvas.Ctx) {
+    let rect = bloodnet.model.Transition {
+        id: frame.id, pos: frame.pos, half_w: frame.half_w, half_h: frame.half_h,
+        color: frame.color, stroke_w: frame.stroke_w, stroke_pattern: frame.stroke_pattern,
+        stroke_opacity: frame.stroke_opacity, fill: frame.fill, fill_opacity: frame.fill_opacity,
+    }
+    let pal = spacer_palette()
+    paint_transition(rect, cam, pal, false, mut c)
+    frame_outline(frame.pos, frame.half_w, frame.half_h, cam, pal.ink, 1.5, mut c)
+}
+
+/// Frames paint behind graph contents, using the same rectangular fill and stroke as nodes.
+pub fn paint_frame(frame: bloodnet.model.Frame, cam: bloodnet.model.Transform, styled: bool, selected: bool, invalid: bool, mut c: ui.canvas.Ctx) {
+    let rect = bloodnet.model.Transition {
+        id: frame.id, pos: frame.pos, half_w: frame.half_w, half_h: frame.half_h,
+        color: frame.color, stroke_w: frame.stroke_w, stroke_pattern: frame.stroke_pattern,
+        stroke_opacity: frame.stroke_opacity, fill: frame.fill, fill_opacity: frame.fill_opacity,
+    }
+    let pal = bloodnet.view.Palette.dark()
+    paint_transition(rect, cam, pal, styled, mut c)
+    if selected || invalid {
+        let ink = if invalid { bloodnet.theme.warning() } else { pal.selection }
+        let width = if invalid { 2.0 } else { 1.2 }
+        frame_outline(frame.pos, frame.half_w, frame.half_h, cam, ink, width, mut c)
+        if invalid {
+            frame_outline(frame.pos, frame.half_w, frame.half_h, cam, ink.scale_alpha(0.20), 8.0, mut c)
+            let corner = screen(cam, bloodnet.model.Vec2.new(frame.pos.x + frame.half_w, frame.pos.y - frame.half_h))
+            draw_warning_marker(corner.x, corner.y, mut c)
+        }
+    }
+}
+
+pub fn paint_frame_preview(box: bloodnet.resize.NodeBox, cam: bloodnet.model.Transform, mut c: ui.canvas.Ctx) {
+    frame_outline(box.center, box.half_w, box.half_h, cam, bloodnet.theme.red_bright(), 1.5, mut c)
+}
+
+priv fn frame_outline(pos: bloodnet.model.Vec2, hw: f32, hh: f32, cam: bloodnet.model.Transform, ink: ui.Color, width: f32, mut c: ui.canvas.Ctx) {
+    let a = screen(cam, bloodnet.model.Vec2.new(pos.x - hw, pos.y - hh))
+    let b = screen(cam, bloodnet.model.Vec2.new(pos.x + hw, pos.y - hh))
+    let d = screen(cam, bloodnet.model.Vec2.new(pos.x - hw, pos.y + hh))
+    let e = screen(cam, bloodnet.model.Vec2.new(pos.x + hw, pos.y + hh))
+    let path: Vec<ui.canvas.Pt> = [a, b, e, d]
+    stroke_path(path, true, ui.canvas.StrokeStyle { width, ink }, mut c)
 }
 
 /// Draws a place ring and its selection highlight. Places with unequal semi-axes are true

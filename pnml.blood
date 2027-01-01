@@ -1,0 +1,407 @@
+/// Interchange for ordinary place/transition nets (ISO PNML PT-net grammar).
+namespace bloodnet.pnml
+
+priv const PT_TYPE: str = "http://www.pnml.org/version-2009/grammar/ptnet"
+priv const MAX_BYTES: u64 = 8_388_608u64
+
+@derive(Copy, Eq)
+priv enum Kind { Place, Transition, Arc }
+
+@derive(Copy)
+priv struct Graphics {
+    stroke_color: Option<u8> = .None
+    stroke_width: Option<f32> = .None
+    stroke_pattern: Option<bloodnet.model.StrokePattern> = .None
+    fill: Option<u8> = .None
+    offset: Option<bloodnet.model.Vec2> = .None
+    font_size: Option<f32> = .None
+    bold: bool = false
+    italic: bool = false
+    underline: bool = false
+}
+
+priv struct Element {
+    kind: Kind
+    id: str
+    source: str = ""
+    target: str = ""
+    label: str = ""
+    number: str = ""
+    positions: Vec<bloodnet.model.Vec2> = []
+    size: Option<bloodnet.model.Vec2> = .None
+    graphics: Graphics = Graphics {}
+    inscription_graphics: Graphics = Graphics {}
+}
+
+priv fn attr(token: xml.Token, buf: [u8], key: str) -> str {
+    if token.attr_qualified(buf, key) is .Some(a) { a.value(buf) } else { "" }
+}
+
+priv fn coordinate(value: str) -> Option<f32> {
+    let x = try { std.num.parse_f64(value)? } catch { std.Malformed => return .None }
+    if x >= -100_000_000.0 && x <= 100_000_000.0 { .Some(x.to_f32()) } else { .None }
+}
+
+priv fn number(value: str, fallback: u64) -> Option<u64> {
+    let text = value.trim()
+    if text.is_empty() { return .Some(fallback) }
+    try { .Some(std.num.parse_u64(text)?) } catch { std.Malformed => .None, std.Overflow => .None }
+}
+
+priv fn rgb(text: str) -> Option<(f32, f32, f32)> {
+    let value = std.text.ascii_lower_str(text.trim())
+    let hex = match value {
+        "black" => "#000000"
+        "white" => "#ffffff"
+        "red" => "#ff0000"
+        "lime" => "#00ff00"
+        "green" => "#008000"
+        "blue" => "#0000ff"
+        "yellow" => "#ffff00"
+        "cyan" | "aqua" => "#00ffff"
+        "magenta" | "fuchsia" => "#ff00ff"
+        "gray" | "grey" => "#808080"
+        "silver" => "#c0c0c0"
+        "maroon" => "#800000"
+        "navy" => "#000080"
+        "olive" => "#808000"
+        "teal" => "#008080"
+        "purple" => "#800080"
+        "orange" => "#ffa500"
+        _ => value.clone()
+    }
+    if !hex.starts_with("#") { return .None }
+    if hex.len() == 4u64 {
+        let .Some(r) = std.enc.hex_nibble(hex.byte(1u64)) else { return .None }
+        let .Some(g) = std.enc.hex_nibble(hex.byte(2u64)) else { return .None }
+        let .Some(b) = std.enc.hex_nibble(hex.byte(3u64)) else { return .None }
+        return .Some((r.to_f32() * 17.0, g.to_f32() * 17.0, b.to_f32() * 17.0))
+    }
+    if hex.len() != 7u64 { return .None }
+    let bytes = try { std.enc.hex_decode_vec(hex[1u64..7u64])? } catch { std.Malformed => return .None }
+    .Some((bytes[0u64].to_f32(), bytes[1u64].to_f32(), bytes[2u64].to_f32()))
+}
+
+priv fn nearest_swatch(text: str) -> Option<u8> {
+    let .Some((r, g, b)) = rgb(text) else { return .None }
+    let best = 0u8
+    let error = 200_000.0
+    for i in 0..bloodnet.theme.COLOR_COUNT.to_u64() {
+        let index = i.to_u8()
+        let .Some((pr, pg, pb)) = rgb(bloodnet.theme.palette_hex(index)) else { continue }
+        let dr = r - pr
+        let dg = g - pg
+        let db = b - pb
+        let distance = dr * dr + dg * dg + db * db
+        if distance < error { best = index; error = distance }
+    }
+    .Some(best)
+}
+
+priv fn read_graphics(mut graphics: Graphics, token: xml.Token, buf: [u8], tag: str, arc: bool) {
+    let color = attr(token, buf, "color")
+    match tag {
+        "line" => {
+            graphics.stroke_color = if arc && std.text.ascii_lower_str(color.trim()) == bloodnet.theme.ink2_hex() { .Some(0u8) } else { nearest_swatch(color) }
+            graphics.stroke_width = coordinate(attr(token, buf, "width"))
+            graphics.stroke_pattern = match attr(token, buf, "style") {
+                "dash" => .Some(.Dashed)
+                "dot" => .Some(.Dotted)
+                "solid" => .Some(.Solid)
+                _ => .None
+            }
+        }
+        "fill" => {
+            let normalized = std.text.ascii_lower_str(color.trim())
+            if normalized == "transparent" || normalized == "none" { graphics.fill = .Some(bloodnet.model.FILL_NONE) }
+            else if normalized == bloodnet.theme.surface2_hex() { graphics.fill = .Some(bloodnet.model.FILL_DEFAULT) }
+            else if nearest_swatch(color) is .Some(index) { graphics.fill = .Some(bloodnet.model.FILL_COLOR_BASE + index) }
+        }
+        "offset" => {
+            if coordinate(attr(token, buf, "x")) is .Some(x) && coordinate(attr(token, buf, "y")) is .Some(y) {
+                graphics.offset = .Some(bloodnet.model.Vec2.new(x, y))
+            }
+        }
+        "font" => {
+            let size = attr(token, buf, "size")
+            graphics.font_size = if size.ends_with("pt") || size.ends_with("px") { coordinate(size[0u64..size.len() - 2u64]) } else { coordinate(size) }
+            let weight = attr(token, buf, "weight")
+            graphics.bold = weight == "bold" || weight == "bolder" || (number(weight, 0u64) ?? 0u64) >= 600u64
+            let style = attr(token, buf, "style")
+            graphics.italic = style == "italic" || style == "oblique"
+            graphics.underline = attr(token, buf, "decoration").contains("underline")
+        }
+        _ => {}
+    }
+}
+
+priv fn tag_local(name: str) -> str {
+    let parts = name.split(":")
+    parts[parts.len() - 1u64].clone()
+}
+
+priv fn decode_elements(text: str) -> Option<Vec<Element>> {
+    if text.len() > MAX_BYTES { return .None }
+    let scan = xml.Scanner.new()
+    let bytes = std.bytes.of_str(text)
+    let start = if text.starts_with("\u{feff}") { 3u64 } else { 0u64 }
+    scan.push(bytes[start..bytes.len()])
+    scan.finish()
+    let tags: Vec<str> = []
+    let list: Vec<Element> = []
+    let current: Option<Element> = .None
+    let depth = 0u64
+    let net_count = 0u64
+    let root = false
+    loop () {
+        let step = try { scan.next()? } catch { _ => return .None }
+        if step is .Eof { break }
+        let .Token { token } = step else { return .None }
+        let buf = scan.buffer()
+        let len = tags.len()
+        match token.kind {
+            .Declaration => { return .None }
+            .Comment | .Pi => {}
+            .Text | .Cdata => {
+                let content = if token.kind == .Cdata {
+                    std.text.from_utf8_slice(token.content(buf)) ?? ""
+                } else { xml.decode(token.content(buf)) }
+                if len == 0u64 && !content.trim().is_empty() { return .None }
+                if len == depth + 2u64 && (tags[len - 1u64].ends_with(":text") || tags[len - 1u64] == "text") {
+                    if std.mem.replace(mut current, .None) is .Some(item) {
+                        let parent = tags[len - 2u64].split(":")
+                        let key = parent[parent.len() - 1u64]
+                        if key == "name" { item.label.push(content) }
+                        else if (item.kind == .Place && key == "initialMarking") || (item.kind == .Arc && key == "inscription") { item.number.push(content) }
+                        current = .Some(move item)
+                    }
+                }
+            }
+            .StartTag | .EmptyTag => {
+                let name = std.text.from_utf8_slice(token.qualified(buf)) ?? ""
+                let tag = std.text.from_utf8_slice(token.local(buf)) ?? ""
+                if len >= 64u64 { return .None }
+                if len == 0u64 {
+                    if root || tag != "pnml" { return .None }
+                    root = true
+                } else if len == 1u64 && tag == "net" {
+                    net_count += 1u64
+                    let kind = attr(token, buf, "type")
+                    if net_count > 1u64 || (!kind.is_empty() && kind != PT_TYPE && !kind.ends_with("/ptNetb") && !kind.ends_with("/ptnet")) { return .None }
+                }
+                if current.is_none() && len >= 2u64 {
+                    let parent = tags[len - 1u64].split(":")
+                    let parent_tag = parent[parent.len() - 1u64]
+                    if parent_tag == "page" || parent_tag == "net" {
+                        let kind: Option<Kind> = match tag {
+                            "place" => .Some(.Place)
+                            "transition" => .Some(.Transition)
+                            "arc" => .Some(.Arc)
+                            _ => .None
+                        }
+                        if tag == "referencePlace" || tag == "referenceTransition" { return .None }
+                        if kind is .Some(k) {
+                            let id = attr(token, buf, "id")
+                            if id.is_empty() { return .None }
+                            let item = Element { kind: k, id, source: attr(token, buf, "source"), target: attr(token, buf, "target") }
+                            if token.kind == .EmptyTag { list.push(move item) }
+                            else { current = .Some(move item); depth = len + 1u64 }
+                        }
+                    }
+                } else if current.is_some() && len > depth && tag_local(tags[len - 1u64]) == "graphics" {
+                    if len == depth + 1u64 {
+                        let .Some(item) = std.mem.replace(mut current, .None) else { return .None }
+                        if tag == "position" || tag == "dimension" {
+                            let .Some(x) = coordinate(attr(token, buf, "x")) else { return .None }
+                            let .Some(y) = coordinate(attr(token, buf, "y")) else { return .None }
+                            if tag == "position" { item.positions.push(bloodnet.model.Vec2.new(x, y)) }
+                            else if x > 0.0 && y > 0.0 { item.size = .Some(bloodnet.model.Vec2.new(x * 0.5, y * 0.5)) }
+                        } else { read_graphics(mut item.graphics, token, buf, tag, item.kind == .Arc) }
+                        current = .Some(move item)
+                    } else if len == depth + 2u64 {
+                        let .Some(item) = std.mem.replace(mut current, .None) else { return .None }
+                        let annotation = tag_local(tags[len - 2u64])
+                        if (item.kind == .Place && annotation == "initialMarking") || (item.kind == .Arc && annotation == "inscription") {
+                            read_graphics(mut item.inscription_graphics, token, buf, tag, false)
+                        }
+                        current = .Some(move item)
+                    }
+                }
+                if token.kind == .StartTag { tags.push(move name) }
+            }
+            .EndTag => {
+                if len == 0u64 { return .None }
+                let name = std.text.from_utf8_slice(token.qualified(buf)) ?? ""
+                if tags[len - 1u64] != name { return .None }
+                let _ = tags.try_pop()
+                if len == depth && std.mem.replace(mut current, .None) is .Some(item) {
+                    list.push(move item)
+                }
+            }
+        }
+        continue()
+    }
+    if root && tags.is_empty() && net_count == 1u64 { .Some(move list) } else { .None }
+}
+
+/// Imported numbers use the same positions as inscriptions added in the editor.
+pub fn numeric_inscription(n: bloodnet.model.Net, owner: bloodnet.model.NodeId, value: u64) -> bloodnet.model.Inscription {
+    let (dx, dy) = bloodnet.app.default_inscription_offset(n, owner) ?? (0.0, 0.0)
+    bloodnet.model.Inscription { text: "${value}", dx, dy }
+}
+
+priv fn styled_inscription(n: bloodnet.model.Net, id: bloodnet.model.NodeId, value: u64, graphics: Graphics) -> bloodnet.model.Inscription {
+    let ins = numeric_inscription(n, id, value)
+    if graphics.offset is .Some(offset) { ins.dx = offset.x; ins.dy = offset.y }
+    if graphics.font_size is .Some(size) {
+        ins.font_size = std.num.clamp<f32>(size, bloodnet.model.INSCRIPTION_FONT_MIN, bloodnet.model.INSCRIPTION_FONT_MAX)
+    }
+    ins.color = graphics.stroke_color ?? bloodnet.model.INSCRIPTION_COLOR_INHERIT
+    ins.bold = graphics.bold
+    ins.italic = graphics.italic
+    ins.underline = graphics.underline
+    ins
+}
+
+priv fn apply_graphics(mut net: bloodnet.model.Net, id: bloodnet.model.NodeId, kind: Kind, graphics: Graphics) {
+    if graphics.stroke_color is .Some(color) { let _ = net.set_element_color(id, color) }
+    if graphics.stroke_pattern is .Some(pattern) { let _ = net.set_stroke_pattern(id, pattern) }
+    if graphics.stroke_width is .Some(width) {
+        if kind == .Arc {
+            let _ = net.set_arc_stroke_width(id, std.num.clamp<f32>(width, bloodnet.model.EDGE_STROKE_MIN, bloodnet.model.EDGE_STROKE_MAX))
+        } else {
+            let _ = net.set_node_stroke_width(id, std.num.clamp<f32>(width, 0.0, bloodnet.model.EDGE_STROKE_MAX))
+        }
+    }
+    if kind != .Arc && graphics.fill is .Some(fill) { let _ = net.set_node_fill(id, fill) }
+}
+
+priv fn numeric_annotation(inscriptions: Vec<bloodnet.model.Inscription>, minimum: u64) -> Option<(u64, bloodnet.model.Inscription)> {
+    for ins in inscriptions {
+        if !ins.text.trim().is_empty() && number(ins.text, 0u64) is .Some(n) && n >= minimum { return .Some((n, ins.clone())) }
+    }
+    .None
+}
+
+/// Loads one PT net. Pages are flattened into Bloodnet's canvas.
+pub fn decode(text: str) -> Option<bloodnet.model.Net> {
+    let .Some(items) = decode_elements(text) else { return .None }
+    let net = bloodnet.model.Net.new()
+    let nodes: Map<str, bloodnet.model.NodeId> = Map.new()
+    let ids: Set<str> = Set.new()
+    for i in 0..items.len() {
+        let item = items[i]
+        if !ids.insert(item.id.clone()) { return .None }
+        if item.kind == .Arc { continue }
+        let pos = if item.positions.len() > 0u64 { item.positions[0u64] } else {
+            bloodnet.model.Vec2.new((i % 8u64).to_f32() * 110.0, (i / 8u64).to_f32() * 100.0)
+        }
+        let id = if item.kind == .Place {
+            if item.size is .Some(size) { net.add_sized_place(pos, size.x, size.y) } else { net.add_place(pos) }
+        } else if item.size is .Some(size) { net.add_sized_transition(pos, size.x, size.y) }
+        else { net.add_transition(pos) }
+        net.set_label(id, item.label)
+        apply_graphics(mut net, id, item.kind, item.graphics)
+        if item.kind == .Place && !item.number.trim().is_empty() {
+            let .Some(marking) = number(item.number, 0u64) else { return .None }
+            let ins = styled_inscription(net, id, marking, item.inscription_graphics)
+            net.places[net.places.len() - 1u64].inscriptions.push(move ins)
+        }
+        nodes.insert(item.id.clone(), id)
+    }
+    for item in items {
+        if item.kind != .Arc { continue }
+        let .Some(source) = nodes.lookup(item.source) else { return .None }
+        let .Some(target) = nodes.lookup(item.target) else { return .None }
+        let .Some(weight) = number(item.number, 1u64) else { return .None }
+        if weight == 0u64 { return .None }
+        let .Some(id) = net.add_arc(source, target) else { return .None }
+        apply_graphics(mut net, id, .Arc, item.graphics)
+        if !item.positions.is_empty() { let _ = net.set_waypoints(id, item.positions) }
+        if !item.number.trim().is_empty() {
+            let ins = styled_inscription(net, id, weight, item.inscription_graphics)
+            net.arcs[net.arcs.len() - 1u64].inscriptions.push(move ins)
+        }
+    }
+    .Some(move net)
+}
+
+priv fn write_name(mut out: std.bytes.Bytes, name: str) {
+    if name.is_empty() { return }
+    out.push_str("<name><text>")
+    xml.escape_text(mut out, name)
+    out.push_str("</text></name>")
+}
+
+priv fn write_position(mut out: std.bytes.Bytes, pos: bloodnet.model.Vec2) {
+    out.push_str("<position x=\"${std.text.show(pos.x)}\" y=\"${std.text.show(pos.y)}\"/>")
+}
+
+priv fn stroke_hex(index: u8, arc: bool) -> str {
+    if index != 0u8 { bloodnet.theme.palette_hex(index) }
+    else if arc { bloodnet.theme.ink2_hex() } else { bloodnet.theme.ink_hex() }
+}
+
+priv fn write_line(mut out: std.bytes.Bytes, color: u8, width: f32, pattern: bloodnet.model.StrokePattern, arc: bool) {
+    let style = match pattern { .Solid => "solid", .Dashed | .DashDotted => "dash", .Dotted => "dot" }
+    out.push_str("<line color=\"${stroke_hex(color, arc)}\" width=\"${std.text.show(width)}\" style=\"${style}\"/>")
+}
+
+priv fn write_fill(mut out: std.bytes.Bytes, fill: u8, stroke: u8) {
+    let hex = if fill == bloodnet.model.FILL_NONE { "transparent" }
+        else if fill == bloodnet.model.FILL_STROKE { stroke_hex(stroke, false) }
+        else if fill >= bloodnet.model.FILL_COLOR_BASE && fill <= bloodnet.model.FILL_COLOR_LAST {
+            bloodnet.theme.palette_hex(fill - bloodnet.model.FILL_COLOR_BASE)
+        } else { bloodnet.theme.surface2_hex() }
+    out.push_str("<fill color=\"${hex}\"/>")
+}
+
+priv fn write_annotation(mut out: std.bytes.Bytes, tag: str, value: u64, ins: bloodnet.model.Inscription) {
+    let weight = if ins.bold { "bold" } else { "normal" }
+    let style = if ins.italic { "italic" } else { "normal" }
+    let decoration = if ins.underline { "underline" } else { "none" }
+    out.push_str("<${tag}><text>${value}</text><graphics><offset x=\"${std.text.show(ins.dx)}\" y=\"${std.text.show(ins.dy)}\"/>")
+    if ins.color != bloodnet.model.INSCRIPTION_COLOR_INHERIT {
+        out.push_str("<line color=\"${bloodnet.theme.palette_hex(ins.color)}\"/>")
+    }
+    out.push_str("<font family=\"monospace\" size=\"${std.text.show(ins.font_size)}\" weight=\"${weight}\" style=\"${style}\" decoration=\"${decoration}\"/>")
+    out.push_str("</graphics></${tag}>")
+}
+
+pub fn encode(n: bloodnet.model.Net) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<pnml xmlns=\"http://www.pnml.org/version-2009/grammar/pnml\">\n<net id=\"net1\" type=\"${PT_TYPE}\"><page id=\"page1\">\n")
+    for p in n.places {
+        out.push_str("<place id=\"n${p.id.raw}\">")
+        write_name(mut out, p.label)
+        out.push_str("<graphics>")
+        write_position(mut out, p.pos)
+        out.push_str("<dimension x=\"${std.text.show(p.half_w * 2.0)}\" y=\"${std.text.show(p.half_h * 2.0)}\"/>")
+        write_fill(mut out, p.fill, p.color)
+        write_line(mut out, p.color, p.stroke_w, p.stroke_pattern, false)
+        out.push_str("</graphics>")
+        if numeric_annotation(p.inscriptions, 0u64) is .Some((marking, ins)) { write_annotation(mut out, "initialMarking", marking, ins) }
+        out.push_str("</place>\n")
+    }
+    for t in n.transitions {
+        out.push_str("<transition id=\"n${t.id.raw}\">")
+        write_name(mut out, t.label)
+        out.push_str("<graphics>")
+        write_position(mut out, t.pos)
+        out.push_str("<dimension x=\"${std.text.show(t.half_w * 2.0)}\" y=\"${std.text.show(t.half_h * 2.0)}\"/>")
+        write_fill(mut out, t.fill, t.color)
+        write_line(mut out, t.color, t.stroke_w, t.stroke_pattern, false)
+        out.push_str("</graphics></transition>\n")
+    }
+    for a in n.arcs {
+        out.push_str("<arc id=\"n${a.id.raw}\" source=\"n${a.from.raw}\" target=\"n${a.to.raw}\">")
+        out.push_str("<graphics>")
+        for point in a.waypoints { write_position(mut out, point) }
+        write_line(mut out, a.color, a.stroke_w, a.stroke_pattern, true)
+        out.push_str("</graphics>")
+        if numeric_annotation(a.inscriptions, 1u64) is .Some((weight, ins)) { write_annotation(mut out, "inscription", weight, ins) }
+        out.push_str("</arc>\n")
+    }
+    out.push_str("</page></net></pnml>\n")
+    out.to_str() ?? ""
+}

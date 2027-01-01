@@ -12,7 +12,7 @@ const COLLISION_ITERATIONS: u64 = 64u64
 
 /// Repulsion strength derived from the ideal edge length (1.5 * IDEAL_LENGTH^2).
 const REPULSION: f32 = 33750.0
-/// Weak pull toward the graph centroid so disconnected components stay bounded.
+/// Weak pull toward the movable-node centroid so disconnected components stay bounded.
 const GRAVITY: f32 = 0.008
 /// Integration step and per-iteration displacement clamp for nodes.
 const STEP: f32 = 0.4
@@ -52,6 +52,8 @@ pub struct Solver {
     priv xs: Vec<f32>
     priv ys: Vec<f32>
     priv radii: Vec<f32>
+    priv limits: Vec<Option<bloodnet.model.Aabb>>
+    priv exclusions: Vec<Vec<bloodnet.model.Aabb>>
     priv springs: Vec<Spring>
     priv node_done: u64 = 0u64
     priv node_goal: u64 = 0u64
@@ -93,6 +95,9 @@ pub fn Solver.new(n: bloodnet.model.Net, selected: Vec<bloodnet.model.NodeId>) -
     let xs: Vec<f32> = []
     let ys: Vec<f32> = []
     let radii: Vec<f32> = []
+    let limits: Vec<Option<bloodnet.model.Aabb>> = []
+    let exclusions: Vec<Vec<bloodnet.model.Aabb>> = []
+    let owners = bloodnet.frames.capture_owners(n)
     for p in n.places {
         node_ids.push(p.id)
         orig_x.push(p.pos.x)
@@ -100,6 +105,10 @@ pub fn Solver.new(n: bloodnet.model.Net, selected: Vec<bloodnet.model.NodeId>) -
         xs.push(p.pos.x)
         ys.push(p.pos.y)
         radii.push(node_radius(p.half_w, p.half_h))
+        let captured: [u64] = if owners.get_view(p.id) is .Some(indices) { indices.view_of() } else { [] }
+        let limit: Option<bloodnet.model.Aabb> = if captured.is_empty() { .None } else if bloodnet.frames.center_limits(n.frames, captured, p.half_w, p.half_h, bloodnet.frames.LAYOUT_PADDING) is .Some(b) { .Some(b) } else { bloodnet.frames.center_limits(n.frames, captured, p.half_w, p.half_h, 0.0) }
+        limits.push(limit)
+        exclusions.push(bloodnet.frames.exclusion_bounds(n.frames, captured, p.half_w, p.half_h, bloodnet.frames.LAYOUT_PADDING))
     }
     for t in n.transitions {
         node_ids.push(t.id)
@@ -108,6 +117,10 @@ pub fn Solver.new(n: bloodnet.model.Net, selected: Vec<bloodnet.model.NodeId>) -
         xs.push(t.pos.x)
         ys.push(t.pos.y)
         radii.push(node_radius(t.half_w, t.half_h))
+        let captured: [u64] = if owners.get_view(t.id) is .Some(indices) { indices.view_of() } else { [] }
+        let limit: Option<bloodnet.model.Aabb> = if captured.is_empty() { .None } else if bloodnet.frames.center_limits(n.frames, captured, t.half_w, t.half_h, bloodnet.frames.LAYOUT_PADDING) is .Some(b) { .Some(b) } else { bloodnet.frames.center_limits(n.frames, captured, t.half_w, t.half_h, 0.0) }
+        limits.push(limit)
+        exclusions.push(bloodnet.frames.exclusion_bounds(n.frames, captured, t.half_w, t.half_h, bloodnet.frames.LAYOUT_PADDING))
     }
     let node_count = xs.len()
 
@@ -135,6 +148,8 @@ pub fn Solver.new(n: bloodnet.model.Net, selected: Vec<bloodnet.model.NodeId>) -
         xs
         ys
         radii
+        limits
+        exclusions
         springs
         node_goal
         collide_goal
@@ -172,12 +187,14 @@ pub fn Solver.step(mut s: Solver, mut n: bloodnet.model.Net, budget: u64) {
     let moved_nodes = false
     while left > 0u64 && s.node_done < s.node_goal {
         step_force(mut s)
+        constrain_nodes(mut s)
         s.node_done += 1u64
         left -= 1u64
         moved_nodes = true
     }
     while left > 0u64 && s.collide_done < s.collide_goal {
         step_collide(mut s)
+        constrain_nodes(mut s)
         s.collide_done += 1u64
         left -= 1u64
         moved_nodes = true
@@ -201,12 +218,17 @@ priv fn step_force(mut s: Solver) {
     let node_count = s.xs.len()
     let cx: f32 = 0.0
     let cy: f32 = 0.0
+    let center_count: u64 = 0u64
     for i in 0..node_count {
+        if !s.whole && !s.selected.contains(s.node_ids[i]) { continue }
         cx += s.xs[i]
         cy += s.ys[i]
+        center_count += 1u64
     }
-    cx /= node_count.to_f32()
-    cy /= node_count.to_f32()
+    if center_count > 0u64 {
+        cx /= center_count.to_f32()
+        cy /= center_count.to_f32()
+    }
     let fx: Vec<f32> = []
     let fy: Vec<f32> = []
     for _ in 0..node_count {
@@ -285,6 +307,16 @@ priv fn step_collide(mut s: Solver) {
                 s.ys[j] += uy * overlap
             }
         }
+    }
+}
+
+priv fn constrain_nodes(mut s: Solver) {
+    for i in 0..s.node_ids.len() {
+        if !s.whole && !s.selected.contains(s.node_ids[i]) { continue }
+        let pos = bloodnet.model.Vec2.new(s.xs[i], s.ys[i])
+        let constrained = bloodnet.frames.constrain_node_position(pos, s.limits[i], s.exclusions[i])
+        s.xs[i] = constrained.x
+        s.ys[i] = constrained.y
     }
 }
 

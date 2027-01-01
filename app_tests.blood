@@ -173,11 +173,11 @@ test "node tool options set initial appearance for new places and transitions" {
     s.show_minimap = false
     s.vp_w = 800.0
     s.vp_h = 600.0
-    send(mut s, .SetNodeToolColor { kind: .Place, color: 4u8 })
-    send(mut s, .SetNodeToolFill { kind: .Place, fill: bloodnet.model.FILL_NONE })
-    send(mut s, .SetNodeToolStrokeWidth { kind: .Place, width: 6.5 })
-    send(mut s, .SetStrokePattern { scope: .NodeTool(.Place), pattern: .Dashed })
-    send(mut s, .SetOpacity { scope: .NodeTool(.Place), fill: true, value: 0.35 })
+    send(mut s, .SetNodeToolColor { color: 4u8 })
+    send(mut s, .SetNodeToolFill { fill: bloodnet.model.FILL_NONE })
+    send(mut s, .SetNodeToolStrokeWidth { width: 6.5 })
+    send(mut s, .SetStrokePattern { scope: .NodeTool, pattern: .Dashed })
+    send(mut s, .SetOpacity { scope: .NodeTool, fill: true, value: 0.35 })
     s.tool = bloodnet.app.Tool.Place
     down(mut s, 100.0, 100.0, false)
     up(mut s, 100.0, 100.0)
@@ -185,9 +185,9 @@ test "node tool options set initial appearance for new places and transitions" {
     assert place.color == 4u8 && place.fill == bloodnet.model.FILL_NONE
     assert (place.stroke_w - 6.5).abs() < 0.001
     assert place.stroke_pattern == .Dashed && place.fill_opacity == 0.35
-    send(mut s, .SetNodeToolColor { kind: .Transition, color: 7u8 })
-    send(mut s, .SetNodeToolFill { kind: .Transition, fill: bloodnet.model.FILL_COLOR_BASE + 2u8 })
-    send(mut s, .SetNodeToolStrokeWidth { kind: .Transition, width: 3.5 })
+    send(mut s, .SetNodeToolColor { color: 7u8 })
+    send(mut s, .SetNodeToolFill { fill: bloodnet.model.FILL_COLOR_BASE + 2u8 })
+    send(mut s, .SetNodeToolStrokeWidth { width: 3.5 })
     s.tool = bloodnet.app.Tool.Transition
     down(mut s, 300.0, 100.0, false)
     up(mut s, 300.0, 100.0)
@@ -204,9 +204,9 @@ test "arc-created target node uses the matching node tool appearance" {
     s.vp_w = 800.0
     s.vp_h = 600.0
     let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
-    send(mut s, .SetNodeToolColor { kind: .Transition, color: 5u8 })
-    send(mut s, .SetNodeToolFill { kind: .Transition, fill: bloodnet.model.FILL_STROKE })
-    send(mut s, .SetNodeToolStrokeWidth { kind: .Transition, width: 4.5 })
+    send(mut s, .SetNodeToolColor { color: 5u8 })
+    send(mut s, .SetNodeToolFill { fill: bloodnet.model.FILL_STROKE })
+    send(mut s, .SetNodeToolStrokeWidth { width: 4.5 })
     s.tool = .Arc
     down(mut s, 100.0, 100.0, false)
     bloodnet.app.on_move(mut s, 350.0, 100.0)
@@ -225,10 +225,9 @@ test "edge tool options control initial style tips color and automatic metrics" 
     s.vp_h = 600.0
     let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
     let t = s.net.add_transition(bloodnet.model.Vec2.new(300.0, 100.0))
-    let auto_stroke = bloodnet.model.edge_stroke_for(
-        bloodnet.model.PLACE_RADIUS, bloodnet.model.PLACE_RADIUS,
-        bloodnet.model.TRANS_HALF_W, bloodnet.model.TRANS_HALF_H,
-    )
+    let _ = s.net.set_node_stroke_width(p, 3.0)
+    let _ = s.net.set_node_stroke_width(t, 9.0)
+    let auto_stroke = 6.0
     let auto_tip = bloodnet.model.edge_tip_for(
         bloodnet.model.PLACE_RADIUS, bloodnet.model.PLACE_RADIUS,
         bloodnet.model.TRANS_HALF_W, bloodnet.model.TRANS_HALF_H,
@@ -290,11 +289,11 @@ test "explicit edge tool style overrides parallel-edge smoothing" {
 test "tool appearance sliders change defaults without touching undo history" {
     let s = bloodnet.app.State.new()
     assert s.undo.is_empty()
-    send(mut s, .AdjustDrag { target: .PlaceToolStroke, phase: .Start, value: 2.0, dx: 0.0 })
-    send(mut s, .AdjustDrag { target: .PlaceToolStroke, phase: .Move, value: 2.0, dx: -20.0 })
-    assert (s.place_defaults.stroke_w - 7.0).abs() < 0.001
-    send(mut s, .AdjustDrag { target: .PlaceToolStroke, phase: .Cancel, value: 2.0, dx: -20.0 })
-    assert (s.place_defaults.stroke_w - 2.0).abs() < 0.001
+    send(mut s, .AdjustDrag { target: .NodeToolStroke, phase: .Start, value: 2.0, dx: 0.0 })
+    send(mut s, .AdjustDrag { target: .NodeToolStroke, phase: .Move, value: 2.0, dx: -20.0 })
+    assert (s.node_defaults.stroke_w - 7.0).abs() < 0.001
+    send(mut s, .AdjustDrag { target: .NodeToolStroke, phase: .Cancel, value: 2.0, dx: -20.0 })
+    assert (s.node_defaults.stroke_w - 2.0).abs() < 0.001
     send(mut s, .AdjustDrag { target: .ArcToolStroke, phase: .Start, value: 2.0, dx: 0.0 })
     send(mut s, .AdjustDrag { target: .ArcToolStroke, phase: .Move, value: 2.0, dx: -16.0 })
     assert (s.arc_defaults.stroke_w - 6.0).abs() < 0.001
@@ -998,6 +997,26 @@ test "minimap press does not jump and dragging pans relative to the current came
     assert s.undo.is_empty() && s.net.transitions.is_empty()
 }
 
+test "minimap keeps the fitted canvas outline inside the frame" {
+    let s = bloodnet.app.State.new()
+    let _ = s.net.add_place(bloodnet.model.Vec2.new(100.0, -200.0))
+    let _ = s.net.add_transition(bloodnet.model.Vec2.new(150.0, 800.0))
+    for (w, h) in [(1600.0f32, 500.0f32), (420.0f32, 900.0f32)] {
+        s.vp_w = w
+        s.vp_h = h
+        s.fit_pending = true
+        s.apply_fit_if_pending()
+        let .Some(map) = bloodnet.minimap.layout(s.net, w, h) else { assert false; return }
+        for x in [0.0f32, w] {
+            for y in [0.0f32, h] {
+                let p = map.projection.to_screen(s.cam.to_world(bloodnet.model.Vec2.new(x, y)))
+                assert p.x > 1.0 && p.x < bloodnet.minimap.WIDTH - 1.0
+                assert p.y > 1.0 && p.y < bloodnet.minimap.HEIGHT - 1.0
+            }
+        }
+    }
+}
+
 test "empty canvas does not intercept drawing under the minimap" {
     let s = bloodnet.app.State.new()
     s.tool = .Place
@@ -1053,18 +1072,18 @@ test "minimap keeps padding around the fitted document bounds" {
     let .Some(m) = bloodnet.minimap.layout(s.net, 800.0, 600.0) else { assert false; return }
     let p = s.net.places[0u64]
     let p2 = s.net.places[1u64]
-    // Document bounds include a 24-unit halo around each node; the fitted bounds keep padding.
+    // Document bounds include a 24-unit halo around each node.
     let left = (p.pos.x - p.half_w - 24.0) * m.projection.zoom + m.projection.pan_x
     let right = (p2.pos.x + p2.half_w + 24.0) * m.projection.zoom + m.projection.pan_x
-    assert (left - bloodnet.minimap.CONTENT_PADDING).abs() < 0.01
-    assert (bloodnet.minimap.WIDTH - bloodnet.minimap.CONTENT_PADDING - right).abs() < 0.01
+    assert left >= bloodnet.minimap.CONTENT_PADDING - 0.01
+    assert right <= bloodnet.minimap.WIDTH - bloodnet.minimap.CONTENT_PADDING + 0.01
 }
 
-test "minimap projection and size are independent of canvas size" {
+test "minimap panel size is independent of canvas size" {
     let s = bloodnet.app.State.with_example()
     let small = bloodnet.minimap.layout(s.net, 480.0, 360.0)
     let large = bloodnet.minimap.layout(s.net, 1600.0, 900.0)
-    assert small is .Some(a) && large is .Some(b) && a.w == b.w && a.h == b.h && a.projection == b.projection
+    assert small is .Some(a) && large is .Some(b) && a.w == b.w && a.h == b.h
 }
 
 test "Ctrl during arc drag bypasses both snap modes and combines with Alt" {
@@ -1227,7 +1246,7 @@ test "arc style changes are undoable and prototype drag needs movement" {
     assert s.net.find_arc(edge) is .Some(arc) && arc.style == .Linear
 }
 
-test "four built-in examples load valid nets and close the examples menu" {
+test "five built-in examples load valid nets and close the examples menu" {
     let s = bloodnet.app.State.new()
     s.example_menu_open = true
     send(mut s, .LoadExample { which: 1 })
@@ -1244,6 +1263,16 @@ test "four built-in examples load valid nets and close the examples menu" {
     assert bloodnet.validate.warnings(s.net).is_empty()
     assert s.net.places[0u64].label == "fork_1" && s.net.places[0u64].color == 3u8
     assert s.net.transitions[0u64].label == "pick_1" && s.net.transitions[0u64].color == 2u8
+    send(mut s, .LoadExample { which: 4 })
+    assert s.net.frames.len() == 2u64 && s.net.places.len() == 3u64
+    assert s.net.transitions.len() == 2u64 && s.net.arcs.len() == 4u64
+    assert s.net.frames[0u64].label == "Order intake" && s.net.frames[1u64].label == "Delivery"
+    assert bloodnet.validate.warnings(s.net).is_empty()
+    let intake = bloodnet.frames.members(s.net, s.net.frames[0u64])
+    let delivery = bloodnet.frames.members(s.net, s.net.frames[1u64])
+    assert intake.len() == 3u64 && delivery.len() == 2u64
+    assert intake.contains(s.net.places[0u64].id) && intake.contains(s.net.transitions[0u64].id)
+    assert delivery.contains(s.net.transitions[1u64].id) && delivery.contains(s.net.places[2u64].id)
     send(mut s, .LoadExample { which: 0 })
     assert s.net.places.len() == 2u64 && s.net.transitions.len() == 1u64 && s.net.arcs.len() == 2u64
     assert s.net.places[0u64].label == "p1"
@@ -2033,6 +2062,58 @@ test "Enter on an emptied existing inscription removes it and selects a neighbou
     assert s.undo.len() == 1
 }
 
+test "frames can be multi-selected by click marquee and select all" {
+    let s = bloodnet.app.State.new()
+    s.show_minimap = false
+    let a = s.net.add_frame(bloodnet.model.Vec2.new(150.0, 200.0), 30.0, 30.0)
+    let b = s.net.add_frame(bloodnet.model.Vec2.new(350.0, 200.0), 30.0, 30.0)
+    down(mut s, 150.0, 200.0, false)
+    up(mut s, 150.0, 200.0)
+    bloodnet.app.on_left_down(mut s, 350.0, 200.0, 1u32, ui.Mods { shift: true })
+    up(mut s, 350.0, 200.0)
+    assert s.selected_ids().contains(a) && s.selected_ids().contains(b)
+    down(mut s, 150.0, 200.0, true)
+    up(mut s, 150.0, 200.0)
+    assert s.selected_ids().len() == 1u64 && s.selection == .Some(b)
+    down(mut s, 90.0, 150.0, false)
+    up(mut s, 400.0, 250.0)
+    assert s.selected_ids().len() == 2u64
+    s.select(.None)
+    s.select_all()
+    assert s.selected_ids().contains(a) && s.selected_ids().contains(b)
+    assert s.copy_selection() && s.paste(.KeepLabels)
+    assert s.net.frames.len() == 4u64
+}
+
+test "pasting a frame duplicates nested frames and captured graph without external edges" {
+    let s = bloodnet.app.State.new()
+    let outer = s.net.add_frame(bloodnet.model.Vec2.new(225.0, 200.0), 100.0, 75.0)
+    let _ = s.net.add_frame(bloodnet.model.Vec2.new(175.0, 200.0), 40.0, 40.0)
+    let p = s.net.add_place(bloodnet.model.Vec2.new(175.0, 200.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(270.0, 200.0))
+    let outside = s.net.add_transition(bloodnet.model.Vec2.new(450.0, 200.0))
+    let .Some(inner) = s.net.add_arc(p, t) else { assert false; return }
+    let _ = s.net.add_arc(p, outside)
+    let wp = bloodnet.model.Vec2.new(220.0, 240.0)
+    let _ = s.net.insert_waypoint(inner, 0u64, wp)
+    s.net.set_label(outer, "component 1")
+    let _ = s.net.set_element_color(outer, 4u8)
+    s.select(.Some(outer))
+    assert s.copy_selection() && s.paste(.KeepLabels)
+    assert s.net.frames.len() == 4u64 && s.net.places.len() == 2u64
+    assert s.net.transitions.len() == 3u64 && s.net.arcs.len() == 3u64
+    let pasted = s.net.frames[2u64]
+    let delta = pasted.pos.sub(s.net.frames[0u64].pos)
+    assert pasted.id != outer && pasted.label == "component 1" && pasted.color == 4u8
+    let members = bloodnet.frames.members(s.net, pasted)
+    assert members.len() == 3u64 && members.contains(s.net.frames[3u64].id)
+    let edge = s.net.arcs[2u64]
+    assert edge.from == s.net.places[1u64].id && edge.to == s.net.transitions[2u64].id
+    assert edge.waypoints[0u64] == wp.add(delta)
+    s.undo_step()
+    assert s.net.frames.len() == 2u64 && s.net.arcs.len() == 2u64
+}
+
 test "copy includes selected edge endpoints and inscriptions; paste relabels or keeps labels" {
     let s = bloodnet.app.State.new()
     s.vp_w = 800.0
@@ -2130,6 +2211,28 @@ test "cut copies and removes the selection and can be pasted back" {
     assert s.net.places.is_empty() && s.can_paste()
     s.undo_step()
     assert s.net.places.len() == 1u64 && s.net.arcs.len() == 1u64
+}
+
+test "cutting a frame removes and copies its captured graph and nested frames" {
+    let s = bloodnet.app.State.new()
+    let frame = s.net.add_frame(bloodnet.model.Vec2.new(225.0, 200.0), 100.0, 75.0)
+    let child = s.net.add_frame(bloodnet.model.Vec2.new(175.0, 200.0), 35.0, 35.0)
+    let p = s.net.add_place(bloodnet.model.Vec2.new(175.0, 200.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(270.0, 200.0))
+    let outside = s.net.add_transition(bloodnet.model.Vec2.new(450.0, 200.0))
+    let _ = s.net.add_arc(p, t)
+    let _ = s.net.add_arc(p, outside)
+    s.select(.Some(frame))
+    send(mut s, .CutSelection)
+    assert s.net.frames.is_empty() && s.net.places.is_empty() && s.net.arcs.is_empty()
+    assert s.net.transitions.len() == 1u64 && s.net.find_transition(outside).is_some()
+    assert s.undo.len() == 1u64 && s.can_paste()
+    s.undo_step()
+    assert s.net.find_frame(child).is_some() && s.net.arcs.len() == 2u64 && s.selection == .Some(frame)
+    s.redo_step()
+    assert s.paste(.KeepLabels)
+    assert s.net.frames.len() == 2u64 && s.net.places.len() == 1u64
+    assert s.net.transitions.len() == 2u64 && s.net.arcs.len() == 1u64
 }
 
 test "multiple inscriptions can be selected and dragged together" {
@@ -2719,10 +2822,10 @@ test "centered scale drag adjusts stroke width in one undo step" {
     // Dragging the scale left by 40pt raises the width by 40 / 4 = 10 units.
     send(mut s, .AdjustDrag { target: .ArcStroke, phase: .Move, value: before.stroke_w, dx: -40.0 })
     let .Some(after) = s.net.find_arc(a) else { assert false; return }
-    assert (after.stroke_w - 12.3).abs() < 0.001 && s.undo.len() == 1u64
+    assert (after.stroke_w - 12.0).abs() < 0.001 && s.undo.len() == 1u64
     send(mut s, .AdjustDrag { target: .ArcStroke, phase: .Move, value: before.stroke_w, dx: -60.0 })
     let .Some(further) = s.net.find_arc(a) else { assert false; return }
-    assert (further.stroke_w - 17.3).abs() < 0.001 && s.undo.len() == 1u64
+    assert (further.stroke_w - 17.0).abs() < 0.001 && s.undo.len() == 1u64
     send(mut s, .AdjustDrag { target: .ArcStroke, phase: .End, value: before.stroke_w, dx: -60.0 })
     assert s.undo.len() == 1u64
     s.undo_step()
@@ -2909,6 +3012,7 @@ test "spacer tool pushes elements ahead of the tail forward with a live preview"
     s.vp_h = 600.0
     let behind = s.net.add_place(bloodnet.model.Vec2.new(100.0, 300.0))
     let ahead = s.net.add_place(bloodnet.model.Vec2.new(300.0, 300.0))
+    let front_frame = s.net.add_frame(bloodnet.model.Vec2.new(300.0, 300.0), 20.0, 20.0)
     s.tool = .Spacer
     down(mut s, 150.0, 300.0, false)
     bloodnet.app.on_move(mut s, 200.0, 300.0)
@@ -2917,13 +3021,106 @@ test "spacer tool pushes elements ahead of the tail forward with a live preview"
     let .Some(preview) = s.spacer_preview() else { assert false; return }
     assert preview.net.node_pos(ahead) == .Some(bloodnet.model.Vec2.new(350.0, 300.0))
     assert preview.net.node_pos(behind) == .Some(bloodnet.model.Vec2.new(100.0, 300.0))
-    assert preview.ids.contains(ahead) && !preview.ids.contains(behind)
+    assert preview.net.find_frame(front_frame) is .Some(preview_frame) && preview_frame.pos == bloodnet.model.Vec2.new(350.0, 300.0)
+    assert preview.ids.contains(ahead) && preview.ids.contains(front_frame) && !preview.ids.contains(behind)
     up(mut s, 200.0, 300.0)
     assert s.net.node_pos(behind) == .Some(bloodnet.model.Vec2.new(100.0, 300.0))
     assert s.net.node_pos(ahead) == .Some(bloodnet.model.Vec2.new(350.0, 300.0))
+    assert s.net.find_frame(front_frame) is .Some(moved_frame) && moved_frame.pos == bloodnet.model.Vec2.new(350.0, 300.0)
     assert s.undo.len() == 1u64
     s.undo_step()
     assert s.net.node_pos(ahead) == .Some(bloodnet.model.Vec2.new(300.0, 300.0))
+}
+
+test "spacer moves front frames leaves back frames and stretches mixed frames by corners" {
+    let n = bloodnet.model.Net.new()
+    let front = n.add_frame(bloodnet.model.Vec2.new(300.0, 300.0), 20.0, 20.0)
+    let behind = n.add_frame(bloodnet.model.Vec2.new(100.0, 300.0), 20.0, 20.0)
+    let mixed = n.add_frame(bloodnet.model.Vec2.new(150.0, 300.0), 30.0, 20.0)
+    let plan = bloodnet.app.SpacerPlan {
+        tail: bloodnet.model.Vec2.new(150.0, 300.0),
+        tip: bloodnet.model.Vec2.new(200.0, 300.0),
+        delta: bloodnet.model.Vec2.new(50.0, 0.0),
+        behind: false
+    }
+    let affected = bloodnet.app.spacer_affected(n, plan)
+    assert affected.contains(front) && !affected.contains(behind) && affected.contains(mixed)
+    bloodnet.app.apply_spacer_to_net(mut n, plan)
+    assert n.find_frame(front) is .Some(moved) && moved.pos == bloodnet.model.Vec2.new(350.0, 300.0)
+    assert n.find_frame(behind) is .Some(still) && still.pos == bloodnet.model.Vec2.new(100.0, 300.0)
+    let .Some(stretched) = n.find_frame(mixed) else { assert false; return }
+    assert stretched.pos == bloodnet.model.Vec2.new(175.0, 300.0)
+    assert stretched.half_w == 55.0 && stretched.half_h == 20.0
+}
+
+test "spacer pushes a diagonally crossed frame corners along the vector" {
+    let n = bloodnet.model.Net.new()
+    let frame = n.add_frame(bloodnet.model.Vec2.new(0.0, 0.0), 30.0, 30.0)
+    let plan = bloodnet.app.SpacerPlan {
+        tail: bloodnet.model.Vec2.new(0.0, 0.0),
+        tip: bloodnet.model.Vec2.new(40.0, 40.0),
+        delta: bloodnet.model.Vec2.new(40.0, 40.0),
+        behind: false
+    }
+    bloodnet.app.apply_spacer_to_net(mut n, plan)
+    let .Some(stretched) = n.find_frame(frame) else { assert false; return }
+    assert stretched.pos == bloodnet.model.Vec2.new(20.0, 20.0)
+    assert stretched.half_w == 50.0 && stretched.half_h == 50.0
+}
+
+test "radial spacer moves every point outward from its pivot" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let pivot_node = s.net.add_place(bloodnet.model.Vec2.new(150.0, 300.0))
+    let near = s.net.add_place(bloodnet.model.Vec2.new(180.0, 300.0))
+    let far = s.net.add_place(bloodnet.model.Vec2.new(100.0, 300.0))
+    s.tool = .RadialSpacer
+    send(mut s, .PointerDown { x: 150.0, y: 300.0, button: ui.Button.Left, clicks: 1u32, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    send(mut s, .PointerMove { x: 200.0, y: 300.0, vp_w: 800.0, vp_h: 600.0 })
+    assert s.spacer_plan() is .Some(plan) && plan.mode == .Radial && !plan.behind
+    send(mut s, .PointerUp { x: 200.0, y: 300.0, button: ui.Button.Left })
+    assert s.net.node_pos(pivot_node) == .Some(bloodnet.model.Vec2.new(150.0, 300.0))
+    assert s.net.node_pos(near) == .Some(bloodnet.model.Vec2.new(230.0, 300.0))
+    assert s.net.node_pos(far) == .Some(bloodnet.model.Vec2.new(50.0, 300.0))
+    assert s.undo.len() == 1u64
+}
+
+test "shift radial spacer moves inward and clamps at its pivot" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let near = s.net.add_place(bloodnet.model.Vec2.new(180.0, 300.0))
+    let far = s.net.add_place(bloodnet.model.Vec2.new(230.0, 300.0))
+    s.tool = .RadialSpacer
+    send(mut s, .PointerDown { x: 150.0, y: 300.0, button: ui.Button.Left, clicks: 1u32, mods: mods(true), vp_w: 800.0, vp_h: 600.0 })
+    send(mut s, .PointerMove { x: 200.0, y: 300.0, shift: true, vp_w: 800.0, vp_h: 600.0 })
+    assert s.spacer_plan() is .Some(plan) && plan.mode == .Radial && plan.behind
+    send(mut s, .PointerUp { x: 200.0, y: 300.0, button: ui.Button.Left, shift: true })
+    assert s.net.node_pos(near) == .Some(bloodnet.model.Vec2.new(150.0, 300.0))
+    assert s.net.node_pos(far) == .Some(bloodnet.model.Vec2.new(180.0, 300.0))
+}
+
+test "radial spacer transforms waypoints and expands frame bounds" {
+    let n = bloodnet.model.Net.new()
+    let p = n.add_place(bloodnet.model.Vec2.new(100.0, 200.0))
+    let t = n.add_transition(bloodnet.model.Vec2.new(400.0, 200.0))
+    let .Some(arc) = n.add_arc(p, t) else { assert false; return }
+    let _ = n.insert_waypoint(arc, 0u64, bloodnet.model.Vec2.new(300.0, 200.0))
+    let frame = n.add_frame(bloodnet.model.Vec2.new(250.0, 200.0), 10.0, 10.0)
+    let plan = bloodnet.app.SpacerPlan {
+        tail: bloodnet.model.Vec2.new(250.0, 200.0),
+        tip: bloodnet.model.Vec2.new(280.0, 240.0),
+        delta: bloodnet.model.Vec2.new(30.0, 40.0),
+        behind: false,
+        mode: .Radial
+    }
+    bloodnet.app.apply_spacer_to_net(mut n, plan)
+    let .Some(moved_arc) = n.find_arc(arc) else { assert false; return }
+    assert moved_arc.waypoints[0u64] == bloodnet.model.Vec2.new(350.0, 200.0)
+    let .Some(moved_frame) = n.find_frame(frame) else { assert false; return }
+    assert moved_frame.pos == bloodnet.model.Vec2.new(250.0, 200.0)
+    assert moved_frame.half_w > 10.0 && moved_frame.half_h > 10.0
 }
 
 test "shift spacer moves elements behind the tip along the vector" {
@@ -3051,10 +3248,15 @@ test "search matches labels and inscriptions case-insensitively" {
     let a = (s.net.add_arc(p, t) ?? bloodnet.model.NodeId.new(0u64))
     let _ = s.net.add_inscription(a, 0.0, 20.0)
     let _ = s.net.set_inscription_text(a, 0u64, "beta")
+    let frame = s.net.add_frame(bloodnet.model.Vec2.new(500.0, 200.0), 80.0, 50.0)
+    s.net.set_label(frame, "Alpha component")
     let alpha = bloodnet.app.search_results(s.net, "alpha")
-    assert alpha.len() == 2u64
+    assert alpha.len() == 3u64
     assert alpha[0u64].owner == p && alpha[0u64].target == .Label
     assert alpha[1u64].owner == t && alpha[1u64].target == .Inscription { index: 0u64 }
+    assert alpha[2u64].owner == frame && alpha[2u64].target == .Label
+    assert bloodnet.app.search_hit_text(s.net, alpha[2u64]) == "Alpha component"
+
     let beta = bloodnet.app.search_results(s.net, "BETA")
     assert beta.len() == 2u64
     assert beta[0u64].owner == p && beta[0u64].target == .Inscription { index: 0u64 }
@@ -3752,9 +3954,13 @@ test "tool codes roundtrip for session persistence" {
     assert bloodnet.app.Tool.code(bloodnet.app.Tool.Select) == 0u8
     assert bloodnet.app.Tool.code(bloodnet.app.Tool.Annotate) == 5u8
     assert bloodnet.app.Tool.code(bloodnet.app.Tool.PolarRotate) == 8u8
+    assert bloodnet.app.Tool.code(bloodnet.app.Tool.RadialSpacer) == 11u8
     assert s.set_tool_code(5u32) && s.tool == bloodnet.app.Tool.Annotate
     assert s.set_tool_code(8u32) && s.tool == bloodnet.app.Tool.PolarRotate
-    assert !s.set_tool_code(99u32) && s.tool == bloodnet.app.Tool.PolarRotate
+    assert s.set_tool_code(11u32) && s.tool == bloodnet.app.Tool.RadialSpacer
+    assert !s.set_tool_code(99u32) && s.tool == bloodnet.app.Tool.RadialSpacer
+    send(mut s, .Key { key: ui.KeyIn.Char { ch: bloodnet.keys.K_R }, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    assert s.tool == bloodnet.app.Tool.RadialSpacer
 }
 
 test "lasso select picks elements inside its freehand loop" {
@@ -4051,7 +4257,7 @@ test "topbar wraps into rows as the viewport narrows" {
 }
 
 test "built-in examples carry realigned inscriptions and fitted label sides" {
-    for w in 0..4u8 {
+    for w in 0..5u8 {
         let s = bloodnet.app.State.new()
         s.load_example(w)
         s.select_all()
@@ -4124,4 +4330,332 @@ test "plain north inscriptions stack above the label" {
     assert shown[1u64].y - shown[0u64].y == 18.0 && shown[1u64].y + 9.0 == label_top - 6.0
     let hidden = bloodnet.view.inscription_layout(n, cam, id, bloodnet.view.InscriptionView { styled: false, label_visible: false })
     assert hidden[1u64].y + 9.0 == label_top + 16.0
+}
+
+test "resize and waypoint handles highlight on hover and during drag" {
+    let s = bloodnet.app.State.new()
+    s.show_minimap = false
+    let p = s.net.add_place(bloodnet.model.Vec2.new(160.0, 200.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(370.0, 200.0))
+    let .Some(arc) = s.net.add_arc(p, t) else { assert false; return }
+    let _ = s.net.insert_waypoint(arc, 0u64, bloodnet.model.Vec2.new(280.0, 240.0))
+    s.select(.Some(p))
+    let hx = 160.0 + bloodnet.model.PLACE_RADIUS + bloodnet.resize.HANDLE_OFFSET
+    let resize = bloodnet.app.CanvasHandle.Resize { id: p, handle: .East }
+    send(mut s, .PointerMove { x: hx, y: 200.0, vp_w: 800.0, vp_h: 600.0 })
+    assert s.hover_handle == .Some(resize)
+    down(mut s, hx, 200.0, false)
+    assert s.hover_handle.is_none() && s.active_canvas_handle() == .Some(resize)
+    up(mut s, hx, 200.0)
+    assert s.active_canvas_handle().is_none() && s.hover_handle == .Some(resize)
+    send(mut s, .PointerLeave)
+    assert s.hover_handle.is_none()
+    let socket = bloodnet.app.CanvasHandle.Connector(p)
+    send(mut s, .PointerMove { x: 160.0, y: 200.0, vp_w: 800.0, vp_h: 600.0 })
+    assert s.hover_handle == .Some(socket)
+    down(mut s, 160.0, 200.0, false)
+    assert s.active_canvas_handle() == .Some(socket)
+    send(mut s, .PointerMove { x: 180.0, y: 200.0, vp_w: 800.0, vp_h: 600.0 })
+    assert s.drag is .Connect { .. } && s.active_canvas_handle() == .Some(socket)
+    send(mut s, .PointerCancel)
+    assert s.active_canvas_handle().is_none()
+    s.select(.Some(arc))
+    let waypoint = bloodnet.app.CanvasHandle.Waypoint { arc, index: 0u64 }
+    send(mut s, .PointerMove { x: 280.0, y: 240.0, vp_w: 800.0, vp_h: 600.0 })
+    assert s.hover_handle == .Some(waypoint)
+    down(mut s, 280.0, 240.0, false)
+    send(mut s, .PointerMove { x: 285.0, y: 250.0, vp_w: 800.0, vp_h: 600.0 })
+    assert s.hover_handle.is_none() && s.active_canvas_handle() == .Some(waypoint)
+    send(mut s, .PointerCancel)
+    assert s.active_canvas_handle().is_none()
+}
+
+test "partial frame overlap takes capture priority without disabling capture" {
+    let n = bloodnet.model.Net.new()
+    let outer = n.add_frame(bloodnet.model.Vec2.new(200.0, 200.0), 100.0, 80.0)
+    let nested = n.add_frame(bloodnet.model.Vec2.new(170.0, 200.0), 40.0, 40.0)
+    let conflict = n.add_frame(bloodnet.model.Vec2.new(285.0, 200.0), 30.0, 40.0)
+    let coincident = n.add_frame(bloodnet.model.Vec2.new(200.0, 200.0), 100.0, 80.0)
+    let touches = n.add_frame(bloodnet.model.Vec2.new(70.0, 200.0), 30.0, 40.0)
+    let p = n.add_place(bloodnet.model.Vec2.new(170.0, 200.0))
+    let shared = n.add_sized_place(bloodnet.model.Vec2.new(285.0, 200.0), 8.0, 8.0)
+    let exclusive = n.add_sized_place(bloodnet.model.Vec2.new(305.0, 200.0), 8.0, 8.0)
+    let flagged = bloodnet.frames.invalid(n)
+    assert flagged.contains(conflict) && !flagged.contains(coincident)
+    assert !flagged.contains(outer) && !flagged.contains(nested) && !flagged.contains(touches)
+    let .Some(f) = n.find_frame(outer) else { assert false; return }
+    let members = bloodnet.frames.members(n, f)
+    assert members.len() == 2u64 && members.contains(p) && members.contains(nested)
+    assert !members.contains(shared) && !members.contains(exclusive)
+    let .Some(top) = n.find_frame(conflict) else { assert false; return }
+    let top_members = bloodnet.frames.members(n, top)
+    assert top_members.len() == 2u64 && top_members.contains(shared) && top_members.contains(exclusive)
+    assert bloodnet.frames.connected_bounds(n, top).is_some()
+    let .Some(same) = n.find_frame(coincident) else { assert false; return }
+    let same_members = bloodnet.frames.members(n, same)
+    assert same_members.len() == 2u64 && same_members.contains(p) && same_members.contains(nested)
+    let .Some(child) = n.find_frame(nested) else { assert false; return }
+    assert bloodnet.frames.members(n, child).contains(p)
+}
+
+test "newer frame wins capture in a partial overlap of equal sized frames" {
+    let n = bloodnet.model.Net.new()
+    let a = n.add_frame(bloodnet.model.Vec2.new(200.0, 200.0), 60.0, 50.0)
+    let b = n.add_frame(bloodnet.model.Vec2.new(240.0, 200.0), 60.0, 50.0)
+    let p = n.add_place(bloodnet.model.Vec2.new(220.0, 200.0))
+    let .Some(bottom) = n.find_frame(a) else { assert false; return }
+    let .Some(top) = n.find_frame(b) else { assert false; return }
+    assert !bloodnet.frames.members(n, bottom).contains(p)
+    assert bloodnet.frames.members(n, top).contains(p)
+}
+
+test "frame tool selects moves and resizes existing frames and can draw nested frames" {
+    let s = bloodnet.app.State.new()
+    s.show_minimap = false
+    let frame = s.net.add_frame(bloodnet.model.Vec2.new(235.0, 250.0), 60.0, 40.0)
+    let node = s.net.add_place(bloodnet.model.Vec2.new(225.0, 250.0))
+    s.tool = .Frame
+    down(mut s, 265.0, 262.0, false)
+    up(mut s, 265.0, 262.0)
+    assert s.selection == .Some(frame) && s.tool == .Frame && s.undo.is_empty()
+    down(mut s, 265.0, 262.0, false)
+    up(mut s, 295.0, 262.0)
+    assert s.net.node_pos(node) == .Some(bloodnet.model.Vec2.new(255.0, 250.0))
+    send(mut s, .PointerMove { x: 337.0, y: 250.0, ctrl: false, vp_w: 800.0, vp_h: 600.0 })
+    assert s.hover_handle is .Some(.Resize { id, .. }) && id == frame
+    down(mut s, 337.0, 250.0, false)
+    assert s.drag is .Resize { .. }
+    up(mut s, 367.0, 250.0)
+    assert s.net.frames[0u64].half_w == 75.0 && s.tool == .Frame
+    assert s.net.node_pos(node) == .Some(bloodnet.model.Vec2.new(255.0, 250.0))
+    bloodnet.app.on_left_down(mut s, 280.0, 222.0, 1u32, ui.Mods { opt: true })
+    up(mut s, 320.0, 268.0)
+    assert s.net.frames.len() == 2u64
+}
+
+test "new frames get numbered component labels without duplicates" {
+    let s = bloodnet.app.State.new()
+    s.show_minimap = false
+    for x in [100.0f32, 250.0f32, 400.0f32] {
+        s.tool = .Frame
+        down(mut s, x, 200.0, false)
+        up(mut s, x + 80.0, 280.0)
+    }
+    assert s.net.frames.len() == 3u64
+    assert s.net.frames[0u64].label == "component 1"
+    assert s.net.frames[1u64].label == "component 2"
+    assert s.net.frames[2u64].label == "component 3"
+    s.select(.Some(s.net.frames[1u64].id))
+    assert s.delete_selected()
+    s.tool = .Frame
+    down(mut s, 250.0, 200.0, false)
+    up(mut s, 330.0, 280.0)
+    assert s.net.frames[1u64].label == "component 3"
+    assert s.net.frames[2u64].label == "component 2"
+}
+
+test "drawing dragging and deleting a frame leaves topology intact" {
+    let s = bloodnet.app.State.new()
+    s.show_minimap = false
+    let p = s.net.add_place(bloodnet.model.Vec2.new(190.0, 240.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(290.0, 240.0))
+    let outside = s.net.add_transition(bloodnet.model.Vec2.new(430.0, 240.0))
+    let .Some(internal) = s.net.add_arc(p, t) else { assert false; return }
+    let .Some(external) = s.net.add_arc(p, outside) else { assert false; return }
+    let _ = s.net.insert_waypoint(internal, 0u64, bloodnet.model.Vec2.new(240.0, 265.0))
+    let _ = s.net.insert_waypoint(external, 0u64, bloodnet.model.Vec2.new(350.0, 265.0))
+    s.tool = .Frame
+    down(mut s, 140.0, 185.0, false)
+    up(mut s, 340.0, 300.0)
+    assert s.net.frames.len() == 1u64 && s.tool == .Select
+    let id = s.net.frames[0u64].id
+    assert s.selection == .Some(id) && s.net.node_kind(id).is_none()
+    down(mut s, 190.0, 240.0, false)
+    up(mut s, 190.0, 240.0)
+    assert s.selection == .Some(p)
+    down(mut s, 240.0, 265.0, false)
+    up(mut s, 240.0, 265.0)
+    assert s.selection == .Some(internal)
+    down(mut s, 225.0, 207.0, false)
+    assert s.selection == .Some(id) && s.drag is .FrameMove { .. }
+    bloodnet.app.on_move(mut s, 425.0, 207.0)
+    up(mut s, 425.0, 207.0)
+    assert s.net.node_pos(p) == .Some(bloodnet.model.Vec2.new(390.0, 240.0))
+    assert s.net.node_pos(t) == .Some(bloodnet.model.Vec2.new(490.0, 240.0))
+    assert s.net.node_pos(outside) == .Some(bloodnet.model.Vec2.new(430.0, 240.0))
+    assert s.net.arcs[0u64].waypoints[0u64].x == 440.0 && s.net.arcs[1u64].waypoints[0u64].x == 350.0
+    assert s.undo.len() == 2u64
+    s.undo_step()
+    assert s.net.node_pos(p) == .Some(bloodnet.model.Vec2.new(190.0, 240.0))
+    assert s.delete_selected()
+    assert s.net.frames.is_empty() && s.net.arcs.len() == 2u64 && s.net.places.len() == 1u64
+}
+
+test "fit frame follows incoming and outgoing arcs without moving the net" {
+    let s = bloodnet.app.State.new()
+    let seed = bloodnet.model.Vec2.new(200.0, 200.0)
+    let frame = s.net.add_frame(seed, 50.0, 50.0)
+    let p = s.net.add_place(seed)
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(400.0, 200.0))
+    let other = bloodnet.model.Vec2.new(600.0, 200.0)
+    let p2 = s.net.add_place(other)
+    let _ = s.net.add_place(bloodnet.model.Vec2.new(900.0, 200.0))
+    let .Some(edge) = s.net.add_arc(t, p) else { assert false; return }
+    let _ = s.net.add_arc(p2, t)
+    let _ = s.net.insert_waypoint(edge, 0u64, bloodnet.model.Vec2.new(300.0, 380.0))
+    s.select(.Some(frame))
+    send(mut s, .FitFrameToComponent)
+    let fitted = s.net.frames[0u64]
+    let members = bloodnet.frames.members(s.net, fitted)
+    assert members.len() == 3u64 && members.contains(p) && members.contains(t) && members.contains(p2)
+    assert fitted.pos.y + fitted.half_h > 380.0
+    assert s.net.node_pos(p) == .Some(seed) && s.net.node_pos(p2) == .Some(other)
+    send(mut s, .FitFrameToComponent)
+    assert s.undo.len() == 1u64
+    s.undo_step()
+    assert s.net.frames[0u64].pos == seed && s.net.frames[0u64].half_w == 50.0
+}
+
+test "captured frame bounds include nested frames and internal routes but exclude external nodes" {
+    let n = bloodnet.model.Net.new()
+    let frame = n.add_frame(bloodnet.model.Vec2.new(200.0, 200.0), 100.0, 100.0)
+    let p = n.add_place(bloodnet.model.Vec2.new(160.0, 200.0))
+    let t = n.add_transition(bloodnet.model.Vec2.new(240.0, 200.0))
+    let child = n.add_frame(bloodnet.model.Vec2.new(270.0, 240.0), 10.0, 10.0)
+    let outside = n.add_place(bloodnet.model.Vec2.new(600.0, 200.0))
+    let .Some(inner_arc) = n.add_arc(p, t) else { assert false; return }
+    let .Some(outer_arc) = n.add_arc(t, outside) else { assert false; return }
+    let _ = n.insert_waypoint(inner_arc, 0u64, bloodnet.model.Vec2.new(200.0, 270.0))
+    let _ = n.insert_waypoint(outer_arc, 0u64, bloodnet.model.Vec2.new(420.0, 330.0))
+    let .Some(capture_frame) = n.find_frame(frame) else { assert false; return }
+    let members = bloodnet.frames.members(n, capture_frame)
+    assert members.contains(p) && members.contains(t) && members.contains(child) && !members.contains(outside)
+    let .Some(bounds) = bloodnet.frames.captured_bounds(n, capture_frame) else { assert false; return }
+    let .Some(connected) = bloodnet.frames.connected_bounds(n, capture_frame) else { assert false; return }
+    assert bounds.max_x < 400.0 && bounds.max_y >= 270.0
+    assert connected.width() > bounds.width()
+}
+
+test "fit frame to captured contents excludes connected elements outside the frame" {
+    let s = bloodnet.app.State.new()
+    let frame = s.net.add_frame(bloodnet.model.Vec2.new(200.0, 200.0), 100.0, 100.0)
+    let p = s.net.add_place(bloodnet.model.Vec2.new(160.0, 200.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(240.0, 200.0))
+    let child = s.net.add_frame(bloodnet.model.Vec2.new(270.0, 240.0), 10.0, 10.0)
+    let outside = s.net.add_place(bloodnet.model.Vec2.new(600.0, 200.0))
+    let .Some(inner_arc) = s.net.add_arc(p, t) else { assert false; return }
+    let .Some(outer_arc) = s.net.add_arc(t, outside) else { assert false; return }
+    let _ = s.net.insert_waypoint(inner_arc, 0u64, bloodnet.model.Vec2.new(200.0, 270.0))
+    let _ = s.net.insert_waypoint(outer_arc, 0u64, bloodnet.model.Vec2.new(420.0, 330.0))
+    let .Some(before) = s.net.find_frame(frame) else { assert false; return }
+    let captured = bloodnet.frames.members(s.net, before)
+    assert captured.contains(p) && captured.contains(t) && captured.contains(child) && !captured.contains(outside)
+    let .Some(bounds) = bloodnet.frames.captured_bounds(s.net, before) else { assert false; return }
+    let .Some(connected) = bloodnet.frames.connected_bounds(s.net, before) else { assert false; return }
+    assert connected.width() > bounds.width()
+    s.select(.Some(frame))
+    send(mut s, .FitFrameToContents)
+    let .Some(fitted) = s.net.find_frame(frame) else { assert false; return }
+    assert fitted.pos == bloodnet.model.Vec2.new(bounds.center_x(), bounds.center_y())
+    assert fitted.half_w == bounds.width() * 0.5 + 24.0
+    assert fitted.half_h == bounds.height() * 0.5 + 24.0
+    assert s.net.node_pos(p) == .Some(bloodnet.model.Vec2.new(160.0, 200.0))
+    assert s.net.node_pos(t) == .Some(bloodnet.model.Vec2.new(240.0, 200.0))
+    assert s.net.node_pos(outside) == .Some(bloodnet.model.Vec2.new(600.0, 200.0))
+    send(mut s, .FitFrameToContents)
+    assert s.undo.len() == 1u64
+    s.undo_step()
+    assert s.net.find_frame(frame) is .Some(restored) && restored == before
+}
+
+test "selected frame resize handle takes priority over an unselected node" {
+    let s = bloodnet.app.State.new()
+    s.show_minimap = false
+    let at = bloodnet.model.Vec2.new(307.0, 250.0)
+    let node = s.net.add_place(at)
+    let frame = s.net.add_frame(bloodnet.model.Vec2.new(235.0, 250.0), 60.0, 40.0)
+    s.select(.Some(frame))
+    assert s.net.hit_element(at, 9.0) == .Some(node)
+    send(mut s, .PointerMove { x: at.x, y: at.y, ctrl: false, vp_w: 800.0, vp_h: 600.0 })
+    assert s.hover_handle is .Some(.Resize { id, .. }) && id == frame
+    down(mut s, at.x, at.y, false)
+    assert s.drag is .Resize { .. } && s.selection == .Some(frame)
+    up(mut s, 337.0, 250.0)
+    assert s.net.frames[0u64].half_w == 75.0 && s.net.node_pos(node) == .Some(at)
+}
+
+test "frame resize previews nodes entering and leaving capture" {
+    let s = bloodnet.app.State.new()
+    s.show_minimap = false
+    let node = s.net.add_sized_place(bloodnet.model.Vec2.new(315.0, 250.0), 12.0, 10.0)
+    let frame = s.net.add_frame(bloodnet.model.Vec2.new(235.0, 250.0), 60.0, 40.0)
+    s.select(.Some(frame))
+    down(mut s, 307.0, 250.0, false)
+    assert s.drag is .Resize { .. }
+    bloodnet.app.on_move(mut s, 339.0, 250.0)
+    assert bloodnet.app.State.frame_capture_changes(s).contains((node, .Entering))
+    up(mut s, 339.0, 250.0)
+    assert bloodnet.app.State.frame_capture_changes(s).is_empty()
+
+    down(mut s, 339.0, 250.0, false)
+    assert s.drag is .Resize { .. }
+    bloodnet.app.on_move(mut s, 309.0, 250.0)
+    assert bloodnet.app.State.frame_capture_changes(s).contains((node, .Leaving))
+    up(mut s, 309.0, 250.0)
+    assert bloodnet.app.State.frame_capture_changes(s).is_empty()
+}
+
+test "frame drag previews nodes entering and leaving capture" {
+    let s = bloodnet.app.State.new()
+    s.show_minimap = false
+    let _ = s.net.add_frame(bloodnet.model.Vec2.new(200.0, 200.0), 50.0, 50.0)
+    let node = s.net.add_sized_place(bloodnet.model.Vec2.new(270.0, 200.0), 10.0, 10.0)
+    down(mut s, 200.0, 200.0, false)
+    assert s.drag is .FrameMove { .. }
+    bloodnet.app.on_move(mut s, 240.0, 200.0)
+    assert bloodnet.app.State.frame_capture_changes(s).contains((node, .Entering))
+    up(mut s, 240.0, 200.0)
+    assert bloodnet.app.State.frame_capture_changes(s).is_empty()
+
+    let leaving = bloodnet.app.State.new()
+    leaving.show_minimap = false
+    let target = leaving.net.add_frame(bloodnet.model.Vec2.new(200.0, 200.0), 50.0, 50.0)
+    let leaving_node = leaving.net.add_sized_place(bloodnet.model.Vec2.new(230.0, 200.0), 10.0, 10.0)
+    let blocker = leaving.net.add_frame(bloodnet.model.Vec2.new(340.0, 200.0), 50.0, 50.0)
+    let .Some(frame) = leaving.net.find_frame(target) else { assert false; return }
+    assert bloodnet.frames.members(leaving.net, frame).contains(leaving_node)
+    down(mut leaving, 200.0, 200.0, false)
+    assert leaving.drag is .FrameMove { .. }
+    bloodnet.app.on_move(mut leaving, 280.0, 200.0)
+    assert bloodnet.app.State.frame_capture_changes(leaving).contains((leaving_node, .Leaving))
+    up(mut leaving, 280.0, 200.0)
+    assert leaving.net.find_frame(blocker).is_some()
+}
+
+test "resizing a frame does not move its nodes and frame appearance persists" {
+    let s = bloodnet.app.State.new()
+    s.show_minimap = false
+    let p = s.net.add_place(bloodnet.model.Vec2.new(235.0, 250.0))
+    let frame = s.net.add_frame(bloodnet.model.Vec2.new(235.0, 250.0), 60.0, 40.0)
+    s.select(.Some(frame))
+    down(mut s, 307.0, 250.0, false)
+    assert s.drag is .Resize { .. }
+    up(mut s, 337.0, 250.0)
+    assert s.net.frames[0u64].half_w == 75.0
+    assert s.net.node_pos(p) == .Some(bloodnet.model.Vec2.new(235.0, 250.0))
+    send(mut s, .SetNodeSelectionColor { color: 6u8 })
+    send(mut s, .SetNodeFill { fill: bloodnet.model.FILL_NONE })
+    send(mut s, .SetNodeStrokeWidth { width: 3.0 })
+    send(mut s, .SetStrokePattern { scope: .Nodes, pattern: .DashDotted })
+    send(mut s, .SetOpacity { scope: .Nodes, fill: false, value: 0.5 })
+    send(mut s, .SetOpacity { scope: .Nodes, fill: true, value: 0.25 })
+    send(mut s, .PanelEdit { target: .Label { owner: frame }, text: "A frame" })
+    let .Some(back) = bloodnet.persist.decode(bloodnet.persist.encode(s.net)) else { assert false; return }
+    let f = back.frames[0u64]
+    assert f.id == frame && f.label == "A frame" && f.color == 6u8 && f.fill == bloodnet.model.FILL_NONE
+    assert f.stroke_w == 3.0 && f.stroke_pattern == .DashDotted && f.stroke_opacity == 0.5 && f.fill_opacity == 0.25
+    assert !back.z_ids().contains(frame)
+    let svg = bloodnet.svg.render(back)
+    assert svg.contains("A frame") && svg.contains("fill-opacity=\"0.25\"")
+    assert !bloodnet.pnml.encode(back).contains("A frame")
 }

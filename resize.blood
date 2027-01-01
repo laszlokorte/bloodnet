@@ -79,6 +79,7 @@ pub fn NodeBox.handles(b: NodeBox) -> Vec<(ResizeHandle, bloodnet.model.Vec2)> {
 }
 
 pub fn bloodnet.model.Net.node_box(n: bloodnet.model.Net, id: bloodnet.model.NodeId) -> Option<NodeBox> {
+    if n.find_frame(id) is .Some(f) { return .Some(NodeBox { center: f.pos, half_w: f.half_w, half_h: f.half_h }) }
     if n.find_place(id) is .Some(p) { return .Some(NodeBox { center: p.pos, half_w: p.half_w, half_h: p.half_h }) }
     let .Some(tr) = n.find_transition(id) else { return .None }
     .Some(NodeBox { center: tr.pos, half_w: tr.half_w, half_h: tr.half_h })
