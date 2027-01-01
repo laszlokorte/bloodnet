@@ -26,6 +26,12 @@ test "saved drawings roundtrip through versioned JSON" {
     let _ = n.set_arc_tip_size(a, 3.8)
     let _ = n.set_arc_tip_kind(a, .From, .Double)
     let _ = n.set_arc_tip_kind(a, .To, .NoTip)
+    assert n.set_stroke_pattern(p, .Dashed)
+    assert n.set_stroke_pattern(t, .Dotted)
+    assert n.set_stroke_pattern(a, .DashDotted)
+    assert n.set_stroke_opacity(p, 0.25)
+    assert n.set_fill_opacity(t, 0.5)
+    assert n.set_stroke_opacity(a, 0.75)
     let z_sel: Vec<bloodnet.model.NodeId> = []
     z_sel.push(a)
     assert n.reorder(z_sel, .Front)
@@ -49,6 +55,9 @@ test "saved drawings roundtrip through versioned JSON" {
     let .Some(ba) = back.find_arc(a) else { assert false; return }
     assert ba.style == .Step && ba.waypoints.len() == 2u64
     assert ba.color == 7u8 && ba.stroke_w == 5.5 && ba.tip_size == 3.8
+    assert bp.stroke_pattern == .Dashed && bp.stroke_opacity == 0.25
+    assert bt.stroke_pattern == .Dotted && bt.fill_opacity == 0.5
+    assert ba.stroke_pattern == .DashDotted && ba.stroke_opacity == 0.75
     assert ba.tip_from == .Double && ba.tip_to == .NoTip
     assert ba.waypoints[0] == bloodnet.model.Vec2.new(100.0, 60.0)
     assert ba.waypoints[1] == bloodnet.model.Vec2.new(150.0, 60.0)
@@ -76,6 +85,8 @@ test "version 2 drawings load with default node stroke and fill" {
     assert n.places[0u64].stroke_w == bloodnet.model.NODE_STROKE_DEFAULT
     assert n.places[0u64].fill == bloodnet.model.FILL_DEFAULT
     assert n.places[0u64].label_side == .South
+    assert n.places[0u64].stroke_pattern == .Solid
+    assert n.places[0u64].stroke_opacity == 1.0 && n.places[0u64].fill_opacity == 1.0
 }
 
 test "version 1 drawings migrate absolute tip sizes to stroke multipliers" {

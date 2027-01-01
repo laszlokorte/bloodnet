@@ -106,6 +106,16 @@ pub fn Arrow.sized(tip: bloodnet.model.Vec2, dir: bloodnet.model.Vec2, length: f
     }
 }
 
+/// Keep the shaft cap inside the arrowhead apex without moving the route or tip.
+pub fn arrow_shaft_endpoint(endpoint: bloodnet.model.Vec2, neighbor: bloodnet.model.Vec2, kind: bloodnet.model.ArcTip, width: f32) -> bloodnet.model.Vec2 {
+    if kind == .NoTip { return endpoint }
+    let delta = neighbor.sub(endpoint)
+    let length = delta.length()
+    if length <= 0.0001 { return endpoint }
+    let inset = std.num.min<f32>(width * 0.5, length * 0.45)
+    endpoint.add(delta.scale(inset / length))
+}
+
 /// World-space arrowhead tip positions at `endpoint`, pointing from `neighbor` into it.
 /// A double tip produces two arrowheads stacked along the incoming direction.
 pub fn endpoint_arrow_tips(
@@ -665,26 +675,30 @@ pub fn label_screen(
     id: bloodnet.model.NodeId,
     styled: bool,
 ) -> Option<(f32, f32)> {
-    let (pos, extent) = if n.find_place(id) is .Some(p) {
-        let co = std.f32.cos(t.rotation).abs()
-        let si = std.f32.sin(t.rotation).abs()
-        let h = p.half_w * si
-        let v = p.half_h * co
-        (p.pos, std.f32.sqrt(h * h + v * v))
+    let co = std.f32.cos(t.rotation).abs()
+    let si = std.f32.sin(t.rotation).abs()
+    let (pos, extent_x, extent_y) = if n.find_place(id) is .Some(p) {
+        let hx = p.half_w * co
+        let vx = p.half_h * si
+        let hy = p.half_w * si
+        let vy = p.half_h * co
+        (p.pos, std.f32.sqrt(hx * hx + vx * vx), std.f32.sqrt(hy * hy + vy * vy))
     } else {
         let .Some(tr) = n.find_transition(id) else { return .None }
-        (tr.pos, tr.half_w * std.f32.sin(t.rotation).abs() + tr.half_h * std.f32.cos(t.rotation).abs())
+        (tr.pos, tr.half_w * co + tr.half_h * si, tr.half_w * si + tr.half_h * co)
     }
     let stroke_pad = if styled { bloodnet.view.owner_stroke_half(n, id) } else { 0.0 }
     let center = t.to_screen(pos)
-    let off = (extent + stroke_pad) * t.zoom + 12.0
+    let off_x = (extent_x + stroke_pad) * t.zoom + (if styled { 12.0 } else { 20.0 })
+    let off_y = (extent_y + stroke_pad) * t.zoom + 12.0
     let line_h = bloodnet.view.label_line_height(styled, t.zoom)
-    let center_offset = bloodnet.view.label_display_size(styled, t.zoom) * (8.0 / 14.0)
+    // Plain labels stay at a fixed size; lift the line slightly to center the glyphs optically.
+    let center_offset = if styled { line_h * 0.5 } else { 10.0 }
     match n.label_side(id) {
-        .North => .Some((center.x, center.y - off - line_h))
-        .East => .Some((center.x + off, center.y - center_offset))
-        .West => .Some((center.x - off, center.y - center_offset))
-        .South => .Some((center.x, center.y + off))
+        .North => .Some((center.x, center.y - off_y - line_h))
+        .East => .Some((center.x + off_x, center.y - center_offset))
+        .West => .Some((center.x - off_x, center.y - center_offset))
+        .South => .Some((center.x, center.y + off_y))
     }
 }
 
@@ -742,6 +756,7 @@ pub fn inscription_layout(
     }
     let left: f32 = 0.0
     let top: f32 = 0.0
+    let right_aligned = false
     if n.find_arc(owner) is .Some(arc) {
         let .Some(mid) = bloodnet.view.arc_midpoint(n, arc) else { return out }
         let screen = cam.to_screen(mid)
@@ -751,17 +766,23 @@ pub fn inscription_layout(
         let .Some((cx, ly)) = bloodnet.view.label_screen(n, cam, owner, false) else { return out }
         let has_label = view.label_visible && n.label_of(owner).len() > 0u64
         let side = n.label_side(owner)
-        let label_w = bloodnet.view.canvas_text_width(n.label_of(owner))
-        let center_x = match side {
-            .East => cx + label_w * 0.5
-            .West => cx - label_w * 0.5
-            _ => cx
+        left = match side {
+            .East | .West => cx
+            _ => cx - block_w * 0.5
         }
-        left = center_x - block_w * 0.5
-        top = ly + if has_label { 22.0 } else { 0.0 }
+        right_aligned = side == .West
+        if side == .North {
+            let bottom = if has_label { ly - 6.0 } else { ly + bloodnet.view.label_line_height(false, cam.zoom) }
+            top = bottom - count.to_f32() * PLAIN_INSCRIPTION_LINE
+        } else {
+            top = ly + if has_label { 22.0 } else { 0.0 }
+        }
     }
     for i in 0..count {
-        out.push(bloodnet.model.Vec2.new(left, top + (i.to_f32() + 0.5) * PLAIN_INSCRIPTION_LINE))
+        let x = if right_aligned && n.inscription_at(owner, i) is .Some(ins) {
+            left - bloodnet.view.inscription_glyph_width(ins, false)
+        } else { left }
+        out.push(bloodnet.model.Vec2.new(x, top + (i.to_f32() + 0.5) * PLAIN_INSCRIPTION_LINE))
     }
     out
 }

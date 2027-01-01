@@ -18,6 +18,66 @@ priv struct PathCorner {
     a1: f32
 }
 
+const PATTERN_MAX_UNITS: f32 = 240.0
+
+priv fn pattern_cost(length: f32, unit: f32, segments: u64) -> u64 {
+    segments + 1u64 + std.f32.ceil(std.num.min<f32>(length / unit, PATTERN_MAX_UNITS) / 3.1).to_u64()
+}
+
+/// Keep the dash phase continuous across corners and curve samples. Limit dash density
+/// on very long screen paths so zooming cannot emit an unbounded number of draw commands.
+pub fn paint_pattern_path(points: Vec<ui.canvas.Pt>, closed: bool, style: ui.canvas.StrokeStyle, pattern: bloodnet.model.StrokePattern, unit: f32, mut c: ui.canvas.Ctx) {
+    if points.len() < 2u64 { return }
+    if pattern == .Solid { stroke_path(points, closed, style, mut c); return }
+    let segments = if closed { points.len() } else { points.len() - 1u64 }
+    let total: f32 = 0.0
+    for i in 0..segments {
+        total += ui.canvas.Pt.dist(points[i], points[(i + 1u64) % points.len()])
+    }
+    let scale = std.num.max<f32>(unit, total / PATTERN_MAX_UNITS)
+    let intervals = pattern.intervals()
+    let part = 0u64
+    let remaining = intervals[0u64] * scale
+    for i in 0..segments {
+        let a = points[i]
+        let b = points[(i + 1u64) % points.len()]
+        let len = ui.canvas.Pt.dist(a, b)
+        if !(len > 0.0001) { continue }
+        let dx = (b.x - a.x) / len
+        let dy = (b.y - a.y) / len
+        let at: f32 = 0.0
+        while at < len {
+            let step = std.num.min<f32>(len - at, remaining)
+            let end = at + step
+            if end <= at { break }
+            if part % 2u64 == 0u64 {
+                let st = style
+                if intervals[part] < 1.0 && remaining == intervals[part] * scale && step == remaining {
+                    st.caps = ui.CAP_ROUND
+                }
+                c.line(ui.canvas.Pt.new(a.x + dx * at, a.y + dy * at), ui.canvas.Pt.new(a.x + dx * end, a.y + dy * end), st)
+            }
+            at = end
+            remaining -= step
+            if remaining < 0.0001 {
+                part = (part + 1u64) % 4u64
+                remaining = intervals[part] * scale
+            }
+        }
+    }
+}
+
+priv fn paint_pattern_ellipse(center: ui.canvas.Pt, rx: f32, ry: f32, angle: f32, style: ui.canvas.StrokeStyle, pattern: bloodnet.model.StrokePattern, mut c: ui.canvas.Ctx) {
+    let co = std.f32.cos(angle)
+    let si = std.f32.sin(angle)
+    let points: Vec<ui.canvas.Pt> = []
+    for i in 0..96u64 {
+        let theta = i.to_f32() * (6.283185307179586 / 96.0)
+        points.push(ellipse_point(center, rx * std.f32.cos(theta), ry * std.f32.sin(theta), co, si))
+    }
+    paint_pattern_path(points, true, style, pattern, std.num.max<f32>(1.0, style.width), mut c)
+}
+
 /// Tangent arc geometry joining two path segments at `index`. Returns `.None` for near-straight
 /// or reversing joins, which butt-join cleanly without an arc.
 priv fn path_corner(pts: Vec<ui.canvas.Pt>, index: u64, prev: u64, next: u64, hw: f32) -> Option<PathCorner> {
@@ -223,9 +283,14 @@ pub fn paint_annotation_layer(s: bloodnet.app.State, cam: bloodnet.model.Transfo
     let _ = paint_annotation_points(s.erase_points, erase_world, cam, eraser, first, last, idx, mut c)
 }
 
-priv fn arc_cost(n: bloodnet.model.Net, a: bloodnet.model.Arc) -> u64 {
+priv fn arc_cost(n: bloodnet.model.Net, a: bloodnet.model.Arc, zoom: f32, styled: bool) -> u64 {
     let .Some(route) = bloodnet.view.arc_route(n, a) else { return 0u64 }
     if route.points.len() < 2u64 { return 0u64 }
+    if styled && a.stroke_pattern != .Solid {
+        let length: f32 = 0.0
+        for i in 1..route.points.len() { length += route.points[i].dist(route.points[i - 1u64]) }
+        return pattern_cost(length * zoom, std.num.max<f32>(1.0, a.stroke_w * zoom), route.points.len()) + 8u64
+    }
     // Each leg plus up to one rounded corner arc, and the two-sided arrowhead.
     route.points.len() * 2u64 + 2u64
 }
@@ -255,13 +320,17 @@ priv fn push_element_ops(
     mut ops: Vec<DrawOp>,
 ) {
     if n.find_arc(id) is .Some(a) {
-        let cost = arc_cost(n, a)
+        let cost = arc_cost(n, a, zoom, styled)
         if cost > 0u64 { ops.push(DrawOp { id, kind: DrawKind.Arc, cost }) }
     } else if n.find_place(id) is .Some(p) {
+        let patterned = styled && p.stroke_pattern != .Solid && p.stroke_w > 0.0
+        let outline_cost = if patterned {
+            pattern_cost(6.283186 * std.num.max<f32>(p.half_w, p.half_h) * zoom, std.num.max<f32>(1.0, p.stroke_w * zoom), 96u64)
+        } else { ELLIPSE_OUTLINE_COST }
         if place_circular(p, zoom) {
-            ops.push(DrawOp { id, kind: DrawKind.Place, cost: 2u64 })
+            ops.push(DrawOp { id, kind: DrawKind.Place, cost: if patterned { outline_cost + 1u64 } else { 2u64 } })
         } else {
-            if !styled || p.fill != bloodnet.model.FILL_NONE {
+            if !styled || (p.fill != bloodnet.model.FILL_NONE && p.fill_opacity > 0.0) {
                 if method is .Triangles {
                     // Triangles share the canvas's 128-triangle limit; cost 2 per triangle keeps
                     // a layer at or below 120 triangles alongside the stroke budget.
@@ -276,10 +345,13 @@ priv fn push_element_ops(
                     }
                 }
             }
-            ops.push(DrawOp { id, kind: DrawKind.EllipseOutline, cost: ELLIPSE_OUTLINE_COST })
+            ops.push(DrawOp { id, kind: DrawKind.EllipseOutline, cost: outline_cost })
         }
-    } else if n.find_transition(id) is .Some(_) {
-        ops.push(DrawOp { id, kind: DrawKind.Transition, cost: 5u64 })
+    } else if n.find_transition(id) is .Some(tr) {
+        let cost = if styled && tr.stroke_pattern != .Solid && tr.stroke_w > 0.0 {
+            1u64 + pattern_cost(4.0 * (tr.half_w + tr.half_h) * zoom, std.num.max<f32>(1.0, tr.stroke_w * zoom), 4u64)
+        } else { 5u64 }
+        ops.push(DrawOp { id, kind: DrawKind.Transition, cost })
     }
 }
 
@@ -319,9 +391,35 @@ priv fn layers_for_ops(ops: Vec<DrawOp>) -> u64 {
     layer + 1u64
 }
 
+/// Reusable draw operations and batch count for one rendered camera/style configuration.
+pub struct ElementPlan {
+    priv ops: Vec<DrawOp>
+    priv ranges: Vec<(u64, u64)>
+    pub layers: u64
+}
+
+pub fn plan_elements(n: bloodnet.model.Net, zoom: f32, styled: bool, method: FillMethod) -> ElementPlan {
+    let ops = draw_ops(n, zoom, styled, method)
+    let ranges: Vec<(u64, u64)> = []
+    let start: u64 = 0u64
+    let used: u64 = 0u64
+    for i in 0..ops.len() {
+        let op = ops[i]
+        if used > 0u64 && used + op.cost > BATCH_BUDGET {
+            ranges.push((start, i))
+            start = i
+            used = 0u64
+        }
+        used += op.cost
+    }
+    ranges.push((start, ops.len()))
+    let layers = ranges.len()
+    ElementPlan { ops, ranges, layers }
+}
+
 /// Shared paint batches over nodes and arcs in the net's bottom-to-top z-order.
 pub fn element_layers(n: bloodnet.model.Net, zoom: f32, styled: bool, method: FillMethod) -> u64 {
-    layers_for_ops(draw_ops(n, zoom, styled, method))
+    plan_elements(n, zoom, styled, method).layers
 }
 
 /// Number of batched ghost layers for the active spacer drag (0 when nothing moves).
@@ -429,46 +527,55 @@ pub fn paint_element_layer_faded(
     fade_ids: Vec<bloodnet.model.NodeId>,
     mut c: ui.canvas.Ctx,
 ) {
+    let plan = plan_elements(n, t.zoom, styled, method)
+    paint_element_plan_layer(n, t, styled, plan, target, method, fade_ids, mut c)
+}
+
+/// Paints a single batch from a precomputed element plan.
+pub fn paint_element_plan_layer(
+    n: bloodnet.model.Net,
+    t: bloodnet.model.Transform,
+    styled: bool,
+    plan: ElementPlan,
+    target: u64,
+    method: FillMethod,
+    fade_ids: Vec<bloodnet.model.NodeId>,
+    mut c: ui.canvas.Ctx,
+) {
+    if target >= plan.ranges.len() { return }
+    let (first, last) = plan.ranges[target]
     let pal = bloodnet.view.Palette.dark()
-    let layer: u64 = 0u64
-    let used: u64 = 0u64
-    for op in draw_ops(n, t.zoom, styled, method) {
-        if used > 0u64 && used + op.cost > BATCH_BUDGET {
-            layer += 1u64
-            used = 0u64
-        }
-        if layer == target {
-            let faded = fade_ids.contains(op.id)
-            if faded { c.set_alpha(SPACER_FADED_ALPHA) }
-            match op.kind {
-                .Arc => {
-                    if n.find_arc(op.id) is .Some(a) {
-                        let col = if styled { element_ink(a.color, pal.arc) } else { pal.arc }
-                        paint_arc(n, t, a, col, styled, mut c)
-                    }
-                }
-                .Place => {
-                    if n.find_place(op.id) is .Some(p) { paint_place(p, t, pal, styled, method, mut c) }
-                }
-                .Transition => {
-                    if n.find_transition(op.id) is .Some(tr) { paint_transition(tr, t, pal, styled, mut c) }
-                }
-                .EllipseFill { first, count } => {
-                    if n.find_place(op.id) is .Some(p) {
-                        let stroke_ink = if styled { element_ink(p.color, pal.ink) } else { pal.ink }
-                        let fill_choice = if styled { p.fill } else { bloodnet.model.FILL_DEFAULT }
-                        if node_fill_ink(fill_choice, stroke_ink, pal.place_fill) is .Some(fill) {
-                            paint_ellipse_fill_range(p, t, fill, method, first, count, mut c)
-                        }
-                    }
-                }
-                .EllipseOutline => {
-                    if n.find_place(op.id) is .Some(p) { paint_place_outline(p, t, pal, styled, mut c) }
+    for i in first..last {
+        let op = plan.ops[i]
+        let faded = fade_ids.contains(op.id)
+        if faded { c.set_alpha(SPACER_FADED_ALPHA) }
+        match op.kind {
+            .Arc => {
+                if n.find_arc(op.id) is .Some(a) {
+                    let col = if styled { element_ink(a.color, pal.arc) } else { pal.arc }
+                    paint_arc(n, t, a, col, styled, mut c)
                 }
             }
-            if faded { c.set_alpha(1.0) }
+            .Place => {
+                if n.find_place(op.id) is .Some(p) { paint_place(p, t, pal, styled, method, mut c) }
+            }
+            .Transition => {
+                if n.find_transition(op.id) is .Some(tr) { paint_transition(tr, t, pal, styled, mut c) }
+            }
+            .EllipseFill { first, count } => {
+                if n.find_place(op.id) is .Some(p) {
+                    let stroke_ink = if styled { element_ink(p.color, pal.ink) } else { pal.ink }
+                    let fill_choice = if styled { p.fill } else { bloodnet.model.FILL_DEFAULT }
+                    if node_fill_ink(fill_choice, stroke_ink, pal.place_fill) is .Some(fill) {
+                        paint_ellipse_fill_range(p, t, fill.scale_alpha(if styled { p.fill_opacity } else { 1.0 }), method, first, count, mut c)
+                    }
+                }
+            }
+            .EllipseOutline => {
+                if n.find_place(op.id) is .Some(p) { paint_place_outline(p, t, pal, styled, mut c) }
+            }
         }
-        used += op.cost
+        if faded { c.set_alpha(1.0) }
     }
 }
 
@@ -563,8 +670,7 @@ pub fn paint_selection_highlights(s: bloodnet.app.State, cam: bloodnet.model.Tra
             let stroke_w = if s.show_styles { a.stroke_w } else { 2.0 }
             let line_w = std.num.max<f32>(0.45, stroke_w * cam.zoom) + 2.5
             let st = ui.canvas.StrokeStyle { width: line_w, ink: highlight, ..ui.canvas.StrokeStyle.plain(highlight) }
-            let path: Vec<ui.canvas.Pt> = []
-            for point in route.points { path.push(screen(cam, point)) }
+            let path = screen_arrow_shaft(cam, route.points, a.tip_from, a.tip_to, line_w)
             stroke_path(path, false, st, mut c)
             let start_w = route.points[0]
             let next_w = route.points[1u64]
@@ -648,8 +754,8 @@ pub fn paint_overlay_below(
         }
     }
     if s.polar_zoom() is .Some(guide) {
-        let (px, py, x, y, factor) = guide
-        draw_polar_zoom_lens(px, py, x, y, factor, mut c)
+        let (px, py, x, y, _) = guide
+        draw_polar_zoom_lens(px, py, x, y, s.cam.zoom, mut c)
     }
     if s.polar_rotate() is .Some(guide) {
         let (px, py, x, y, engaged, angle) = guide
@@ -780,36 +886,39 @@ priv fn draw_polar_guide(px: f32, py: f32, x: f32, y: f32, ink: ui.Color, line_i
     c.arc(pivot, 1.6, 0.0, 6.2831853, ui.canvas.StrokeStyle { width: 2.0, ink })
 }
 
-/// Zoom-lens guide for Polar Zoom: a ring the same radius as the rotate gear with lens rings,
-/// tick marks and a marker moving around a logarithmic zoom-factor scale.
-priv fn draw_polar_zoom_lens(px: f32, py: f32, x: f32, y: f32, factor: f32, mut c: ui.canvas.Ctx) {
+/// Polar Zoom guide: a single ring with tick marks and a marker on the absolute zoom scale.
+priv fn draw_polar_zoom_lens(px: f32, py: f32, x: f32, y: f32, zoom: f32, mut c: ui.canvas.Ctx) {
     let pal = bloodnet.view.Palette.dark()
     let radius = bloodnet.app.POLAR_ROTATE_THRESHOLD
     let center = ui.canvas.Pt.new(px, py)
     let tau = 6.283185307179586
     let rim = ui.canvas.StrokeStyle { width: 2.0, ink: pal.selection, caps: ui.CAP_ROUND }
-    let inner = ui.canvas.StrokeStyle { width: 1.2, ink: ui.Color.srgb(255u8, 66u8, 88u8, 0.45), caps: ui.CAP_ROUND }
     let tick_minor = ui.canvas.StrokeStyle { width: 1.0, ink: ui.Color.srgb(255u8, 66u8, 88u8, 0.38), caps: ui.CAP_ROUND }
     let tick_major = ui.canvas.StrokeStyle { width: 1.8, ink: ui.Color.srgb(255u8, 66u8, 88u8, 0.8), caps: ui.CAP_ROUND }
     disc(center, radius, ui.Color.srgb(255u8, 66u8, 88u8, 0.055), mut c)
     c.arc(center, radius, 0.0, tau, rim)
-    c.arc(center, radius * 0.72, 0.0, tau, inner)
-    c.arc(center, radius * 0.44, 0.0, tau, inner)
-    let ticks: u64 = 24u64
-    for i in 0..ticks {
-        let angle = i.to_f32() * tau / ticks.to_f32()
-        let ca = std.f32.cos(angle)
-        let sa = std.f32.sin(angle)
-        let major = i % 4u64 == 0u64
-        let r0 = if major { radius - 11.0 } else { radius - 5.0 }
-        let a = ui.canvas.Pt.new(px + ca * r0, py + sa * r0)
-        let b = ui.canvas.Pt.new(px + ca * radius, py + sa * radius)
-        c.line(a, b, if major { tick_major } else { tick_minor })
+
+    let ticks = bloodnet.app.POLAR_ZOOM_TICKS
+    for i in 0..ticks.len() {
+        let major_angle = bloodnet.app.polar_zoom_angle(ticks[i])
+        let ca = std.f32.cos(major_angle)
+        let sa = std.f32.sin(major_angle)
+        c.line(ui.canvas.Pt.new(px + ca * (radius - 11.0), py + sa * (radius - 11.0)),
+            ui.canvas.Pt.new(px + ca * radius, py + sa * radius), tick_major)
+        if i + 1u64 < ticks.len() {
+            let next = bloodnet.app.polar_zoom_angle(ticks[i + 1u64])
+            for k in 1..4u64 {
+                let angle = major_angle + (next - major_angle) * k.to_f32() * 0.25
+                let co = std.f32.cos(angle)
+                let si = std.f32.sin(angle)
+                c.line(ui.canvas.Pt.new(px + co * (radius - 5.0), py + si * (radius - 5.0)),
+                    ui.canvas.Pt.new(px + co * radius, py + si * radius), tick_minor)
+            }
+        }
     }
     let guide_st = ui.canvas.StrokeStyle { width: 1.0, ink: ui.Color.srgb(255u8, 66u8, 88u8, 0.28), caps: ui.CAP_ROUND }
     c.line(center, ui.canvas.Pt.new(x, y), guide_st)
-    let pos = std.num.clamp<f32>(std.f32.log2(std.num.max<f32>(factor, 0.001)) + 2.0, 0.0, 5.0)
-    let marker_angle = -1.57079632679 + pos * (tau / 6.0)
+    let marker_angle = bloodnet.app.polar_zoom_angle(zoom)
     let m = ui.canvas.Pt.new(px + std.f32.cos(marker_angle) * radius, py + std.f32.sin(marker_angle) * radius)
     disc(m, 6.5, bloodnet.theme.surface(), mut c)
     disc(m, 4.5, pal.selection, mut c)
@@ -883,6 +992,8 @@ priv fn preview(
                     waypoints,
                     color: defaults.color,
                     stroke_w,
+                    stroke_pattern: defaults.stroke_pattern,
+                    stroke_opacity: defaults.stroke_opacity,
                     tip_size,
                     tip_from: defaults.tip_from,
                     tip_to: defaults.tip_to,
@@ -919,6 +1030,9 @@ priv fn preview(
                 color: ghost_appearance.color,
                 fill: ghost_appearance.fill,
                 stroke_w: ghost_appearance.stroke_w,
+                stroke_pattern: ghost_appearance.stroke_pattern,
+                stroke_opacity: ghost_appearance.stroke_opacity,
+                fill_opacity: ghost_appearance.fill_opacity,
             }, cam, pal, styled, method, mut c)
             .Transition => paint_transition(bloodnet.model.Transition {
                 id,
@@ -928,6 +1042,9 @@ priv fn preview(
                 color: ghost_appearance.color,
                 fill: ghost_appearance.fill,
                 stroke_w: ghost_appearance.stroke_w,
+                stroke_pattern: ghost_appearance.stroke_pattern,
+                stroke_opacity: ghost_appearance.stroke_opacity,
+                fill_opacity: ghost_appearance.fill_opacity,
             }, cam, pal, styled, mut c)
         }
     }
@@ -993,10 +1110,10 @@ priv fn preview_ghost_route(
     let points = bloodnet.view.route_anchors(anchors, has_wp, defaults.style, horizontal)
     if points.len() < 2u64 { return }
     let line_w = std.num.max<f32>(0.45, edge_w * cam.zoom)
+    let ink = ink.scale_alpha(if styled { defaults.stroke_opacity } else { 1.0 })
     let st = ui.canvas.StrokeStyle { width: line_w, ink, ..ui.canvas.StrokeStyle.plain(ink) }
-    let path: Vec<ui.canvas.Pt> = []
-    for point in points { path.push(screen(cam, point)) }
-    stroke_path(path, false, st, mut c)
+    let path = screen_arrow_shaft(cam, points, defaults.tip_from, defaults.tip_to, line_w)
+    paint_pattern_path(path, false, st, if styled { defaults.stroke_pattern } else { .Solid }, std.num.max<f32>(1.0, line_w), mut c)
     let tip_len = if styled { tip_mult * world_w } else { bloodnet.model.ARROW_LEN }
     let start = points[0u64]
     let next = points[1u64]
@@ -1034,6 +1151,9 @@ pub fn creation(
             color: appearance.color,
             fill: appearance.fill,
             stroke_w: appearance.stroke_w,
+            stroke_pattern: appearance.stroke_pattern,
+            stroke_opacity: appearance.stroke_opacity,
+            fill_opacity: appearance.fill_opacity,
         }, cam, pal, styled, method, mut c)
         .Transition => paint_transition(bloodnet.model.Transition {
             id,
@@ -1043,6 +1163,9 @@ pub fn creation(
             color: appearance.color,
             fill: appearance.fill,
             stroke_w: appearance.stroke_w,
+            stroke_pattern: appearance.stroke_pattern,
+            stroke_opacity: appearance.stroke_opacity,
+            fill_opacity: appearance.fill_opacity,
         }, cam, pal, styled, mut c)
     }
 }
@@ -1087,6 +1210,18 @@ pub fn paint_grid(t: bloodnet.model.Transform, w: f32, h: f32, pal: bloodnet.vie
     }
 }
 
+priv fn screen_arrow_shaft(t: bloodnet.model.Transform, points: Vec<bloodnet.model.Vec2>, from: bloodnet.model.ArcTip, to: bloodnet.model.ArcTip, width: f32) -> Vec<ui.canvas.Pt> {
+    let path: Vec<ui.canvas.Pt> = []
+    let last = points.len() - 1u64
+    for i in 0..points.len() {
+        let point = if i == 0u64 { bloodnet.view.arrow_shaft_endpoint(points[i], points[1u64], from, width / t.zoom) }
+            else if i == last { bloodnet.view.arrow_shaft_endpoint(points[i], points[last - 1u64], to, width / t.zoom) }
+            else { points[i] }
+        path.push(screen(t, point))
+    }
+    path
+}
+
 /// Draws one arc with the configured arrowhead kinds at both endpoints.
 pub fn paint_arc(
     n: bloodnet.model.Net,
@@ -1100,10 +1235,10 @@ pub fn paint_arc(
     if route.points.len() < 2u64 { return }
     let stroke_w = if styled { a.stroke_w } else { 2.0 }
     let line_w = std.num.max<f32>(0.45, stroke_w * t.zoom)
+    let ink = ink.scale_alpha(if styled { a.stroke_opacity } else { 1.0 })
     let st = ui.canvas.StrokeStyle { width: line_w, ink, ..ui.canvas.StrokeStyle.plain(ink) }
-    let path: Vec<ui.canvas.Pt> = []
-    for point in route.points { path.push(screen(t, point)) }
-    stroke_path(path, false, st, mut c)
+    let path = screen_arrow_shaft(t, route.points, a.tip_from, a.tip_to, line_w)
+    paint_pattern_path(path, false, st, if styled { a.stroke_pattern } else { .Solid }, std.num.max<f32>(1.0, line_w), mut c)
     let start_w = route.points[0]
     let next_w = route.points[1u64]
     let end_w = route.points[route.points.len() - 1u64]
@@ -1441,15 +1576,17 @@ pub fn paint_place(
     let line_w = node_line_width(stroke_setting, t.zoom)
     if place_circular(p, t.zoom) {
         if node_fill_ink(fill_choice, stroke_ink, pal.place_fill) is .Some(fill) {
-            disc(center, rx, fill, mut c)
+            disc(center, rx, fill.scale_alpha(if styled { p.fill_opacity } else { 1.0 }), mut c)
         }
         if line_w > 0.0 {
-            let st = ui.canvas.StrokeStyle { width: line_w, ink: stroke_ink }
-            c.arc(center, rx, 0.0, 6.283185307179586, st)
+            let st = ui.canvas.StrokeStyle { width: line_w, ink: stroke_ink.scale_alpha(if styled { p.stroke_opacity } else { 1.0 }) }
+            if styled && p.stroke_pattern != .Solid {
+                paint_pattern_ellipse(center, rx, rx, t.rotation, st, p.stroke_pattern, mut c)
+            } else { c.arc(center, rx, 0.0, 6.283185307179586, st) }
         }
     } else {
         if node_fill_ink(fill_choice, stroke_ink, pal.place_fill) is .Some(fill) {
-            paint_ellipse_fill(p, t, fill, method, mut c)
+            paint_ellipse_fill(p, t, fill.scale_alpha(if styled { p.fill_opacity } else { 1.0 }), method, mut c)
         }
         paint_place_outline(p, t, pal, styled, mut c)
     }
@@ -1469,8 +1606,10 @@ priv fn paint_place_outline(
     let stroke_setting = if styled { p.stroke_w } else { bloodnet.model.NODE_STROKE_DEFAULT }
     let line_w = node_line_width(stroke_setting, t.zoom)
     if !(line_w > 0.0) { return }
-    let st = ui.canvas.StrokeStyle { width: line_w, ink }
-    ellipse_ring(center, rx, ry, t.rotation, st, mut c)
+    let st = ui.canvas.StrokeStyle { width: line_w, ink: ink.scale_alpha(if styled { p.stroke_opacity } else { 1.0 }) }
+    if styled && p.stroke_pattern != .Solid {
+        paint_pattern_ellipse(center, rx, ry, t.rotation, st, p.stroke_pattern, mut c)
+    } else { ellipse_ring(center, rx, ry, t.rotation, st, mut c) }
 }
 
 /// Fills an ellipse with the selected method: a triangle fan whose vertex count matches the
@@ -1618,18 +1757,18 @@ pub fn paint_transition(
     let ink = if styled { element_ink(tr.color, pal.ink) } else { pal.ink }
     let fill_choice = if styled { tr.fill } else { bloodnet.model.FILL_DEFAULT }
     if node_fill_ink(fill_choice, ink, pal.transition_fill) is .Some(fill) {
-        c.line(start, end, ui.canvas.StrokeStyle { width: hh * 2.0 * t.zoom, ink: fill })
+        c.line(start, end, ui.canvas.StrokeStyle { width: hh * 2.0 * t.zoom, ink: fill.scale_alpha(if styled { tr.fill_opacity } else { 1.0 }) })
     }
     let stroke_setting = if styled { tr.stroke_w } else { bloodnet.model.NODE_STROKE_DEFAULT }
     let line_w = node_line_width(stroke_setting, t.zoom)
     if !(line_w > 0.0) { return }
-    let st = ui.canvas.StrokeStyle { width: line_w, ink }
+    let st = ui.canvas.StrokeStyle { width: line_w, ink: ink.scale_alpha(if styled { tr.stroke_opacity } else { 1.0 }) }
     let path: Vec<ui.canvas.Pt> = []
     path.push(a)
     path.push(b)
     path.push(c1)
     path.push(d)
-    stroke_path(path, true, st, mut c)
+    paint_pattern_path(path, true, st, if styled { tr.stroke_pattern } else { .Solid }, std.num.max<f32>(1.0, line_w), mut c)
 }
 
 /// Screen-space top-center anchor for a node's label (for the view's absolute labels).

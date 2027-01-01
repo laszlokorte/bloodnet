@@ -128,10 +128,17 @@ fn push_inscription(
     out.push("</text>")
 }
 
+fn dash_attributes(pattern: bloodnet.model.StrokePattern, width: f32) -> str {
+    if pattern == .Solid { return "" }
+    let d = pattern.intervals()
+    " stroke-dasharray=\"${num(d[0u64] * width)} ${num(d[1u64] * width)} ${num(d[2u64] * width)} ${num(d[3u64] * width)}\""
+}
+
 fn push_arrowhead(
     mut out: str,
     hex: str,
     width: f32,
+    opacity: f32,
     endpoint: bloodnet.model.Vec2,
     neighbor: bloodnet.model.Vec2,
     kind: bloodnet.model.ArcTip,
@@ -140,7 +147,7 @@ fn push_arrowhead(
     for tip_pos in bloodnet.view.endpoint_arrow_tips(endpoint, neighbor, kind, tip_len) {
         let dir = bloodnet.model.Vec2.new(tip_pos.x - neighbor.x, tip_pos.y - neighbor.y)
         let ar = bloodnet.view.Arrow.sized(tip_pos, dir, tip_len)
-        out.push("<polyline points=\"${num(ar.left.x)},${num(ar.left.y)} ${num(ar.tip.x)},${num(ar.tip.y)} ${num(ar.right.x)},${num(ar.right.y)}\" fill=\"none\" stroke=\"${hex}\" stroke-width=\"${num(width)}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>")
+        out.push("<polyline points=\"${num(ar.left.x)},${num(ar.left.y)} ${num(ar.tip.x)},${num(ar.tip.y)} ${num(ar.right.x)},${num(ar.right.y)}\" fill=\"none\" stroke=\"${hex}\" stroke-width=\"${num(width)}\" stroke-opacity=\"${num(opacity)}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>")
     }
 }
 
@@ -153,14 +160,17 @@ fn push_arc(
     if route.points.len() < 2u64 { return }
     let hex = element_hex(a.color, bloodnet.theme.ink2_hex())
     let width = std.num.max<f32>(a.stroke_w, 0.1)
-    out.push("<polyline points=\"${route_points(route.points)}\" fill=\"none\" stroke=\"${hex}\" stroke-width=\"${num(width)}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>")
     let start_w = route.points[0]
     let next_w = route.points[1u64]
     let end_w = route.points[route.points.len() - 1u64]
     let prev_w = route.points[route.points.len() - 2u64]
+    let shaft = route.points.clone()
+    shaft[0u64] = bloodnet.view.arrow_shaft_endpoint(start_w, next_w, a.tip_from, width)
+    shaft[shaft.len() - 1u64] = bloodnet.view.arrow_shaft_endpoint(end_w, prev_w, a.tip_to, width)
+    out.push("<polyline points=\"${route_points(shaft)}\" fill=\"none\" stroke=\"${hex}\" stroke-width=\"${num(width)}\" stroke-opacity=\"${num(a.stroke_opacity)}\"${dash_attributes(a.stroke_pattern, width)} stroke-linecap=\"round\" stroke-linejoin=\"round\"/>")
     let tip_len = std.num.max<f32>(bloodnet.model.Arc.tip_length(a), 0.1)
-    push_arrowhead(mut out, hex, width, end_w, prev_w, a.tip_to, tip_len)
-    push_arrowhead(mut out, hex, width, start_w, next_w, a.tip_from, tip_len)
+    push_arrowhead(mut out, hex, width, a.stroke_opacity, end_w, prev_w, a.tip_to, tip_len)
+    push_arrowhead(mut out, hex, width, a.stroke_opacity, start_w, next_w, a.tip_from, tip_len)
 }
 
 /// Renders the whole drawing as a standalone SVG document.
@@ -237,11 +247,11 @@ pub fn render(n: bloodnet.model.Net) -> str {
         } else if n.find_place(id) is .Some(p) {
             let stroke = element_hex(p.color, bloodnet.theme.ink_hex())
             let fill = node_fill(p.fill, stroke, bloodnet.theme.surface2_hex())
-            out.push("<ellipse cx=\"${num(p.pos.x)}\" cy=\"${num(p.pos.y)}\" rx=\"${num(p.half_w)}\" ry=\"${num(p.half_h)}\" fill=\"${fill}\" stroke=\"${stroke}\" stroke-width=\"${num(p.stroke_w)}\"/>")
+            out.push("<ellipse cx=\"${num(p.pos.x)}\" cy=\"${num(p.pos.y)}\" rx=\"${num(p.half_w)}\" ry=\"${num(p.half_h)}\" fill=\"${fill}\" stroke=\"${stroke}\" stroke-width=\"${num(p.stroke_w)}\" stroke-opacity=\"${num(p.stroke_opacity)}\" fill-opacity=\"${num(p.fill_opacity)}\"${dash_attributes(p.stroke_pattern, p.stroke_w)}/>")
         } else if n.find_transition(id) is .Some(t) {
             let stroke = element_hex(t.color, bloodnet.theme.ink_hex())
             let fill = node_fill(t.fill, stroke, bloodnet.theme.surface2_hex())
-            out.push("<rect x=\"${num(t.pos.x - t.half_w)}\" y=\"${num(t.pos.y - t.half_h)}\" width=\"${num(t.half_w * 2.0)}\" height=\"${num(t.half_h * 2.0)}\" fill=\"${fill}\" stroke=\"${stroke}\" stroke-width=\"${num(t.stroke_w)}\"/>")
+            out.push("<rect x=\"${num(t.pos.x - t.half_w)}\" y=\"${num(t.pos.y - t.half_h)}\" width=\"${num(t.half_w * 2.0)}\" height=\"${num(t.half_h * 2.0)}\" fill=\"${fill}\" stroke=\"${stroke}\" stroke-width=\"${num(t.stroke_w)}\" stroke-opacity=\"${num(t.stroke_opacity)}\" fill-opacity=\"${num(t.fill_opacity)}\"${dash_attributes(t.stroke_pattern, t.stroke_w)}/>")
         }
     }
     for annotation in n.annotations {

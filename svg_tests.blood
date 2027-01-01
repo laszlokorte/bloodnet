@@ -91,3 +91,33 @@ test "svg export respects node fill choices and default colors" {
     assert svg.contains("fill=\"none\"")
     assert svg.contains("fill=\"#ff9a4d\"")
 }
+
+
+test "SVG exports stroke patterns and independent opacity" {
+    let n = bloodnet.model.Net.new()
+    let p = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let t = n.add_transition(bloodnet.model.Vec2.new(200.0, 0.0))
+    let a = n.add_arc(p, t) ?? bloodnet.model.NodeId.new(0u64)
+    assert n.set_stroke_pattern(p, .Dashed)
+    assert n.set_stroke_opacity(p, 0.5)
+    assert n.set_fill_opacity(p, 0.25)
+    assert n.set_stroke_pattern(a, .DashDotted)
+    assert n.set_stroke_opacity(a, 0.75)
+    let svg = bloodnet.svg.render(n)
+    assert svg.contains("stroke-opacity=\"0.5\" fill-opacity=\"0.25\" stroke-dasharray=")
+    assert svg.contains("stroke-opacity=\"0.75\" stroke-dasharray=")
+    assert svg.contains("stroke-opacity=\"0.75\" stroke-linecap=")
+}
+
+
+test "arrow shaft inset preserves bare and short endpoints" {
+    let tip = bloodnet.model.Vec2.new(10.0, 5.0)
+    let prev = bloodnet.model.Vec2.new(0.0, 5.0)
+    assert bloodnet.view.arrow_shaft_endpoint(tip, prev, .NoTip, 2.0) == tip
+    assert bloodnet.view.arrow_shaft_endpoint(tip, prev, .Single, 2.0) == bloodnet.model.Vec2.new(9.0, 5.0)
+    assert bloodnet.view.arrow_shaft_endpoint(tip, prev, .Double, 2.0) == bloodnet.model.Vec2.new(9.0, 5.0)
+    let short = bloodnet.model.Vec2.new(9.0, 5.0)
+    let end = bloodnet.view.arrow_shaft_endpoint(tip, short, .Single, 20.0)
+    let start = bloodnet.view.arrow_shaft_endpoint(short, tip, .Single, 20.0)
+    assert start.x < end.x && end.x < tip.x
+}

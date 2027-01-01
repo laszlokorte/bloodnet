@@ -44,6 +44,29 @@ test "reverse marquee and ctrl box toggle node centers once" {
     assert s.undo.is_empty()
 }
 
+test "box selection hits crossing edge routes without selecting their endpoints" {
+    let s = bloodnet.app.State.new()
+    s.show_minimap = false
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(400.0, 100.0))
+    let .Some(edge) = s.net.add_arc(p, t) else { assert false; return }
+    down(mut s, 345.0, 80.0, false)
+    up(mut s, 325.0, 120.0)
+    assert s.selected_ids().len() == 1u64 && s.selection == .Some(edge)
+    down(mut s, 325.0, 80.0, true)
+    up(mut s, 345.0, 120.0)
+    assert s.selected_ids().is_empty()
+
+    let _ = s.net.insert_waypoint(edge, 0u64, bloodnet.model.Vec2.new(180.0, 220.0))
+    let _ = s.net.insert_waypoint(edge, 1u64, bloodnet.model.Vec2.new(320.0, 220.0))
+    down(mut s, 230.0, 140.0, false)
+    up(mut s, 270.0, 180.0)
+    assert s.selected_ids().is_empty()
+    down(mut s, 230.0, 200.0, false)
+    up(mut s, 270.0, 240.0)
+    assert s.selected_ids().len() == 1u64 && s.selection == .Some(edge)
+}
+
 test "group drag translates a selected arc's waypoints when both endpoints move" {
     let s = bloodnet.app.State.new()
     s.vp_w = 800.0
@@ -84,11 +107,11 @@ test "snapped group drag and delete each own one checkpoint" {
     assert s.undo.len() == 2
     assert s.net.places.is_empty() && s.net.transitions.is_empty() && s.net.arcs.is_empty()
     s.undo_step()
-    assert s.selected_ids().len() == 2 && s.net.arcs.len() == 1
+    assert s.selected_ids().len() == 3 && s.net.arcs.len() == 1
     s.undo_step()
     assert s.net.node_pos(t) == .Some(bloodnet.model.Vec2.new(213.0, 100.0))
     s.redo_step()
-    assert s.selected_ids().len() == 2
+    assert s.selected_ids().len() == 3
 }
 
 test "snap placement uses world coordinates and defaults off" {
@@ -153,12 +176,15 @@ test "node tool options set initial appearance for new places and transitions" {
     send(mut s, .SetNodeToolColor { kind: .Place, color: 4u8 })
     send(mut s, .SetNodeToolFill { kind: .Place, fill: bloodnet.model.FILL_NONE })
     send(mut s, .SetNodeToolStrokeWidth { kind: .Place, width: 6.5 })
+    send(mut s, .SetStrokePattern { scope: .NodeTool(.Place), pattern: .Dashed })
+    send(mut s, .SetOpacity { scope: .NodeTool(.Place), fill: true, value: 0.35 })
     s.tool = bloodnet.app.Tool.Place
     down(mut s, 100.0, 100.0, false)
     up(mut s, 100.0, 100.0)
     let place = s.net.places[0u64]
     assert place.color == 4u8 && place.fill == bloodnet.model.FILL_NONE
     assert (place.stroke_w - 6.5).abs() < 0.001
+    assert place.stroke_pattern == .Dashed && place.fill_opacity == 0.35
     send(mut s, .SetNodeToolColor { kind: .Transition, color: 7u8 })
     send(mut s, .SetNodeToolFill { kind: .Transition, fill: bloodnet.model.FILL_COLOR_BASE + 2u8 })
     send(mut s, .SetNodeToolStrokeWidth { kind: .Transition, width: 3.5 })
@@ -1004,20 +1030,22 @@ test "arc tool selects on click and toggles without creating history" {
 }
 
 
-test "wheel down moves content up and wheel up moves it back" {
+test "wheel direction pans the canvas opposite to the viewport scroll" {
     let s = bloodnet.app.State.new()
     bloodnet.app.on_wheel(mut s, 100.0, 100.0, 0.0, 30.0, nmods())
     assert s.cam.pan_y == -30.0
     bloodnet.app.on_wheel(mut s, 100.0, 100.0, 0.0, -30.0, nmods())
     assert s.cam.pan_y == 0.0
+    bloodnet.app.on_wheel(mut s, 100.0, 100.0, 25.0, 0.0, nmods())
+    assert s.cam.pan_x == -25.0
 }
 
 test "shift wheel pans horizontally with either host axis" {
     let s = bloodnet.app.State.new()
     bloodnet.app.on_wheel(mut s, 100.0, 100.0, 0.0, 30.0, mods(true))
-    assert s.cam.pan_x == 30.0 && s.cam.pan_y == 0.0
+    assert s.cam.pan_x == -30.0 && s.cam.pan_y == 0.0
     bloodnet.app.on_wheel(mut s, 100.0, 100.0, -20.0, 0.0, mods(true))
-    assert s.cam.pan_x == 10.0 && s.cam.pan_y == 0.0
+    assert s.cam.pan_x == -10.0 && s.cam.pan_y == 0.0
 }
 
 test "minimap keeps padding around the fitted document bounds" {
@@ -1776,6 +1804,7 @@ test "polar zoom turns clockwise out, counterclockwise in, and ignores small rad
     bloodnet.app.on_move(mut s, 370.7107, 370.7107)
     let clockwise = s.cam.zoom
     assert clockwise < 1.0
+    assert bloodnet.app.polar_zoom_angle(clockwise) > bloodnet.app.polar_zoom_angle(1.0)
     let .Some((px, py, _, _, factor)) = s.polar_zoom() else { assert false; return }
     assert px == 300.0 && py == 300.0 && (factor - clockwise).abs() < 0.0001
     bloodnet.app.on_move(mut s, 300.0, 400.0)
@@ -1788,6 +1817,7 @@ test "polar zoom turns clockwise out, counterclockwise in, and ignores small rad
     bloodnet.app.on_move(mut s, 400.0, 300.0)
     bloodnet.app.on_move(mut s, 370.7107, 229.2893)
     assert s.cam.zoom > 1.0
+    assert bloodnet.app.polar_zoom_angle(s.cam.zoom) < bloodnet.app.polar_zoom_angle(1.0)
     up(mut s, 370.7107, 229.2893)
     s.cam = bloodnet.model.Transform.identity()
     down(mut s, 300.0, 300.0, false)
@@ -4030,4 +4060,68 @@ test "built-in examples carry realigned inscriptions and fitted label sides" {
         assert !s.fit_selected_label_sides()
         assert bloodnet.validate.warnings(s.net).is_empty()
     }
+}
+
+
+test "selection stroke patterns and opacity slider edits are undoable" {
+    let s = bloodnet.app.State.new()
+    let p = s.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    s.select(.Some(p))
+    send(mut s, .SetStrokePattern { scope: .Nodes, pattern: .DashDotted })
+    let target = bloodnet.app.AdjustTarget.Opacity { scope: .Nodes, fill: false }
+    send(mut s, .AdjustDrag { target, phase: .Start, value: 1.0, dx: 0.0 })
+    send(mut s, .AdjustDrag { target, phase: .Move, value: 1.0, dx: 60.0 })
+    send(mut s, .AdjustDrag { target, phase: .End, value: 1.0, dx: 60.0 })
+    assert s.net.places[0u64].stroke_pattern == .DashDotted
+    assert s.net.places[0u64].stroke_opacity == 0.5 && s.net.places[0u64].fill_opacity == 1.0
+    s.undo_step()
+    assert s.net.places[0u64].stroke_opacity == 1.0
+    s.undo_step()
+    assert s.net.places[0u64].stroke_pattern == .Solid
+}
+
+test "plain east and west label anchors clear wide nodes" {
+    let n = bloodnet.model.Net.new()
+    let p = n.add_sized_place(bloodnet.model.Vec2.new(100.0, 100.0), 80.0, 20.0)
+    let t = n.add_sized_transition(bloodnet.model.Vec2.new(300.0, 100.0), 70.0, 15.0)
+    let cam = bloodnet.model.Transform.identity()
+    let _ = n.set_label_side(p, .East)
+    let _ = n.set_label_side(t, .West)
+    assert bloodnet.view.label_screen(n, cam, p, false) == .Some((200.0, 90.0))
+    assert bloodnet.view.label_screen(n, cam, t, false) == .Some((210.0, 90.0))
+    for id in [p, t] {
+        n.set_label(id, "Node label")
+        let _ = n.add_inscription(id, 0.0, 0.0)
+        let _ = n.add_inscription(id, 0.0, 0.0)
+        let _ = n.set_inscription_text(id, 0u64, "a")
+        let _ = n.set_inscription_text(id, 1u64, "longer")
+        let layout = bloodnet.view.inscription_layout(n, cam, id, bloodnet.view.InscriptionView { styled: false, label_visible: true })
+        assert layout.len() == 2u64 && layout[1u64].y > layout[0u64].y
+        if id == p {
+            assert layout[0u64].x == 200.0 && layout[1u64].x == 200.0
+        } else {
+            for i in 0..2u64 {
+                let .Some(ins) = n.inscription_at(id, i) else { assert false; return }
+                assert (layout[i].x + bloodnet.view.inscription_glyph_width(ins, false) - 210.0).abs() < 0.01
+            }
+        }
+    }
+}
+
+test "plain north inscriptions stack above the label" {
+    let n = bloodnet.model.Net.new()
+    let id = n.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    n.set_label(id, "North")
+    let _ = n.set_label_side(id, .North)
+    let _ = n.add_inscription(id, 0.0, 0.0)
+    let _ = n.add_inscription(id, 0.0, 0.0)
+    let _ = n.set_inscription_text(id, 0u64, "First")
+    let _ = n.set_inscription_text(id, 1u64, "Second")
+    let cam = bloodnet.model.Transform.identity()
+    let .Some((_, label_top)) = bloodnet.view.label_screen(n, cam, id, false) else { assert false; return }
+    let shown = bloodnet.view.inscription_layout(n, cam, id, bloodnet.view.InscriptionView { styled: false, label_visible: true })
+    assert shown.len() == 2u64
+    assert shown[1u64].y - shown[0u64].y == 18.0 && shown[1u64].y + 9.0 == label_top - 6.0
+    let hidden = bloodnet.view.inscription_layout(n, cam, id, bloodnet.view.InscriptionView { styled: false, label_visible: false })
+    assert hidden[1u64].y + 9.0 == label_top + 16.0
 }

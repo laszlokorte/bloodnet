@@ -148,46 +148,47 @@ priv fn topbar_brand(s: bloodnet.app.State, vp_w: f32, mut v: ui.View<bloodnet.a
             |ix| bloodnet.app.Msg.LoadExample { which: ix.to_u8() },
         )
     }
+    bloodnet.tooltip("Load an example drawing", mut v)
 }
 
 priv fn topbar_file(s: bloodnet.app.State, side: f32, mut v: ui.View<bloodnet.app.Msg>) {
     let grp = v.style(bloodnet.theme.topbar_group_style())
     v.row("grp_file", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center, style: grp }) { mut v =>
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_open_json", "Open JSON", .FileOpen)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_save_json", "Save JSON", .FileSave)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_export_svg", "Export SVG", .FileSvg)
+        toolbar_button(s, mut v, side, 0.0, 0.0, "b_open_json", "Open JSON", .FileOpen)
+        toolbar_button(s, mut v, side, 0.0, 0.0, "b_save_json", "Save JSON", .FileSave)
+        toolbar_button(s, mut v, side, 0.0, 0.0, "b_export_svg", "Export SVG", .FileSvg)
     }
 }
 
 priv fn topbar_clip(s: bloodnet.app.State, side: f32, mut v: ui.View<bloodnet.app.Msg>) {
     let grp = v.style(bloodnet.theme.topbar_group_style())
     v.row("grp_clip", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center, style: grp }) { mut v =>
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_cut", "Cut · Ctrl/Cmd+X", .Cut)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_copy", "Copy · Ctrl/Cmd+C", .Copy)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_paste", "Paste relabel · Ctrl/Cmd+V", .PasteRelabel)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_paste_keep", "Paste keep labels · Ctrl/Cmd+Shift+V", .PasteKeep)
+        toolbar_button(s, mut v, side, 0.0, 0.0, "b_cut", "Cut · Ctrl/Cmd+X", .Cut)
+        toolbar_button(s, mut v, side, 0.0, 0.0, "b_copy", "Copy · Ctrl/Cmd+C", .Copy)
+        toolbar_button(s, mut v, side, 0.0, 0.0, "b_paste", "Paste relabel · Ctrl/Cmd+V", .PasteRelabel)
+        toolbar_button(s, mut v, side, 0.0, 0.0, "b_paste_keep", "Paste keep labels · Ctrl/Cmd+Shift+V", .PasteKeep)
     }
 }
 
 priv fn topbar_hist(s: bloodnet.app.State, side: f32, mut v: ui.View<bloodnet.app.Msg>) {
     let grp = v.style(bloodnet.theme.topbar_group_style())
     v.row("grp_hist", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center, style: grp }) { mut v =>
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_undo", "Undo", .Undo)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_redo", "Redo", .Redo)
+        toolbar_button(s, mut v, side, 0.0, 0.0, "b_undo", "Undo", .Undo)
+        toolbar_button(s, mut v, side, 0.0, 0.0, "b_redo", "Redo", .Redo)
     }
 }
 
 priv fn topbar_view(s: bloodnet.app.State, side: f32, mut v: ui.View<bloodnet.app.Msg>) {
     let grp = v.style(bloodnet.theme.topbar_group_style())
     v.row("grp_view", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center, style: grp }) { mut v =>
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_grid", "Hide grid", .Grid)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_snap", "Snap to grid", .Snap)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_labels", "Hide labels", .Labels)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_inscriptions", "Hide inscriptions", .Inscriptions)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_annotations", "Hide annotations", .Annotations)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_warnings", "Hide warnings", .Warnings)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_minimap", "Show minimap", .Minimap)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_styles", "Ignore styles", .Styles)
+        toolbar_button(s, mut v, side, 0.0, 0.0, "b_grid", "Hide grid", .Grid)
+        toolbar_button(s, mut v, side, 0.0, 0.0, "b_snap", "Snap to grid", .Snap)
+        toolbar_button(s, mut v, side, 0.0, 0.0, "b_labels", "Hide labels", .Labels)
+        toolbar_button(s, mut v, side, 0.0, 0.0, "b_inscriptions", "Hide inscriptions", .Inscriptions)
+        toolbar_button(s, mut v, side, 0.0, 0.0, "b_annotations", "Hide annotations", .Annotations)
+        toolbar_button(s, mut v, side, 0.0, 0.0, "b_warnings", "Hide warnings", .Warnings)
+        toolbar_button(s, mut v, side, 0.0, 0.0, "b_minimap", "Show minimap", .Minimap)
+        toolbar_button(s, mut v, side, 0.0, 0.0, "b_styles", "Ignore styles", .Styles)
     }
 }
 
@@ -196,84 +197,106 @@ priv fn topbar_layout(s: bloodnet.app.State, side: f32, mut v: ui.View<bloodnet.
     v.row("grp_layout", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center, style: grp }) { mut v =>
         let layout_icon = if s.layout_playing && !s.layout_realign { ToolbarIcon.LayoutPause } else { ToolbarIcon.Layout }
         let layout_ins_icon = if s.layout_playing && s.layout_realign { ToolbarIcon.LayoutInscriptionsPause } else { ToolbarIcon.LayoutInscriptions }
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_layout", "Auto layout", layout_icon)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_layout_inscriptions", "Auto layout + realign inscriptions", layout_ins_icon)
+        toolbar_button(s, mut v, side, 0.0, 0.0, "b_layout", "Auto layout", layout_icon)
+        toolbar_button(s, mut v, side, 0.0, 0.0, "b_layout_inscriptions", "Auto layout + realign inscriptions", layout_ins_icon)
     }
 }
 
 priv fn topbar_sel(s: bloodnet.app.State, side: f32, mut v: ui.View<bloodnet.app.Msg>) {
     let grp = v.style(bloodnet.theme.topbar_group_style())
     v.row("grp_sel", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center, style: grp }) { mut v =>
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_hull", "Select undirected transitive hull", .Hull)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_hull_forward", "Select forward transitive hull", .HullForward)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_hull_backward", "Select backward transitive hull", .HullBackward)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_add_neighbors", "Add neighbors to selection", .NeighborsAdd)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_add_forward", "Add forward neighbors", .ForwardAdd)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_add_backward", "Add backward neighbors", .BackwardAdd)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_replace_neighbors", "Replace selection with neighbors", .NeighborsReplace)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_replace_forward", "Replace selection with forward neighbors", .ForwardReplace)
-        toolbar_button(s, mut v, side, 0.0, 0.0, false, "b_replace_backward", "Replace selection with backward neighbors", .BackwardReplace)
+        toolbar_button(s, mut v, side, 0.0, 0.0, "b_hull", "Select undirected transitive hull", .Hull)
+        toolbar_button(s, mut v, side, 0.0, 0.0, "b_hull_forward", "Select forward transitive hull", .HullForward)
+        toolbar_button(s, mut v, side, 0.0, 0.0, "b_hull_backward", "Select backward transitive hull", .HullBackward)
+        toolbar_button(s, mut v, side, 0.0, 0.0, "b_add_neighbors", "Add neighbors to selection", .NeighborsAdd)
+        toolbar_button(s, mut v, side, 0.0, 0.0, "b_add_forward", "Add forward neighbors", .ForwardAdd)
+        toolbar_button(s, mut v, side, 0.0, 0.0, "b_add_backward", "Add backward neighbors", .BackwardAdd)
+        toolbar_button(s, mut v, side, 0.0, 0.0, "b_replace_neighbors", "Replace selection with neighbors", .NeighborsReplace)
+        toolbar_button(s, mut v, side, 0.0, 0.0, "b_replace_forward", "Replace selection with forward neighbors", .ForwardReplace)
+        toolbar_button(s, mut v, side, 0.0, 0.0, "b_replace_backward", "Replace selection with backward neighbors", .BackwardReplace)
     }
 }
 
 /// Floating tool-options bar shown in the top-left canvas area for tools that have options.
 pub fn tool_options(s: bloodnet.app.State, mut v: ui.View<bloodnet.app.Msg>) {
     if s.tool == bloodnet.app.Tool.Annotate {
-        let panel = v.style(bloodnet.theme.tool_options_style())
-        v.row("tool_options", ui.Box { w: .Fixed { pt: bloodnet.app.TOOL_OPTIONS_ANNOTATE_W }, h: .Fixed { pt: bloodnet.app.TOOL_OPTIONS_H }, gap: 8.0, align: .Center, style: panel }) { mut v =>
-            let title = v.style(ui.Style { color: .Some(bloodnet.theme.ink2()), font: bloodnet.theme.font_label(12.0) })
-            v.text("title", "Scribble", title)
-            v.row("colors", ui.Box { gap: 4.0, align: .Center }) { mut v =>
-                for i in 0..10u64 {
-                    let index = i.to_u8()
-                    let selected = index == s.annotation_color
-                    let sw = ui.Style {
-                        bg: .Some(bloodnet.theme.palette_color(index))
-                        hover_bg: .Some(bloodnet.theme.palette_color(index))
-                        pressed_bg: .Some(bloodnet.theme.palette_color(index))
-                        border_w: if selected { 2.0 } else { 1.0 }
-                        border: .Some(if selected { bloodnet.theme.ink() } else { bloodnet.theme.rule() })
-                        hover_border: .Some(bloodnet.theme.ink())
-                        pressed_border: .Some(bloodnet.theme.ink())
-                        radius: 4.0
-                        pad: ui.Insets.zero()
-                        font: ui.Font.sized(0.0, 0u8)
+        let font = bloodnet.theme.font_label(12.0)
+        let title_width = std.f32.ceil(v.measure_text("Scribble", font))
+        let palette_width = title_width + TOOL_CAPTION_GAP + swatch_row_width(10.0)
+        options_strip(mut v, [palette_width, TOOL_WIDTH_BUTTON, 36.0, 36.0]) { mut v, index =>
+            match index {
+                0u64 => {
+                    v.row("palette", ui.Box { w: .Fixed { pt: palette_width }, gap: TOOL_CAPTION_GAP, align: .Center }) { mut v =>
+                        let title = v.style(ui.Style { color: .Some(bloodnet.theme.ink2()), font })
+                        v.text_box("title", "Scribble", .Fixed { pt: title_width }, .Hug, title)
+                        v.row("colors", ui.Box { gap: TOOL_SWATCH_GAP, align: .Center }) { mut v =>
+                            for i in 0..10u64 {
+                                let index = i.to_u8()
+                                let selected = index == s.annotation_color
+                                let sw = ui.Style {
+                                    bg: .Some(bloodnet.theme.palette_color(index))
+                                    hover_bg: .Some(bloodnet.theme.palette_color(index))
+                                    pressed_bg: .Some(bloodnet.theme.palette_color(index))
+                                    border_w: if selected { 2.0 } else { 1.0 }
+                                    border: .Some(if selected { bloodnet.theme.ink() } else { bloodnet.theme.rule() })
+                                    hover_border: .Some(bloodnet.theme.ink())
+                                    pressed_border: .Some(bloodnet.theme.ink())
+                                    radius: 4.0
+                                    pad: ui.Insets.zero()
+                                    font: ui.Font.sized(0.0, 0u8)
+                                }
+                                let swatch = v.style(sw)
+                                v.button_box("a${index}", "${bloodnet.theme.palette_name(index)} ink", .Fixed { pt: 16.0 }, .Fixed { pt: 16.0 }, swatch, bloodnet.app.Msg.SetAnnotationColor { color: index })
+                                bloodnet.tooltip("${bloodnet.theme.palette_name(index)} ink", mut v)
+                            }
+                        }
                     }
-                    let swatch = v.style(sw)
-                    v.button_box("a${index}", "Scribble color ${index}", .Fixed { pt: 16.0 }, .Fixed { pt: 16.0 }, swatch, bloodnet.app.Msg.SetAnnotationColor { color: index })
                 }
+                1u64 => { slider_toggle(s, "width", "Width", bloodnet.one_decimal(s.annotation_stroke_width), .AnnotationWidth, TOOL_WIDTH_BUTTON, mut v) }
+                2u64 => { toolbar_button(s, mut v, 36.0, 0.0, 0.0, "b_annotation_zoom", "Adjust stroke width to zoom level", .AnnotationZoomWidth) }
+                _ => { toolbar_button(s, mut v, 36.0, 0.0, 0.0, "b_clear_annotations", "Clear annotations", .ClearAnnotations) }
             }
-            v.row("width_control", ui.Box { gap: 4.0, align: .Center }) { mut v =>
-                v.text("caption", "Width", title)
-                bloodnet.centered_slider("width_slider", "Stroke width", s.annotation_stroke_width, .AnnotationWidth, 96.0, true, mut v)
-                let readout = v.style(ui.Style { color: .Some(bloodnet.theme.ink_body()), font: bloodnet.theme.font_label(12.0) })
-                v.text("value", bloodnet.one_decimal(s.annotation_stroke_width), readout)
-            }
-            toolbar_button(s, mut v, 36.0, 0.0, 0.0, false, "b_annotation_zoom", "Adjust stroke width to zoom level", .AnnotationZoomWidth)
-            toolbar_button(s, mut v, 36.0, 0.0, 0.0, false, "b_clear_annotations", "Clear annotations", .ClearAnnotations)
+        }
+        if s.tool_slider_menu == .Some(.AnnotationWidth) {
+            slider_popup(s, |mut v| {
+                popup_slider("width", "Stroke width", s.annotation_stroke_width, .AnnotationWidth, true, mut v)
+            }, mut v)
         }
     } else if s.tool == bloodnet.app.Tool.Place || s.tool == bloodnet.app.Tool.Transition {
         let kind = if s.tool == bloodnet.app.Tool.Place { bloodnet.model.NodeKind.Place } else { bloodnet.model.NodeKind.Transition }
-        tool_node_options(kind, bloodnet.app.State.node_tool_appearance(s, kind), s.show_styles, mut v)
+        tool_node_options(s, kind, bloodnet.app.State.node_tool_appearance(s, kind), mut v)
     } else if s.tool == bloodnet.app.Tool.Arc {
         tool_arc_options(s, mut v)
     } else if s.tool == bloodnet.app.Tool.Select {
         let panel = v.style(bloodnet.theme.tool_options_style())
-        v.row("tool_options", ui.Box { w: .Fixed { pt: bloodnet.app.TOOL_OPTIONS_SELECT_W }, h: .Fixed { pt: bloodnet.app.TOOL_OPTIONS_H }, gap: 8.0, align: .Center, style: panel }) { mut v =>
+        v.row("tool_options", ui.Box { w: .Hug, h: .Fixed { pt: bloodnet.app.TOOL_OPTIONS_H }, gap: 8.0, align: .Center, style: panel }) { mut v =>
             let title = v.style(ui.Style { color: .Some(bloodnet.theme.ink2()), font: bloodnet.theme.font_label(12.0) })
             v.text("title", "Select", title)
-            toolbar_button(s, mut v, 36.0, 0.0, 0.0, false, "b_resize_handles", "Resize handles", .ResizeHandles)
-            toolbar_button(s, mut v, 36.0, 0.0, 0.0, false, "b_connector_socket", "Connector socket", .ConnectorSocket)
-            toolbar_button(s, mut v, 36.0, 0.0, 0.0, false, "b_waypoints", "Waypoints", .Waypoints)
+            toolbar_button(s, mut v, 36.0, 0.0, 0.0, "b_resize_handles", "Resize handles", .ResizeHandles)
+            toolbar_button(s, mut v, 36.0, 0.0, 0.0, "b_connector_socket", "Connector socket", .ConnectorSocket)
+            toolbar_button(s, mut v, 36.0, 0.0, 0.0, "b_waypoints", "Waypoints", .Waypoints)
         }
     }
 }
 
-priv const TOOL_OPTION_CONTROL_H: f32 = 38.0
-priv const TOOL_SWATCH_PT: f32 = 14.0
+priv const TOOL_SWATCH_PT: f32 = 16.0
 priv const TOOL_SWATCH_GAP: f32 = 3.0
-priv const TOOL_SEGMENT_W: f32 = 78.0
-priv const TOOL_EDGE_SLIDER_W: f32 = 76.0
+priv const TOOL_GROUP_GAP: f32 = 10.0
+priv const TOOL_SEGMENT_W: f32 = 66.0
+priv const TOOL_PATTERN_W: f32 = 88.0
+priv const TOOL_SLIDER_W: f32 = 132.0
+priv const TOOL_CAPTION_GAP: f32 = 6.0
+priv const TOOL_WIDTH_BUTTON: f32 = 92.0
+priv const TOOL_STROKE_OPACITY_BUTTON: f32 = 100.0
+priv const TOOL_FINAL_BUTTON: f32 = 86.0
+priv const TOOL_METRIC_GAP: f32 = 4.0
+priv const TOOL_METRICS_W: f32 = TOOL_WIDTH_BUTTON + TOOL_STROKE_OPACITY_BUTTON + TOOL_FINAL_BUTTON + 2.0 * TOOL_METRIC_GAP
+
+priv fn swatch_row_width(count: f32) -> f32 { count * TOOL_SWATCH_PT + (count - 1.0) * TOOL_SWATCH_GAP }
+
+priv fn captioned_width(caption: str, controls_width: f32, mut v: ui.View<bloodnet.app.Msg>) -> f32 {
+    std.f32.ceil(v.measure_text(caption, bloodnet.theme.font_label(11.0))) + TOOL_CAPTION_GAP + controls_width
+}
 
 priv fn tool_fade(enabled: bool, mut v: ui.View<bloodnet.app.Msg>) -> ui.StyleId {
     if enabled { ui.StyleId.none() } else { v.style(ui.Style { opacity: 0.35 }) }
@@ -285,7 +308,8 @@ priv fn tool_group_caption(label: str, mut v: ui.View<bloodnet.app.Msg>) {
         font: bloodnet.theme.font_label(11.0)
         text_align: .Some(.Center)
     })
-    v.text("caption", label, st)
+    let width = std.f32.ceil(v.measure_text(label, bloodnet.theme.font_label(11.0)))
+    v.text_box("caption", label, .Fixed { pt: width }, .Hug, st)
 }
 
 priv fn tool_small_button(key: str, label: str, active: bool, move msg: bloodnet.app.Msg, mut v: ui.View<bloodnet.app.Msg>) {
@@ -301,8 +325,10 @@ priv fn tool_small_button(key: str, label: str, active: bool, move msg: bloodnet
 priv enum ToolColorTarget { Place, Transition, Edge }
 
 priv fn tool_color_swatches(target: ToolColorTarget, current: u8, enabled: bool, mut v: ui.View<bloodnet.app.Msg>) {
-    v.row("swatches", ui.Box { gap: TOOL_SWATCH_GAP, align: .Center }) { mut v =>
-        for i in 0..10u64 {
+    let width = swatch_row_width(if target == .Edge { 10.0 } else { 9.0 })
+    v.row("swatches", ui.Box { w: .Fixed { pt: width }, gap: TOOL_SWATCH_GAP, align: .Center }) { mut v =>
+        let first = if target == .Edge { 0u64 } else { 1u64 }
+        for i in first..10u64 {
             let index = i.to_u8()
             let selected = index == current
             let sw = ui.Style {
@@ -324,7 +350,8 @@ priv fn tool_color_swatches(target: ToolColorTarget, current: u8, enabled: bool,
                     .Transition => .SetNodeToolColor { kind: .Transition, color: index }
                     .Edge => .SetArcToolColor { color: index }
                 }
-                v.button_box("c${index}", "Color ${index}", .Fixed { pt: TOOL_SWATCH_PT }, .Fixed { pt: TOOL_SWATCH_PT }, swatch, move msg)
+                v.button_box("c${index}", "${bloodnet.theme.palette_name(index)} stroke", .Fixed { pt: TOOL_SWATCH_PT }, .Fixed { pt: TOOL_SWATCH_PT }, swatch, move msg)
+                bloodnet.tooltip("${bloodnet.theme.palette_name(index)} stroke", mut v)
             } else {
                 v.rect("c${index}", ui.Box { w: .Fixed { pt: TOOL_SWATCH_PT }, h: .Fixed { pt: TOOL_SWATCH_PT }, style: swatch })
             }
@@ -334,25 +361,16 @@ priv fn tool_color_swatches(target: ToolColorTarget, current: u8, enabled: bool,
 
 priv fn tool_fill_group(kind: bloodnet.model.NodeKind, current: u8, enabled: bool, mut v: ui.View<bloodnet.app.Msg>) {
     let fade = tool_fade(enabled, mut v)
-    v.col("fill_group", ui.Box { gap: 4.0, align: .Center, style: fade }) { mut v =>
+    let width = captioned_width("Fill", swatch_row_width(13.0), mut v)
+    v.row("fill_group", ui.Box { w: .Fixed { pt: width }, gap: TOOL_CAPTION_GAP, align: .Center, style: fade }) { mut v =>
         tool_group_caption("Fill", mut v)
-        v.col("control", ui.Box { h: .Fixed { pt: TOOL_OPTION_CONTROL_H }, gap: 4.0, align: .Center }) { mut v =>
-            v.row("fill_modes", ui.Box { gap: 3.0, align: .Center }) { mut v =>
-                if enabled {
-                    tool_small_button("default", "Default", current == bloodnet.model.FILL_DEFAULT, bloodnet.app.Msg.SetNodeToolFill { kind, fill: bloodnet.model.FILL_DEFAULT }, mut v)
-                    tool_small_button("none", "None", current == bloodnet.model.FILL_NONE, bloodnet.app.Msg.SetNodeToolFill { kind, fill: bloodnet.model.FILL_NONE }, mut v)
-                    tool_small_button("stroke", "Stroke", current == bloodnet.model.FILL_STROKE, bloodnet.app.Msg.SetNodeToolFill { kind, fill: bloodnet.model.FILL_STROKE }, mut v)
-                } else {
-                    let btn = v.style(bloodnet.theme.button_style(false))
-                    let def = if current == bloodnet.model.FILL_DEFAULT { v.style(bloodnet.theme.button_style(true)) } else { btn }
-                    let none = if current == bloodnet.model.FILL_NONE { v.style(bloodnet.theme.button_style(true)) } else { btn }
-                    let stroke = if current == bloodnet.model.FILL_STROKE { v.style(bloodnet.theme.button_style(true)) } else { btn }
-                    v.text_box("default", "Default", .Hug, .Hug, def)
-                    v.text_box("none", "None", .Hug, .Hug, none)
-                    v.text_box("stroke", "Stroke", .Hug, .Hug, stroke)
-                }
+        v.row("control", ui.Box { w: .Fixed { pt: swatch_row_width(13.0) }, gap: TOOL_SWATCH_GAP, align: .Center }) { mut v =>
+            v.row("fill_modes", ui.Box { w: .Fixed { pt: swatch_row_width(3.0) }, gap: TOOL_SWATCH_GAP }) { mut v =>
+                bloodnet.mode_swatch("default", "Default fill", .Default, current == bloodnet.model.FILL_DEFAULT, enabled, TOOL_SWATCH_PT, 3.0, bloodnet.app.Msg.SetNodeToolFill { kind, fill: bloodnet.model.FILL_DEFAULT }, mut v)
+                bloodnet.mode_swatch("none", "No fill", .None, current == bloodnet.model.FILL_NONE, enabled, TOOL_SWATCH_PT, 3.0, bloodnet.app.Msg.SetNodeToolFill { kind, fill: bloodnet.model.FILL_NONE }, mut v)
+                bloodnet.mode_swatch("stroke", "Match stroke color", .MatchStroke, current == bloodnet.model.FILL_STROKE, enabled, TOOL_SWATCH_PT, 3.0, bloodnet.app.Msg.SetNodeToolFill { kind, fill: bloodnet.model.FILL_STROKE }, mut v)
             }
-            v.row("fill_swatches", ui.Box { gap: TOOL_SWATCH_GAP, align: .Center }) { mut v =>
+            v.row("fill_swatches", ui.Box { w: .Fixed { pt: swatch_row_width(10.0) }, gap: TOOL_SWATCH_GAP, align: .Center }) { mut v =>
                 for i in 0..10u64 {
                     let index = i.to_u8()
                     let fill = bloodnet.model.FILL_COLOR_BASE + index
@@ -371,7 +389,8 @@ priv fn tool_fill_group(kind: bloodnet.model.NodeKind, current: u8, enabled: boo
                     }
                     let swatch = v.style(sw)
                     if enabled {
-                        v.button_box("f${index}", "Fill color ${index}", .Fixed { pt: TOOL_SWATCH_PT }, .Fixed { pt: TOOL_SWATCH_PT }, swatch, bloodnet.app.Msg.SetNodeToolFill { kind, fill })
+                        v.button_box("f${index}", "${bloodnet.theme.palette_name(index)} fill", .Fixed { pt: TOOL_SWATCH_PT }, .Fixed { pt: TOOL_SWATCH_PT }, swatch, bloodnet.app.Msg.SetNodeToolFill { kind, fill })
+                        bloodnet.tooltip("${bloodnet.theme.palette_name(index)} fill", mut v)
                     } else {
                         v.rect("f${index}", ui.Box { w: .Fixed { pt: TOOL_SWATCH_PT }, h: .Fixed { pt: TOOL_SWATCH_PT }, style: swatch })
                     }
@@ -381,104 +400,249 @@ priv fn tool_fill_group(kind: bloodnet.model.NodeKind, current: u8, enabled: boo
     }
 }
 
-priv fn tool_node_options(kind: bloodnet.model.NodeKind, defaults: bloodnet.app.NodeAppearance, enabled: bool, mut v: ui.View<bloodnet.app.Msg>) {
-    let panel = v.style(bloodnet.theme.tool_options_style())
-    let fade = tool_fade(enabled, mut v)
-    let target: bloodnet.app.AdjustTarget = if kind == .Place { .PlaceToolStroke } else { .TransitionToolStroke }
-    v.row("tool_options", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Start, style: panel }) { mut v =>
-        v.col("color_group", ui.Box { gap: 4.0, align: .Center, style: fade }) { mut v =>
-            tool_group_caption("Color", mut v)
-            v.row("control", ui.Box { h: .Fixed { pt: TOOL_OPTION_CONTROL_H }, align: .Center }) { mut v =>
-                let color_target: ToolColorTarget = if kind == .Place { .Place } else { .Transition }
-                tool_color_swatches(color_target, defaults.color, enabled, mut v)
-            }
+// Pack adjacent groups into rows without splitting their controls or changing order.
+priv fn options_strip(mut v: ui.View<bloodnet.app.Msg>, widths: [f32], body: |mut ui.View<bloodnet.app.Msg>, u64| -> ()) {
+    let width = v.width()
+    let available = width - bloodnet.app.UI_MARGIN * 2.0 - 52.0 - bloodnet.app.UI_GAP
+        - (if width >= bloodnet.app.COMPACT_W { bloodnet.app.INSPECTOR_W } else { 0.0 })
+    let style = bloodnet.theme.tool_options_style()
+    let inner = available - style.pad.left - style.pad.right
+    let panel = v.style(style)
+    let row = ui.Box { w: .Hug, h: .Hug, gap: TOOL_GROUP_GAP, align: .Center }
+    let total: f32 = 0.0
+    for i in 0..widths.len() {
+        total += widths[i] + (if i == 0u64 { 0.0 } else { TOOL_GROUP_GAP })
+    }
+    if total <= inner {
+        v.row("tool_options", ui.Box { style: panel, ..row }) { mut v =>
+            for i in 0..widths.len() { body(mut v, i) }
         }
-        tool_fill_group(kind, defaults.fill, enabled, mut v)
-        v.col("stroke_group", ui.Box { gap: 4.0, align: .Center, style: fade }) { mut v =>
-            tool_group_caption("Stroke width  ${bloodnet.one_decimal(defaults.stroke_w)}", mut v)
-            v.row("control", ui.Box { h: .Fixed { pt: TOOL_OPTION_CONTROL_H }, align: .Center }) { mut v =>
-                bloodnet.centered_slider("stroke_slider", "Stroke width", defaults.stroke_w, target, 150.0, enabled, mut v)
+    } else {
+        v.col("tool_options", ui.Box { w: .Hug, h: .Hug, gap: TOOL_GROUP_GAP, align: .Start, style: panel }) { mut v =>
+            let first = 0u64
+            while first < widths.len() {
+                let end = first + 1u64
+                let used = widths[first]
+                while end < widths.len() && used + TOOL_GROUP_GAP + widths[end] <= inner {
+                    used += TOOL_GROUP_GAP + widths[end]
+                    end += 1u64
+                }
+                v.row("row${first}", row) { mut v =>
+                    for i in first..end { body(mut v, i) }
+                }
+                first = end
             }
         }
     }
 }
 
-priv fn tool_edge_metric(
-    key: str,
-    caption: str,
-    value: f32,
-    target: bloodnet.app.AdjustTarget,
-    auto: bool,
-    move toggle_msg: bloodnet.app.Msg,
-    enabled: bool,
-    mut v: ui.View<bloodnet.app.Msg>,
-) {
-    let value_text = if target == .ArcToolTip { "${bloodnet.one_decimal(value)}×" } else { bloodnet.one_decimal(value) }
-    v.col("${key}_group", ui.Box { gap: 4.0, align: .Center }) { mut v =>
-        tool_group_caption("${caption}  ${value_text}", mut v)
-        v.row("control", ui.Box { h: .Fixed { pt: TOOL_OPTION_CONTROL_H }, gap: 4.0, align: .Center }) { mut v =>
-            let fade = tool_fade(enabled && !auto, mut v)
-            v.col("slider_wrap", ui.Box { style: fade }) { mut v =>
-                bloodnet.centered_slider("${key}_slider", caption, value, target, TOOL_EDGE_SLIDER_W, enabled && !auto, mut v)
+priv fn slider_toggle(s: bloodnet.app.State, key: str, caption: str, value: str, target: bloodnet.app.AdjustTarget, width: f32, mut v: ui.View<bloodnet.app.Msg>) {
+    let open = s.tool_slider_menu == .Some(target)
+    let label = "$caption $value"
+    let side = ui.Sizing.Fixed { pt: width }
+    let height = ui.Sizing.Fixed { pt: 24.0 }
+    v.stack(key, ui.Box { w: side, h: height }) { mut v =>
+        let st = bloodnet.theme.button_style(open)
+        st.pad = ui.Insets.zero()
+        st.font = ui.Font.sized(0.0, 0u8)
+        st.radius = 5.0
+        st.focus_for = v.scope_id().child("action")
+        let style = v.style(st)
+        if s.show_styles || target == .AnnotationWidth {
+            v.button_box("action", label, side, height, style, .ToggleToolSliderMenu { target, anchor_x: 0.0 })
+            let tip_id = v.last_id()
+            let tip = match target {
+                .Opacity { fill: true, .. } => "Fill opacity: $value"
+                .Opacity { fill: false, .. } => "Stroke opacity: $value"
+                .ArcToolTip => "Tip size: $value"
+                _ => "Stroke width: $value"
             }
-            tool_small_button("auto", "Auto", auto, move toggle_msg, mut v)
+            v.on_input(|move ev: ui.InputEvent| -> ui.Reply<bloodnet.app.Msg> {
+                match ev.kind {
+                    .Down { button: .Left, .. } => .Send(bloodnet.app.Msg.ToggleToolSliderMenu { target, anchor_x: ev.rect.x })
+                    .Key { key, .. } => {
+                        if key == .Enter || key == .Space { .Send(bloodnet.app.Msg.ToggleToolSliderMenu { target, anchor_x: ev.rect.x }) }
+                        else { .Pass }
+                    }
+                    _ => bloodnet.tooltip_reply(tip_id, tip, ev)
+                }
+            })
+            v.describe(if open { ui.EXPANDED } else { 0u8 }, "")
+        } else {
+            v.rect("action", ui.Box { w: side, h: height, style })
         }
+        v.row("readout", ui.Box { w: side, h: height, gap: 3.0, align: .Center, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
+            v.decorative()
+            let caption_style = v.style(ui.Style { color: st.color, font: bloodnet.theme.font_label(11.0) })
+            let value_style = v.style(ui.Style { color: st.color, font: bloodnet.theme.font_mono(11.0), text_align: .Some(.Right) })
+            v.text("caption", caption, caption_style)
+            v.text_box("value", value, .Fill, .Hug, value_style)
+            v.text("chevron", if open { "▴" } else { "▾" }, caption_style)
+        }
+    }
+}
+
+priv fn opacity_readout(value: f32) -> str { "${std.f32.round(value * 100.0).to_u64()}%" }
+
+// The trigger already displays the live value. A fixed-height caption keeps the
+// slider in place while dragging, including when the readout gains a digit.
+priv fn popup_slider(key: str, caption: str, value: f32, target: bloodnet.app.AdjustTarget, enabled: bool, mut v: ui.View<bloodnet.app.Msg>) {
+    let fade = tool_fade(enabled, mut v)
+    let label = v.style(bloodnet.theme.label_style())
+    v.col("${key}_control", ui.Box { w: .Fixed { pt: TOOL_SLIDER_W }, gap: 4.0, style: fade }) { mut v =>
+        v.text_box("caption", caption, .Fixed { pt: TOOL_SLIDER_W }, .Fixed { pt: 18.0 }, label)
+        bloodnet.centered_slider("${key}_slider", caption, value, target, TOOL_SLIDER_W, enabled, mut v)
+    }
+}
+
+priv fn slider_popup(s: bloodnet.app.State, body: |mut ui.View<bloodnet.app.Msg>| -> (), mut v: ui.View<bloodnet.app.Msg>) {
+    let width = v.width()
+    let origin = bloodnet.app.UI_MARGIN + 52.0 + bloodnet.app.UI_GAP
+    let right = width - bloodnet.app.UI_MARGIN - (if width >= bloodnet.app.COMPACT_W { bloodnet.app.INSPECTOR_W } else { 0.0 })
+    let style = bloodnet.theme.tool_options_style()
+    let panel_width = TOOL_SLIDER_W + style.pad.left + style.pad.right
+    let left = std.num.clamp<f32>(s.tool_slider_anchor_x - origin, 0.0, std.num.max<f32>(0.0, right - origin - panel_width))
+    v.col("slider_menu", ui.Box { w: .Fixed { pt: left + panel_width }, pad: ui.Insets { left, specified: true } }) { mut v =>
+        let panel = v.style(style)
+        v.col("content", ui.Box { w: .Fixed { pt: panel_width }, style: panel }, body)
+    }
+}
+
+priv fn tool_node_options(s: bloodnet.app.State, kind: bloodnet.model.NodeKind, defaults: bloodnet.app.NodeAppearance, mut v: ui.View<bloodnet.app.Msg>) {
+    let enabled = s.show_styles
+    let fade = tool_fade(enabled, mut v)
+    let width_target: bloodnet.app.AdjustTarget = if kind == .Place { .PlaceToolStroke } else { .TransitionToolStroke }
+    let stroke_target = bloodnet.app.AdjustTarget.Opacity { scope: .NodeTool(kind), fill: false }
+    let fill_target = bloodnet.app.AdjustTarget.Opacity { scope: .NodeTool(kind), fill: true }
+    let stroke_w = captioned_width("Stroke", swatch_row_width(11.0), mut v)
+    let fill_w = captioned_width("Fill", swatch_row_width(13.0), mut v)
+    options_strip(mut v, [stroke_w, fill_w, TOOL_PATTERN_W, TOOL_METRICS_W]) { mut v, index =>
+        match index {
+            0u64 => {
+                v.row("color_group", ui.Box { w: .Fixed { pt: stroke_w }, gap: TOOL_CAPTION_GAP, align: .Center, style: fade }) { mut v =>
+                    tool_group_caption("Stroke", mut v)
+                    v.row("control", ui.Box { w: .Fixed { pt: swatch_row_width(11.0) }, gap: TOOL_SWATCH_GAP, align: .Center }) { mut v =>
+                        let color_target: ToolColorTarget = if kind == .Place { .Place } else { .Transition }
+                        let visible = defaults.stroke_w > 0.0
+                        bloodnet.mode_swatch("stroke_default", "Default stroke", .Default, visible && defaults.color == 0u8, enabled, TOOL_SWATCH_PT, 3.0, bloodnet.app.Msg.SetNodeToolColor { kind, color: 0u8 }, mut v)
+                        bloodnet.mode_swatch("stroke_none", "No stroke", .None, !visible, enabled, TOOL_SWATCH_PT, 3.0, bloodnet.app.Msg.SetNodeToolStrokeWidth { kind, width: 0.0 }, mut v)
+                        tool_color_swatches(color_target, if visible { defaults.color } else { 255u8 }, enabled, mut v)
+                    }
+                }
+            }
+            1u64 => {
+                tool_fill_group(kind, defaults.fill, enabled, mut v)
+            }
+            2u64 => {
+                bloodnet.stroke_pattern_row(defaults.stroke_pattern, .NodeTool(kind), TOOL_PATTERN_W, enabled, mut v)
+            }
+            3u64 => {
+                v.row("metrics", ui.Box { w: .Fixed { pt: TOOL_METRICS_W }, gap: TOOL_METRIC_GAP, align: .Center }) { mut v =>
+                    slider_toggle(s, "width", "Width", bloodnet.one_decimal(defaults.stroke_w), width_target, TOOL_WIDTH_BUTTON, mut v)
+                    slider_toggle(s, "stroke_opacity", "Stroke", opacity_readout(defaults.stroke_opacity), stroke_target, TOOL_STROKE_OPACITY_BUTTON, mut v)
+                    slider_toggle(s, "fill_opacity", "Fill", opacity_readout(defaults.fill_opacity), fill_target, TOOL_FINAL_BUTTON, mut v)
+                }
+            }
+            _ => {}
+        }
+    }
+    if !enabled { return }
+    if s.tool_slider_menu is .Some(target) {
+        slider_popup(s, |mut v| {
+            if target == width_target { popup_slider("stroke", "Stroke width", defaults.stroke_w, target, true, mut v) }
+            else if target == stroke_target { popup_slider("stroke_opacity", "Stroke opacity", defaults.stroke_opacity, target, true, mut v) }
+            else if target == fill_target { popup_slider("fill_opacity", "Fill opacity", defaults.fill_opacity, target, true, mut v) }
+        }, mut v)
+    }
+}
+
+priv fn tool_edge_metric(key: str, caption: str, value: f32, target: bloodnet.app.AdjustTarget, auto: bool, move toggle_msg: bloodnet.app.Msg, mut v: ui.View<bloodnet.app.Msg>) {
+    v.col("${key}_group", ui.Box { gap: 4.0 }) { mut v =>
+        popup_slider(key, caption, value, target, !auto, mut v)
+        tool_small_button("auto", "Auto", auto, move toggle_msg, mut v)
     }
 }
 
 priv fn tool_arc_options(s: bloodnet.app.State, mut v: ui.View<bloodnet.app.Msg>) {
-    let panel = v.style(bloodnet.theme.tool_options_style())
     let defaults = s.arc_defaults
     let enabled = s.show_styles
     let fade = tool_fade(enabled, mut v)
-    v.row("tool_options", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Start, style: panel }) { mut v =>
-        v.col("style_group", ui.Box { gap: 4.0, align: .Center }) { mut v =>
-            tool_group_caption("Style", mut v)
-            v.row("control", ui.Box { w: .Fixed { pt: TOOL_SEGMENT_W }, h: .Fixed { pt: TOOL_OPTION_CONTROL_H }, gap: 0.0, align: .Center }) { mut v =>
-                bloodnet.panel_segment_icon_button(mut v, "linear", "Linear edge", .Edge(.Linear), defaults.style == .Linear, 0u64, bloodnet.app.Msg.SetArcToolStyle { style: .Linear })
-                bloodnet.panel_segment_icon_button(mut v, "smooth", "Smooth edge", .Edge(.Smooth), defaults.style == .Smooth, 1u64, bloodnet.app.Msg.SetArcToolStyle { style: .Smooth })
-                bloodnet.panel_segment_icon_button(mut v, "step", "Step edge", .Edge(.Step), defaults.style == .Step, 2u64, bloodnet.app.Msg.SetArcToolStyle { style: .Step })
+    let opacity_target = bloodnet.app.AdjustTarget.Opacity { scope: .EdgeTool, fill: false }
+    let style_w = captioned_width("Style", TOOL_SEGMENT_W, mut v)
+    let from_w = captioned_width("From", TOOL_SEGMENT_W, mut v)
+    let to_w = captioned_width("To", TOOL_SEGMENT_W, mut v)
+    let color_w = captioned_width("Color", swatch_row_width(10.0), mut v)
+    options_strip(mut v, [style_w, from_w, to_w, color_w, TOOL_PATTERN_W, TOOL_METRICS_W]) { mut v, index =>
+        match index {
+            0u64 => {
+                v.row("style_group", ui.Box { w: .Fixed { pt: style_w }, gap: TOOL_CAPTION_GAP, align: .Center }) { mut v =>
+                    tool_group_caption("Style", mut v)
+                    v.row("control", ui.Box { w: .Fixed { pt: TOOL_SEGMENT_W }, gap: 0.0, align: .Center }) { mut v =>
+                        bloodnet.panel_segment_icon_button(mut v, "linear", "Linear edge", .Edge(.Linear), defaults.style == .Linear, 0u64, bloodnet.app.Msg.SetArcToolStyle { style: .Linear })
+                        bloodnet.panel_segment_icon_button(mut v, "smooth", "Smooth edge", .Edge(.Smooth), defaults.style == .Smooth, 1u64, bloodnet.app.Msg.SetArcToolStyle { style: .Smooth })
+                        bloodnet.panel_segment_icon_button(mut v, "step", "Step edge", .Edge(.Step), defaults.style == .Step, 2u64, bloodnet.app.Msg.SetArcToolStyle { style: .Step })
+                    }
+                }
             }
-        }
-        v.col("from_group", ui.Box { gap: 4.0, align: .Center }) { mut v =>
-            tool_group_caption("From", mut v)
-            v.row("control", ui.Box { w: .Fixed { pt: TOOL_SEGMENT_W }, h: .Fixed { pt: TOOL_OPTION_CONTROL_H }, gap: 0.0, align: .Center }) { mut v =>
-                bloodnet.panel_segment_icon_button(mut v, "f_none", "No tip at start", .Tip { end: .From, tip: .NoTip }, defaults.tip_from == .NoTip, 0u64, bloodnet.app.Msg.SetArcToolTip { end: .From, tip: .NoTip })
-                bloodnet.panel_segment_icon_button(mut v, "f_single", "Single tip at start", .Tip { end: .From, tip: .Single }, defaults.tip_from == .Single, 1u64, bloodnet.app.Msg.SetArcToolTip { end: .From, tip: .Single })
-                bloodnet.panel_segment_icon_button(mut v, "f_double", "Double tip at start", .Tip { end: .From, tip: .Double }, defaults.tip_from == .Double, 2u64, bloodnet.app.Msg.SetArcToolTip { end: .From, tip: .Double })
+            1u64 => {
+                v.row("from_group", ui.Box { w: .Fixed { pt: from_w }, gap: TOOL_CAPTION_GAP, align: .Center }) { mut v =>
+                    tool_group_caption("From", mut v)
+                    v.row("control", ui.Box { w: .Fixed { pt: TOOL_SEGMENT_W }, gap: 0.0, align: .Center }) { mut v =>
+                        bloodnet.panel_segment_icon_button(mut v, "f_none", "No tip at start", .Tip { end: .From, tip: .NoTip }, defaults.tip_from == .NoTip, 0u64, bloodnet.app.Msg.SetArcToolTip { end: .From, tip: .NoTip })
+                        bloodnet.panel_segment_icon_button(mut v, "f_single", "Single tip at start", .Tip { end: .From, tip: .Single }, defaults.tip_from == .Single, 1u64, bloodnet.app.Msg.SetArcToolTip { end: .From, tip: .Single })
+                        bloodnet.panel_segment_icon_button(mut v, "f_double", "Double tip at start", .Tip { end: .From, tip: .Double }, defaults.tip_from == .Double, 2u64, bloodnet.app.Msg.SetArcToolTip { end: .From, tip: .Double })
+                    }
+                }
             }
-        }
-        v.col("to_group", ui.Box { gap: 4.0, align: .Center }) { mut v =>
-            tool_group_caption("To", mut v)
-            v.row("control", ui.Box { w: .Fixed { pt: TOOL_SEGMENT_W }, h: .Fixed { pt: TOOL_OPTION_CONTROL_H }, gap: 0.0, align: .Center }) { mut v =>
-                bloodnet.panel_segment_icon_button(mut v, "t_none", "No tip at end", .Tip { end: .To, tip: .NoTip }, defaults.tip_to == .NoTip, 0u64, bloodnet.app.Msg.SetArcToolTip { end: .To, tip: .NoTip })
-                bloodnet.panel_segment_icon_button(mut v, "t_single", "Single tip at end", .Tip { end: .To, tip: .Single }, defaults.tip_to == .Single, 1u64, bloodnet.app.Msg.SetArcToolTip { end: .To, tip: .Single })
-                bloodnet.panel_segment_icon_button(mut v, "t_double", "Double tip at end", .Tip { end: .To, tip: .Double }, defaults.tip_to == .Double, 2u64, bloodnet.app.Msg.SetArcToolTip { end: .To, tip: .Double })
+            2u64 => {
+                v.row("to_group", ui.Box { w: .Fixed { pt: to_w }, gap: TOOL_CAPTION_GAP, align: .Center }) { mut v =>
+                    tool_group_caption("To", mut v)
+                    v.row("control", ui.Box { w: .Fixed { pt: TOOL_SEGMENT_W }, gap: 0.0, align: .Center }) { mut v =>
+                        bloodnet.panel_segment_icon_button(mut v, "t_none", "No tip at end", .Tip { end: .To, tip: .NoTip }, defaults.tip_to == .NoTip, 0u64, bloodnet.app.Msg.SetArcToolTip { end: .To, tip: .NoTip })
+                        bloodnet.panel_segment_icon_button(mut v, "t_single", "Single tip at end", .Tip { end: .To, tip: .Single }, defaults.tip_to == .Single, 1u64, bloodnet.app.Msg.SetArcToolTip { end: .To, tip: .Single })
+                        bloodnet.panel_segment_icon_button(mut v, "t_double", "Double tip at end", .Tip { end: .To, tip: .Double }, defaults.tip_to == .Double, 2u64, bloodnet.app.Msg.SetArcToolTip { end: .To, tip: .Double })
+                    }
+                }
             }
-        }
-        v.col("color_group", ui.Box { gap: 4.0, align: .Center, style: fade }) { mut v =>
-            tool_group_caption("Color", mut v)
-            v.row("control", ui.Box { h: .Fixed { pt: TOOL_OPTION_CONTROL_H }, align: .Center }) { mut v =>
-                tool_color_swatches(.Edge, defaults.color, enabled, mut v)
+            3u64 => {
+                v.row("color_group", ui.Box { w: .Fixed { pt: color_w }, gap: TOOL_CAPTION_GAP, align: .Center, style: fade }) { mut v =>
+                    tool_group_caption("Color", mut v)
+                    v.row("control", ui.Box { w: .Fixed { pt: swatch_row_width(10.0) }, align: .Center }) { mut v =>
+                        tool_color_swatches(.Edge, defaults.color, enabled, mut v)
+                    }
+                }
             }
+            4u64 => {
+                bloodnet.stroke_pattern_row(defaults.stroke_pattern, .EdgeTool, TOOL_PATTERN_W, enabled, mut v)
+            }
+            5u64 => {
+                v.row("metrics", ui.Box { w: .Fixed { pt: TOOL_METRICS_W }, gap: TOOL_METRIC_GAP, align: .Center }) { mut v =>
+                    let width = if defaults.auto_stroke { "Auto" } else { bloodnet.one_decimal(defaults.stroke_w) }
+                    let tip = if defaults.auto_tip { "Auto" } else { "${bloodnet.one_decimal(defaults.tip_size)}×" }
+                    slider_toggle(s, "width", "Width", width, .ArcToolStroke, TOOL_WIDTH_BUTTON, mut v)
+                    slider_toggle(s, "tip", "Tip", tip, .ArcToolTip, TOOL_FINAL_BUTTON, mut v)
+                    slider_toggle(s, "stroke_opacity", "Stroke", opacity_readout(defaults.stroke_opacity), opacity_target, TOOL_STROKE_OPACITY_BUTTON, mut v)
+                }
+            }
+            _ => {}
         }
-        tool_edge_metric("stroke", "Stroke width", defaults.stroke_w, .ArcToolStroke, defaults.auto_stroke, .ToggleArcAutoStroke, enabled, mut v)
-        tool_edge_metric("tip", "Tip size", defaults.tip_size, .ArcToolTip, defaults.auto_tip, .ToggleArcAutoTip, enabled, mut v)
+    }
+    if !enabled { return }
+    if s.tool_slider_menu is .Some(target) {
+        slider_popup(s, |mut v| {
+            if target == .ArcToolStroke { tool_edge_metric("stroke", "Stroke width", defaults.stroke_w, target, defaults.auto_stroke, .ToggleArcAutoStroke, mut v) }
+            else if target == .ArcToolTip { tool_edge_metric("tip", "Tip size", defaults.tip_size, target, defaults.auto_tip, .ToggleArcAutoTip, mut v) }
+            else if target == opacity_target { popup_slider("stroke_opacity", "Stroke opacity", defaults.stroke_opacity, target, true, mut v) }
+        }, mut v)
     }
 }
 
 /// Paints the Bloodnet app icon at `BRAND_ICON_PT`: a red blood-drop place node with a token,
-/// connected to an ivory transition node on a dark rounded tile.
+/// connected to an ivory transition outline.
 priv fn paint_brand_icon(mut c: ui.canvas.Ctx) {
     let ink = bloodnet.theme.ink()
     let drop_ink = bloodnet.theme.red_bright()
-    let tile_ink = ui.Color.srgb(17u8, 16u8, 18u8, 1.0)
-    let tile_border = ui.Color.srgb(44u8, 41u8, 40u8, 1.0)
-    let rect_hole = ui.Color.srgb(22u8, 22u8, 24u8, 1.0)
 
-    let tile = icon_round_rect_points(1.0, 1.0, 62.0, 62.0, 15.0)
-    fill_icon_fan(brand_pt(32.0, 32.0), tile, tile_ink, mut c)
-    stroke_icon_poly(tile, ui.canvas.StrokeStyle { width: 1.0, ink: tile_border, caps: ui.CAP_ROUND }, mut c)
 
     let drop = icon_drop_points()
     fill_icon_fan(brand_pt(20.0, 33.5), drop, drop_ink, mut c)
@@ -491,7 +655,7 @@ priv fn paint_brand_icon(mut c: ui.canvas.Ctx) {
     c.line(brand_pt(42.0, 34.5), brand_pt(37.5, 38.3), head)
 
     let tr = icon_round_rect_points(43.5, 24.5, 11.5, 20.0, 2.0)
-    fill_icon_fan(brand_pt(49.25, 34.5), tr, rect_hole, mut c)
+
     stroke_icon_poly(tr, ui.canvas.StrokeStyle { width: 1.5, ink, caps: ui.CAP_ROUND }, mut c)
 }
 
@@ -592,18 +756,18 @@ priv fn fill_icon_disc(cx: f32, cy: f32, r: f32, ink: ui.Color, mut c: ui.canvas
 pub fn toolbar(s: bloodnet.app.State, vp_w: f32, vp_h: f32, mut v: ui.View<bloodnet.app.Msg>) {
     let side: f32 = 36.0
     v.col("toolbar", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center, style: v.style(bloodnet.theme.toolbar_style()) }) { mut v =>
-        toolbar_button(s, mut v, side, vp_w, vp_h, true, "b_select", "Select", .Draw(.Select))
-        toolbar_button(s, mut v, side, vp_w, vp_h, true, "b_lasso", "Lasso select", .Draw(.Lasso))
-        toolbar_button(s, mut v, side, vp_w, vp_h, true, "b_place", "Place", .Draw(.Place))
-        toolbar_button(s, mut v, side, vp_w, vp_h, true, "b_trans", "Transition", .Draw(.Transition))
-        toolbar_button(s, mut v, side, vp_w, vp_h, true, "b_arc", "Arc", .Draw(.Arc))
-        toolbar_button(s, mut v, side, vp_w, vp_h, true, "b_spacer", "Spacer", .Draw(.Spacer))
-        toolbar_button(s, mut v, side, vp_w, vp_h, true, "b_annotate", "Annotate", .Draw(.Annotate))
+        toolbar_button(s, mut v, side, vp_w, vp_h, "b_select", "Select", .Draw(.Select))
+        toolbar_button(s, mut v, side, vp_w, vp_h, "b_lasso", "Lasso select", .Draw(.Lasso))
+        toolbar_button(s, mut v, side, vp_w, vp_h, "b_place", "Place", .Draw(.Place))
+        toolbar_button(s, mut v, side, vp_w, vp_h, "b_trans", "Transition", .Draw(.Transition))
+        toolbar_button(s, mut v, side, vp_w, vp_h, "b_arc", "Arc", .Draw(.Arc))
+        toolbar_button(s, mut v, side, vp_w, vp_h, "b_spacer", "Spacer", .Draw(.Spacer))
+        toolbar_button(s, mut v, side, vp_w, vp_h, "b_annotate", "Annotate", .Draw(.Annotate))
         rail_divider("sep_edit", mut v)
-        toolbar_button(s, mut v, side, vp_w, vp_h, true, "b_magnifier", "Magnifier", .Draw(.Magnifier))
-        toolbar_button(s, mut v, side, vp_w, vp_h, true, "b_polar", "Polar zoom", .Draw(.PolarZoom))
-        toolbar_button(s, mut v, side, vp_w, vp_h, true, "b_polar_rotate", "Polar rotate", .Draw(.PolarRotate))
-        toolbar_button(s, mut v, side, vp_w, vp_h, true, "b_fit", "Fit view", .Fit)
+        toolbar_button(s, mut v, side, vp_w, vp_h, "b_magnifier", "Magnifier", .Draw(.Magnifier))
+        toolbar_button(s, mut v, side, vp_w, vp_h, "b_polar", "Polar zoom", .Draw(.PolarZoom))
+        toolbar_button(s, mut v, side, vp_w, vp_h, "b_polar_rotate", "Polar rotate", .Draw(.PolarRotate))
+        toolbar_button(s, mut v, side, vp_w, vp_h, "b_fit", "Fit view", .Fit)
     }
 }
 
@@ -619,7 +783,6 @@ priv fn toolbar_button(
     side: f32,
     vp_w: f32,
     vp_h: f32,
-    in_rail: bool,
     key: str,
     label: str,
     icon: ToolbarIcon,
@@ -740,11 +903,12 @@ priv fn toolbar_button(
                             if button != ui.Button.Left { .Pass }
                             else { .Send(.ToolClick { tool, time_ns: ev.time_ns }) }
                         }
-                        _ => .Pass
+                        _ => bloodnet.tooltip_reply(id, tip_label, ev)
                     }
                 })
             } else {
                 v.button_box("action", tip_label, .Fill, .Fill, style, move msg)
+                bloodnet.tooltip(tip_label, mut v)
                 if icon is .Draw(tool) && (tool == .Place || tool == .Transition) {
                     let kind = if tool == .Place { bloodnet.model.NodeKind.Place } else { bloodnet.model.NodeKind.Transition }
                     v.on_drag(|ev: ui.DragEvent| -> Option<bloodnet.app.Msg> {
@@ -768,22 +932,7 @@ priv fn toolbar_button(
                 paint_toolbar_icon(icon, ink, mut c)
             }
         }
-        if enabled && v.is_hovered(id) {
-            if in_rail {
-                v.col("tip", ui.Box { w: .Hug, h: .Hug, align: .Start, pad: ui.Insets { left: side + 10.0, top: 6.0, specified: true } }) { mut v =>
-                    v.decorative()
-                    let tip_w = v.measure_text(tip_label, bloodnet.theme.font_label(12.0)) + 22.0
-                    v.text_box("label", tip_label, .Fixed { pt: tip_w }, .Hug, v.style(bloodnet.theme.toolbar_tip_style()))
-                }
-            } else {
-                let right = !in_rail || icon is .Redo || icon is .Undo
-                v.col("tip", ui.Box { w: .Fill, h: .Hug, align: if right { .End } else { .Start }, pad: ui.Insets { top: side + 10.0, specified: true } }) { mut v =>
-                    v.decorative()
-                    let tip_w = v.measure_text(tip_label, bloodnet.theme.font_label(12.0)) + 22.0
-                    v.text_box("label", tip_label, .Fixed { pt: tip_w }, .Hug, v.style(bloodnet.theme.toolbar_tip_style()))
-                }
-            }
-        }
+
     }
 }
 

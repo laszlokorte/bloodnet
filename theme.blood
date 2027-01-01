@@ -11,6 +11,11 @@ pub fn warning() -> ui.Color { ui.Color.srgb(238u8, 190u8, 64u8, 1.0) }
 /// Number of predefined element colors (0 is the default theme color).
 pub const COLOR_COUNT: u8 = 10u8
 
+pub fn palette_name(index: u8) -> str {
+    let names: [str; 10] = ["Ink", "Red", "Orange", "Yellow", "Green", "Teal", "Blue", "Violet", "Pink", "Slate"]
+    if index < COLOR_COUNT { names[index.to_u64()].clone() } else { "Ink" }
+}
+
 pub fn palette_color(index: u8) -> ui.Color {
     palette_color_alpha(index, 1.0)
 }
@@ -172,20 +177,6 @@ pub fn icon_button_style(active: bool, action: ui.Id) -> ui.Style {
     st.hover_border = .None
     st.pressed_border = .None
     st
-}
-
-pub fn toolbar_tip_style() -> ui.Style {
-    ui.Style {
-        overlay: true
-        blocks_input: false
-        bg: .Some(surface2())
-        border: .Some(rule_strong())
-        border_w: 1.0
-        radius: 5.0
-        pad: ui.Insets.xy(7.0, 4.0)
-        color: .Some(ink())
-        font: font_label(12.0)
-    }
 }
 
 /// Floating toolbar/rail panel style.

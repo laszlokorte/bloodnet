@@ -81,12 +81,12 @@ pub fn draw(s: bloodnet.app.State, mut v: ui.View<bloodnet.app.Msg>) {
                 v.canvas("grid", ui.Size { w: cw, h: ch }, |mut c, _| {
                     bloodnet.draw.paint_grid_layer(view_cam, cw, ch, s.show_grid, mut c)
                 })
-                let elem_layers = bloodnet.draw.element_layers(s.net, view_cam.zoom, s.show_styles, fill_kind)
+                let elem_plan = bloodnet.draw.plan_elements(s.net, view_cam.zoom, s.show_styles, fill_kind)
                 let spacer_fade = bloodnet.app.State.spacer_affected_ids(s)
-                for i in 0..elem_layers {
+                for i in 0..elem_plan.layers {
                     let layer = i
                     v.canvas("elems${i}", ui.Size { w: cw, h: ch }, |mut c, _| {
-                        bloodnet.draw.paint_element_layer_faded(s.net, view_cam, s.show_styles, layer, fill_kind, spacer_fade, mut c)
+                        bloodnet.draw.paint_element_plan_layer(s.net, view_cam, s.show_styles, elem_plan, layer, fill_kind, spacer_fade, mut c)
                     })
                 }
                 let annotation_layers = bloodnet.draw.annotation_layers(s)
@@ -213,7 +213,7 @@ pub fn draw(s: bloodnet.app.State, mut v: ui.View<bloodnet.app.Msg>) {
             bloodnet.toolbar(s, cw, ch, mut v)
         }
         // Floating options bar for the active tool, next to the rail in the top-left corner.
-        v.col("tool_options_slot", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: margin + 52.0 + gap, top: top_offset } }) { mut v =>
+        v.col("tool_options_slot", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: margin + 52.0 + gap, top: top_offset } }) { mut v =>
             bloodnet.tool_options(s, mut v)
         }
         // Second floating sidebar for validation warnings, left of the inspector below the minimap.
@@ -256,6 +256,35 @@ pub fn draw(s: bloodnet.app.State, mut v: ui.View<bloodnet.app.Msg>) {
             bloodnet.topbar(s, cw, ch, mut v)
         }
         draw_inscription_picker(s, cw, ch, mut v)
+        draw_tooltip(s, cw, ch, mut v)
+    }
+}
+
+pub fn tooltip_reply(id: ui.Id, text: str, ev: ui.InputEvent) -> ui.Reply<bloodnet.app.Msg> {
+    match ev.kind {
+        .Move => .Send(bloodnet.app.Msg.HoverTipEnter { id, text: text.clone(), anchor: ev.rect })
+        .Leave => .Send(bloodnet.app.Msg.HoverTipLeave { id })
+        _ => .Pass
+    }
+}
+
+pub fn tooltip(text: str, mut v: ui.View<bloodnet.app.Msg>) {
+    let id = v.last_id()
+    v.on_input_masked(ui.InputMask.of(.Move).with(.Leave), |move ev: ui.InputEvent| -> ui.Reply<bloodnet.app.Msg> {
+        tooltip_reply(id, text, ev)
+    })
+}
+
+priv fn draw_tooltip(s: bloodnet.app.State, width: f32, height: f32, mut v: ui.View<bloodnet.app.Msg>) {
+    let .Some(tip) = s.hover_tip else { return }
+    if !tip.visible { return }
+    let font = bloodnet.theme.font_label(11.0)
+    let w = std.f32.ceil(v.measure_text(tip.text, font)) + 16.0
+    let left = std.num.clamp<f32>(tip.anchor.x, 4.0, std.num.max<f32>(4.0, width - w - 4.0))
+    let below = tip.anchor.y + tip.anchor.h + 5.0
+    let top = if below + 24.0 <= height { below } else { std.num.max<f32>(4.0, tip.anchor.y - 29.0) }
+    v.col("tooltip_slot", ui.Box { pad: ui.Insets { left, top } }) { mut v =>
+        ui.kit.tooltip(mut v, "tooltip", tip.text, .Dark)
     }
 }
 
@@ -299,6 +328,8 @@ priv fn inscription_select(
             } else {
                 v.button_box("action", placeholder, .Fill, .Fill, action_st, bloodnet.app.Msg.ToggleInscriptionPicker { picker, anchor: ui.Rect.zero() })
             }
+            let tip_id = v.last_id()
+            let tip = if placeholder == "Size" { "Inscription font size" } else { "Inscription color" }
             v.on_input(|move ev: ui.InputEvent| -> ui.Reply<bloodnet.app.Msg> {
                 match ev.kind {
                     ui.InputKind.Down { button, .. } => {
@@ -311,7 +342,7 @@ priv fn inscription_select(
                             ui.Reply.Send(bloodnet.app.Msg.ToggleInscriptionPicker { picker, anchor: ev.rect })
                         } else { ui.Reply.Pass }
                     }
-                    _ => ui.Reply.Pass,
+                    _ => tooltip_reply(tip_id, tip, ev),
                 }
             })
             v.describe(if open && options.len() > 0u64 { ui.EXPANDED } else { 0u8 }, "")
@@ -398,28 +429,17 @@ priv fn picker_menu_at(
     }
 }
 
-priv fn zoom_factor_text(factor: f32) -> str {
-    let r = std.f32.round(factor * 100.0) / 100.0
-    let whole = std.f32.round(r)
-    if (r - whole).abs() < 0.00001 {
-        if whole < 0.0 { return "×${(-whole).to_u64()}" }
-        return "×${whole.to_u64()}"
-    }
-    "×${std.text.show(r)}"
-}
-
-/// Text labels over the Polar Zoom lens: logarithmic factor scale around the ring and a
-/// central readout showing the current zoom factor.
+/// Text labels over the Polar Zoom lens, using the same absolute scale as its marker.
 priv fn polar_zoom_labels(s: bloodnet.app.State, cw: f32, ch: f32, mut v: ui.View<bloodnet.app.Msg>) {
-    let .Some((px, py, _, _, factor)) = s.polar_zoom() else { return }
+    let .Some((px, py, _, _, _)) = s.polar_zoom() else { return }
     let radius = bloodnet.app.POLAR_ROTATE_THRESHOLD
     let scale_font = bloodnet.theme.font_mono(10.0)
     let scale_style = v.style(ui.Style { color: .Some(bloodnet.theme.ink2()), font: scale_font })
-    let labels: [str; 6] = ["0.25×", "0.5×", "1×", "2×", "4×", "8×"]
     let label_r = radius + 17.0
-    for i in 0..6u64 {
-        let angle = -1.57079632679 + i.to_f32() * 1.0471975512
-        let text = labels[i]
+    for i in 0..bloodnet.app.POLAR_ZOOM_TICKS.len() {
+        let zoom = bloodnet.app.POLAR_ZOOM_TICKS[i]
+        let angle = bloodnet.app.polar_zoom_angle(zoom)
+        let text = "${std.f32.round(zoom * 100.0).to_u64()}%"
         let tw = v.measure_text(text, scale_font)
         let lx = px + std.f32.cos(angle) * label_r - tw * 0.5
         let ly = py + std.f32.sin(angle) * label_r - 6.0
@@ -428,7 +448,7 @@ priv fn polar_zoom_labels(s: bloodnet.app.State, cw: f32, ch: f32, mut v: ui.Vie
             v.text("label", text, scale_style)
         }
     }
-    let readout_text = zoom_factor_text(factor)
+    let readout_text = "${std.f32.round(s.cam.zoom * 100.0).to_u64()}%"
     let readout_font = bloodnet.theme.font_mono(12.0)
     let readout_style = v.style(ui.Style {
         color: .Some(bloodnet.theme.ink())
@@ -542,9 +562,10 @@ pub fn canvas_label_sized(
     let .Some((x, ly)) = bloodnet.draw.label_screen(n, cam, id, styled) else { return }
     let text_w = v.measure_text(text, bloodnet.theme.font_canvas_label(font_size))
     let lx = bloodnet.view.label_text_left(n.label_side(id), x, text_w)
-    if lx < 0.0 || lx >= cw || ly < 0.0 || ly >= ch { return }
-    v.col("lbl${id.raw}", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: lx, top: ly, right: 0.0, bottom: 0.0 } }) { mut v =>
-        v.text_box("lbt${id.raw}", text, .Hug, .Hug, style)
+    let run_w = std.f32.ceil(text_w) + 1.0
+    if lx + run_w <= 0.0 || lx >= cw || ly < 0.0 || ly >= ch { return }
+    v.col("lbl${id.raw}", ui.Box { w: .Fixed { pt: lx + run_w }, h: .Fill, align: .End, pad: ui.Insets { top: ly } }) { mut v =>
+        v.text_box("lbt${id.raw}", text, .Fixed { pt: run_w }, .Hug, style)
     }
 }
 
@@ -589,7 +610,9 @@ pub fn canvas_label_editor_sized(
     if styled && n.element_color(id) is .Some(c) && c != 0u8 { field_style.color = .Some(bloodnet.theme.palette_color(c)) }
     v.col("lbl${id.raw}", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }) { mut v =>
         let spec = ui.FieldSpec { w: .Fixed { pt: width }, h: .Fixed { pt: field_h }, font: .Some(font), style: v.style(field_style) }
-        v.text_field("editor", "Edit label", field, spec) { move change => bloodnet.app.Msg.LabelField { change: move change } }
+        v.text_field("editor", "", field, spec) { move change => bloodnet.app.Msg.LabelField { change: move change } }
+        v.describe_label("Edit label")
+        tooltip("Edit label", mut v)
         v.on_key(ui.KeyIn.Enter, ui.Mods {}, bloodnet.app.Msg.LabelCommit)
         v.on_key(ui.KeyIn.Escape, ui.Mods {}, bloodnet.app.Msg.LabelCancel)
     }
@@ -616,9 +639,15 @@ pub fn canvas_inscription(
     let styled = paint.styled
     let size = bloodnet.view.inscription_display_size_zoom(ins, styled, cam.zoom)
     let font = bloodnet.theme.font_mono(size)
-    let lx = pos.x
+    let text_w = v.measure_text(ins.text, font)
+    let lx = if !styled && n.label_side(owner) == .West {
+        pos.x + bloodnet.view.inscription_glyph_width(ins, false) - text_w
+    } else { pos.x }
     let ly = pos.y - size * (8.0 / 14.0)
-    if lx < 0.0 || lx >= cw || ly < 0.0 || ly >= ch { return }
+    if lx >= cw || ly < 0.0 || ly >= ch { return }
+    let run_w = std.f32.ceil(text_w) + 2.0
+    if lx + run_w <= 0.0 { return }
+    let run = ui.Sizing.Fixed { pt: run_w }
     let ink_color = if styled { ins.color } else { bloodnet.model.INSCRIPTION_COLOR_INHERIT }
     let elem_color = if styled { element_color } else { 0u8 }
     let ink = bloodnet.theme.inscription_ink(ink_color, elem_color, selected)
@@ -630,10 +659,10 @@ pub fn canvas_inscription(
         anchor_x: 0.0
         anchor_y: 1.0
     })
-    v.col("ins${owner.raw}_${index}", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: lx, top: ly, right: 0.0, bottom: 0.0 } }) { mut v =>
+    v.col("ins${owner.raw}_${index}", ui.Box { w: .Fixed { pt: lx + run_w }, h: .Fill, align: .End, pad: ui.Insets { top: ly } }) { mut v =>
         if styled && ins.italic {
             // Faux italic: rotate each monospace glyph around its baseline-left corner.
-            v.row("italic", ui.Box { gap: 0.0, align: .Start }) { mut v =>
+            v.row("italic", ui.Box { w: run, gap: 0.0, align: .Start }) { mut v =>
                 let at = 0u64
                 let ci = 0u64
                 while at < ins.text.len() {
@@ -656,14 +685,14 @@ pub fn canvas_inscription(
             }
         } else if styled && ins.bold {
             // Faux bold preserves the monospace advance: draw the text twice, slightly offset.
-            v.stack("bold", ui.Box { w: .Hug, h: .Hug }) { mut v =>
-                v.text_box("b0", ins.text, .Hug, .Hug, style)
-                v.col("b1_off", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 0.55 } }) { mut v =>
-                    v.text_box("b1", ins.text, .Hug, .Hug, style)
+            v.stack("bold", ui.Box { w: run, h: .Hug }) { mut v =>
+                v.text_box("b0", ins.text, run, .Hug, style)
+                v.col("b1_off", ui.Box { w: run, h: .Hug, pad: ui.Insets { left: 0.55 } }) { mut v =>
+                    v.text_box("b1", ins.text, run, .Hug, style)
                 }
             }
         } else {
-            v.text_box("ibt${owner.raw}_${index}", ins.text, .Hug, .Hug, style)
+            v.text_box("ibt${owner.raw}_${index}", ins.text, run, .Hug, style)
         }
     }
 }
@@ -688,7 +717,9 @@ pub fn canvas_inscription_editor(
     let text_w = v.measure_text(field.value, font)
     let width = std.num.max<f32>(text_w + 8.0, size + 8.0)
     // The field's text starts 4pt inside its box; line it up with the left-aligned text.
-    let left = pos.x - 4.0
+    let left = if !view.styled && n.label_side(owner) == .West {
+        pos.x + bloodnet.view.inscription_glyph_width(ins, false) - text_w - 4.0
+    } else { pos.x - 4.0 }
     let field_h = std.num.max<f32>(size * 1.7, 1.0)
     let line_h = size * (16.0 / 14.0)
     let top = pos.y - size * (8.0 / 14.0) - std.num.max<f32>(0.0, (field_h - line_h) * 0.5)
@@ -702,7 +733,9 @@ pub fn canvas_inscription_editor(
     }
     v.col("ins${owner.raw}_${index}", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }) { mut v =>
         let spec = ui.FieldSpec { w: .Fixed { pt: width }, h: .Fixed { pt: field_h }, font: .Some(font), style: v.style(field_style) }
-        v.text_field("editor", "Edit inscription", field, spec) { move change => bloodnet.app.Msg.LabelField { change: move change } }
+        v.text_field("editor", "", field, spec) { move change => bloodnet.app.Msg.LabelField { change: move change } }
+        v.describe_label("Edit inscription")
+        tooltip("Edit inscription", mut v)
         v.on_key(ui.KeyIn.Enter, ui.Mods {}, bloodnet.app.Msg.LabelEnter)
         v.on_key(ui.KeyIn.Escape, ui.Mods {}, bloodnet.app.Msg.LabelCancel)
         v.on_key(ui.KeyIn.Tab, ui.Mods {}, bloodnet.app.Msg.InscriptionTab { backwards: false })
@@ -1008,8 +1041,10 @@ priv fn search_panel(s: bloodnet.app.State, mut v: ui.View<bloodnet.app.Msg>) {
         }
         let spec = ui.FieldSpec { w: .Fill, h: .Fixed { pt: 32.0 }, style: v.style(bloodnet.theme.field_style()) }
         v.text_field("query", "Search labels and inscriptions", s.search_field, spec) { move change => bloodnet.app.Msg.SearchField { change: move change } }
+        tooltip("Search labels and inscriptions", mut v)
         v.on_key(ui.KeyIn.Up, ui.Mods {}, bloodnet.app.Msg.SearchMove { delta: -1 })
         v.on_key(ui.KeyIn.Down, ui.Mods {}, bloodnet.app.Msg.SearchMove { delta: 1 })
+        v.on_key(ui.KeyIn.Enter, ui.Mods {}, bloodnet.app.Msg.SearchConfirm)
         if s.search_field.value.len() == 0u64 {
             v.text_box("hint", "Search labels and inscriptions.", .Fill, .Hug, hint)
         } else if results.len() == 0u64 {
@@ -1065,15 +1100,64 @@ priv fn appearance_fade(enabled: bool, mut v: ui.View<bloodnet.app.Msg>) -> ui.S
     if enabled { ui.StyleId.none() } else { v.style(ui.Style { opacity: APPEARANCE_DISABLED_OPACITY }) }
 }
 
-priv fn color_section(current: u8, scope: ColorScope, enabled: bool, mut v: ui.View<bloodnet.app.Msg>) {
+@derive(Copy)
+pub enum SwatchGlyph { Default, None, MatchStroke }
+
+pub fn mode_swatch(key: str, label: str, glyph: SwatchGlyph, selected: bool, enabled: bool, size: f32, radius: f32, move msg: bloodnet.app.Msg, mut v: ui.View<bloodnet.app.Msg>) {
+    let side = ui.Sizing.Fixed { pt: size }
+    v.stack(key, ui.Box { w: side, h: side }) { mut v =>
+        let bg = bloodnet.theme.surface()
+        let style = v.style(ui.Style {
+            bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg),
+            border: .Some(if selected { bloodnet.theme.ink() } else { bloodnet.theme.rule() }),
+            border_w: if selected { 2.0 } else { 1.0 },
+            hover_border: .Some(bloodnet.theme.ink()), pressed_border: .Some(bloodnet.theme.ink()),
+            radius, pad: ui.Insets.zero(), font: ui.Font.sized(0.0, 0u8),
+        })
+        if enabled {
+            v.button_box("action", label, side, side, style, move msg)
+            tooltip(label, mut v)
+        }
+        else { v.rect("action", ui.Box { w: side, h: side, style }) }
+        v.row("icon", ui.Box { w: side, h: side }) { mut v =>
+            v.decorative()
+            v.canvas_static("glyph", ui.Size { w: size, h: size }) { mut c =>
+                let st = ui.canvas.StrokeStyle { width: 1.2, ink: bloodnet.theme.ink(), caps: ui.CAP_ROUND }
+                let mid = size * 0.5
+                let a = size * 0.29
+                let b = size - a
+                match glyph {
+                    .Default => {
+                        c.arc(ui.canvas.Pt.new(mid, mid), size * 0.20, 0.0, 6.2831853, st)
+                        c.arc(ui.canvas.Pt.new(mid, mid), 0.7, 0.0, 6.2831853, st)
+                    }
+                    .None => { c.line(ui.canvas.Pt.new(a, b), ui.canvas.Pt.new(b, a), st) }
+                    .MatchStroke => {
+                        c.line(ui.canvas.Pt.new(a, mid - 1.5), ui.canvas.Pt.new(b, mid - 1.5), st)
+                        c.line(ui.canvas.Pt.new(a, mid + 1.5), ui.canvas.Pt.new(b, mid + 1.5), st)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn color_section(current: u8, scope: ColorScope, stroke_width: f32, enabled: bool, mut v: ui.View<bloodnet.app.Msg>) {
     let label = v.style(bloodnet.theme.label_style())
     let fade = appearance_fade(enabled, mut v)
+    let caption = if scope == .Nodes { "Stroke" } else { "Color" }
     v.col("color_section", ui.Box { gap: 6.0, style: fade }) { mut v =>
-        v.text("caption", "Color", label)
+        v.text("caption", caption, label)
         v.row("swatches", ui.Box { gap: 4.0 }) { mut v =>
-            for i in 0..10u64 {
+            let visible = scope != .Nodes || stroke_width > 0.0
+            if scope == .Nodes {
+                mode_swatch("stroke_default", "Default stroke", .Default, visible && current == 0u8, enabled, 18.0, 4.0, bloodnet.app.Msg.SetNodeSelectionColor { color: 0u8 }, mut v)
+                mode_swatch("stroke_none", "No stroke", .None, !visible, enabled, 18.0, 4.0, bloodnet.app.Msg.SetNodeStrokeWidth { width: 0.0 }, mut v)
+            }
+            let first = if scope == .Nodes { 1u64 } else { 0u64 }
+            for i in first..10u64 {
                 let index = i.to_u8()
-                let selected = index == current
+                let selected = visible && index == current
                 let sw = ui.Style {
                     bg: .Some(bloodnet.theme.palette_color(index))
                     hover_bg: .Some(bloodnet.theme.palette_color(index))
@@ -1093,7 +1177,8 @@ priv fn color_section(current: u8, scope: ColorScope, enabled: bool, mut v: ui.V
                         .Arcs => .SetArcSelectionColor { color: index }
                         .Nodes => .SetNodeSelectionColor { color: index }
                     }
-                    v.button_box("c${index}", "Color ${index}", .Fixed { pt: 18.0 }, .Fixed { pt: 18.0 }, swatch, move msg)
+                    v.button_box("c${index}", "${bloodnet.theme.palette_name(index)} stroke", .Fixed { pt: 18.0 }, .Fixed { pt: 18.0 }, swatch, move msg)
+                    tooltip("${bloodnet.theme.palette_name(index)} stroke", mut v)
                 } else {
                     v.rect("c${index}", ui.Box { w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 }, style: swatch })
                 }
@@ -1112,6 +1197,7 @@ priv fn adjust_step_msg(target: bloodnet.app.AdjustTarget, value: f32, delta: f3
         .TransitionToolStroke => .SetNodeToolStrokeWidth { kind: .Transition, width: value + delta }
         .ArcToolStroke => .SetArcToolStrokeWidth { width: value + delta }
         .ArcToolTip => .SetArcToolTipSize { size: value + delta }
+        .Opacity { scope, fill } => .SetOpacity { scope, fill, value: value + delta }
     }
 }
 
@@ -1170,6 +1256,7 @@ pub fn centered_slider(
         if enabled {
             let click_msg = bloodnet.app.Msg.AdjustDrag { target, phase: .End, value, dx: 0.0 }
             v.button_box("action", label, .Fill, .Fill, action_st, click_msg)
+            tooltip(label, mut v)
             v.on_drag(|ev: ui.DragEvent| -> Option<bloodnet.app.Msg> {
                 let phase = match ev.kind {
                     .Start => bloodnet.app.AdjustPhase.Start
@@ -1202,7 +1289,7 @@ pub fn scale_control(
     let label = v.style(bloodnet.theme.label_style())
     let readout = v.style(bloodnet.theme.canvas_text())
     let fade = appearance_fade(enabled, mut v)
-    let value_text = if target == .ArcTip || target == .ArcToolTip { "${one_decimal(value)}×" } else { one_decimal(value) }
+    let value_text = if target == .ArcTip || target == .ArcToolTip { "${one_decimal(value)}×" } else if target is .Opacity { .. } { "${std.f32.round(value * 100.0).to_u64()}%" } else { one_decimal(value) }
     v.col("${key}_control", ui.Box { gap: 4.0, style: fade }) { mut v =>
         v.row("${key}_head", ui.Box { align: .Center }) { mut v =>
             v.text("caption", caption, label)
@@ -1215,24 +1302,13 @@ pub fn scale_control(
 
 priv fn fill_section(current: u8, enabled: bool, mut v: ui.View<bloodnet.app.Msg>) {
     let label = v.style(bloodnet.theme.label_style())
-    let btn = v.style(bloodnet.theme.button_style(false))
-    let btn_on = v.style(bloodnet.theme.button_style(true))
     let fade = appearance_fade(enabled, mut v)
     v.col("fill_section", ui.Box { gap: 6.0, style: fade }) { mut v =>
         v.text("caption", "Fill", label)
-        v.row("fill_modes", ui.Box { gap: 6.0 }) { mut v =>
-            let def = if current == bloodnet.model.FILL_DEFAULT { btn_on } else { btn }
-            let none = if current == bloodnet.model.FILL_NONE { btn_on } else { btn }
-            let stroke = if current == bloodnet.model.FILL_STROKE { btn_on } else { btn }
-            if enabled {
-                v.button_styled("default", "Default", def, bloodnet.app.Msg.SetNodeFill { fill: bloodnet.model.FILL_DEFAULT })
-                v.button_styled("none", "None", none, bloodnet.app.Msg.SetNodeFill { fill: bloodnet.model.FILL_NONE })
-                v.button_styled("stroke", "Stroke", stroke, bloodnet.app.Msg.SetNodeFill { fill: bloodnet.model.FILL_STROKE })
-            } else {
-                v.text_box("default", "Default", .Hug, .Hug, def)
-                v.text_box("none", "None", .Hug, .Hug, none)
-                v.text_box("stroke", "Stroke", .Hug, .Hug, stroke)
-            }
+        v.row("fill_modes", ui.Box { gap: 4.0 }) { mut v =>
+            mode_swatch("default", "Default fill", .Default, current == bloodnet.model.FILL_DEFAULT, enabled, 18.0, 4.0, bloodnet.app.Msg.SetNodeFill { fill: bloodnet.model.FILL_DEFAULT }, mut v)
+            mode_swatch("none", "No fill", .None, current == bloodnet.model.FILL_NONE, enabled, 18.0, 4.0, bloodnet.app.Msg.SetNodeFill { fill: bloodnet.model.FILL_NONE }, mut v)
+            mode_swatch("stroke", "Match stroke color", .MatchStroke, current == bloodnet.model.FILL_STROKE, enabled, 18.0, 4.0, bloodnet.app.Msg.SetNodeFill { fill: bloodnet.model.FILL_STROKE }, mut v)
         }
         v.row("fill_swatches", ui.Box { gap: 4.0 }) { mut v =>
             for i in 0..10u64 {
@@ -1253,7 +1329,8 @@ priv fn fill_section(current: u8, enabled: bool, mut v: ui.View<bloodnet.app.Msg
                 }
                 let swatch = v.style(sw)
                 if enabled {
-                    v.button_box("f${index}", "Fill color ${index}", .Fixed { pt: 18.0 }, .Fixed { pt: 18.0 }, swatch, bloodnet.app.Msg.SetNodeFill { fill })
+                    v.button_box("f${index}", "${bloodnet.theme.palette_name(index)} fill", .Fixed { pt: 18.0 }, .Fixed { pt: 18.0 }, swatch, bloodnet.app.Msg.SetNodeFill { fill })
+                    tooltip("${bloodnet.theme.palette_name(index)} fill", mut v)
                 } else {
                     v.rect("f${index}", ui.Box { w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 }, style: swatch })
                 }
@@ -1307,6 +1384,7 @@ priv fn edge_style_row(style: bloodnet.model.EdgeStyle, mut v: ui.View<bloodnet.
 
 @derive(Copy)
 pub enum PanelIcon {
+    StrokePattern(bloodnet.model.StrokePattern)
     Order(bloodnet.model.ZMove)
     Align(bloodnet.app.AlignOp)
     Edge(bloodnet.model.EdgeStyle)
@@ -1360,6 +1438,48 @@ priv fn panel_segment_icon_button4(
         _ => ui.CornerRadii.new(0.0, 7.0, 7.0, 0.0)
     }
     panel_icon_button_styled(mut v, key, label, icon, active, .Some(corners), .Fill, 30.0, move msg)
+}
+
+pub fn stroke_pattern_row(current: bloodnet.model.StrokePattern, scope: bloodnet.app.AppearanceTarget, width: f32, enabled: bool, mut v: ui.View<bloodnet.app.Msg>) {
+    v.row("stroke_patterns", ui.Box { w: .Fixed { pt: width }, gap: 0.0, style: appearance_fade(enabled, mut v) }) { mut v =>
+        let patterns: [bloodnet.model.StrokePattern; 4] = [.Solid, .Dashed, .Dotted, .DashDotted]
+        let labels: [str; 4] = ["Solid", "Dashed", "Dotted", "Dash-dotted"]
+        for i in 0..4u64 {
+            let pattern = patterns[i]
+            let msg: bloodnet.app.Msg = .SetStrokePattern { scope, pattern }
+            if enabled {
+                panel_segment_icon_button4(mut v, "pattern${i}", labels[i], .StrokePattern(pattern), pattern == current, i, move msg)
+            } else {
+                let style = v.style(bloodnet.theme.button_style(pattern == current))
+                v.row("pattern${i}", ui.Box { w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, style }) { mut v =>
+                    v.spacer("lead", .Fill, .Fill)
+                    v.canvas_static("icon", ui.Size { w: 16.0, h: 16.0 }) { mut c =>
+                        paint_panel_icon(.StrokePattern(pattern), bloodnet.theme.ink_body(), mut c)
+                    }
+                    v.spacer("trail", .Fill, .Fill)
+                }
+            }
+        }
+    }
+}
+
+priv fn node_stroke_details(s: bloodnet.app.State, id: bloodnet.model.NodeId, width: f32, mut v: ui.View<bloodnet.app.Msg>) {
+    let (pattern, stroke) = if s.net.find_place(id) is .Some(p) {
+        (p.stroke_pattern, p.stroke_opacity)
+    } else if s.net.find_transition(id) is .Some(t) {
+        (t.stroke_pattern, t.stroke_opacity)
+    } else { return }
+    stroke_pattern_row(pattern, .Nodes, width, s.show_styles, mut v)
+    scale_control("stroke_opacity", "Stroke opacity", stroke, .Opacity { scope: .Nodes, fill: false }, width, s.show_styles, mut v)
+}
+
+priv fn node_fill_details(s: bloodnet.app.State, id: bloodnet.model.NodeId, width: f32, mut v: ui.View<bloodnet.app.Msg>) {
+    let fill = if s.net.find_place(id) is .Some(p) { p.fill_opacity }
+        else if s.net.find_transition(id) is .Some(t) { t.fill_opacity }
+        else { return }
+    let choice = s.net.node_fill(id) ?? bloodnet.model.FILL_DEFAULT
+    fill_section(choice, s.show_styles, mut v)
+    scale_control("fill_opacity", "Fill opacity", fill, .Opacity { scope: .Nodes, fill: true }, width, s.show_styles, mut v)
 }
 
 priv fn panel_delete_button(
@@ -1429,6 +1549,7 @@ priv fn panel_icon_button_styled(
         }
         let style = v.style(st)
         v.button_box("action", label, .Fill, .Fill, style, move msg)
+        tooltip(label, mut v)
         let ink = if active { bloodnet.theme.ink() } else { bloodnet.theme.ink_body() }
         v.row("glyph", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
             v.decorative()
@@ -1446,6 +1567,10 @@ priv fn paint_panel_icon(icon: PanelIcon, ink: ui.Color, mut c: ui.canvas.Ctx) {
     let bar = ui.canvas.StrokeStyle { width: 2.2, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
     let guide = ui.canvas.StrokeStyle { width: 1.2, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
     match icon {
+        .StrokePattern(pattern) => {
+            let path: Vec<ui.canvas.Pt> = [ui.canvas.Pt.new(1.0, 8.0), ui.canvas.Pt.new(15.0, 8.0)]
+            bloodnet.draw.paint_pattern_path(path, false, st, pattern, 0.9, mut c)
+        }
         .Order(.Back) => {
             c.line(ui.canvas.Pt.new(8.0, 2.8), ui.canvas.Pt.new(8.0, 10.2), st)
             c.line(ui.canvas.Pt.new(4.8, 7.2), ui.canvas.Pt.new(8.0, 10.4), st)
@@ -1765,6 +1890,7 @@ priv fn inscriptions_section(
                     ins_style.pad = ui.Insets { left: 8.0, top: 6.0, right: if warned { 28.0 } else { 8.0 }, bottom: 6.0, specified: true }
                     let spec = ui.FieldSpec { w: .Fill, h: .Fixed { pt: 30.0 }, style: v.style(ins_style) }
                     v.field("input", "Inscription", ins.text.clone(), spec) { move text => bloodnet.app.Msg.PanelEdit { target: .Inscription { owner, index: i }, text: move text } }
+                    tooltip("Edit inscription", mut v)
                     if warned { field_warning_overlay(mut v) }
                 }
                 v.button_styled("del", "×", del, bloodnet.app.Msg.DeleteInscription { owner, index: i })
@@ -1826,6 +1952,7 @@ priv fn inscriptions_section(
         v.row("new_row", ui.Box { gap: 6.0, align: .Center }) { mut v =>
             let spec = ui.FieldSpec { w: .Fill, h: .Fixed { pt: 30.0 }, style: field_style }
             v.field("new_field", "New inscription", draft, spec) { move text => bloodnet.app.Msg.NewInscriptionEdit { owner, text: move text } }
+            tooltip("Add an inscription", mut v)
             v.on_key(ui.KeyIn.Enter, ui.Mods {}, bloodnet.app.Msg.AddNewInscription { owner })
             v.button_styled("submit", "Add", add, bloodnet.app.Msg.AddNewInscription { owner })
         }
@@ -1925,13 +2052,15 @@ priv fn inspector(
                                 section_rule("rule_edges", mut v)
                                 v.col("edges_section", ui.Box { gap: 8.0 }) { mut v =>
                                     v.text("heading", "Edges", section_heading)
-                                    v.text("caption", "Style", label)
+                                    v.text("caption", "Routing", label)
                                     edge_style_row(arc.style, mut v)
                                     tips_section(arc.tip_from, arc.tip_to, false, mut v)
-                                    color_section(arc.color, .Arcs, s.show_styles, mut v)
+                                    scale_control("tip", "Tip size", arc.tip_size, .ArcTip, slider_w, s.show_styles, mut v)
+                                    color_section(arc.color, .Arcs, arc.stroke_w, s.show_styles, mut v)
                                     v.col("stroke_section", ui.Box { gap: 10.0 }) { mut v =>
                                         scale_control("stroke", "Stroke width", arc.stroke_w, .ArcStroke, slider_w, s.show_styles, mut v)
-                                        scale_control("tip", "Tip size", arc.tip_size, .ArcTip, slider_w, s.show_styles, mut v)
+                                        stroke_pattern_row(arc.stroke_pattern, .Edges, slider_w, s.show_styles, mut v)
+                                        scale_control("stroke_opacity", "Stroke opacity", arc.stroke_opacity, .Opacity { scope: .Edges, fill: false }, slider_w, s.show_styles, mut v)
                                     }
                                     v.button_styled("clear_wp", "Clear waypoints", btn, bloodnet.app.Msg.ClearWaypoints)
                                 }
@@ -1940,16 +2069,16 @@ priv fn inspector(
                         if node_count > 0u64 {
                             if first_selected_node(s) is .Some(node_id) {
                                 let node_color = if s.net.element_color(node_id) is .Some(c) { c } else { 0u8 }
-                                let node_fill = if s.net.node_fill(node_id) is .Some(f) { f } else { bloodnet.model.FILL_DEFAULT }
                                 let node_stroke = if s.net.node_stroke_width(node_id) is .Some(sw) { sw } else { bloodnet.model.NODE_STROKE_DEFAULT }
                                 section_rule("rule_nodes", mut v)
                                 v.col("nodes_section", ui.Box { gap: 8.0 }) { mut v =>
                                     v.text("heading", "Nodes", section_heading)
-                                    color_section(node_color, .Nodes, s.show_styles, mut v)
-                                    fill_section(node_fill, s.show_styles, mut v)
+                                    color_section(node_color, .Nodes, node_stroke, s.show_styles, mut v)
                                     v.col("stroke_section", ui.Box { gap: 8.0 }) { mut v =>
                                         scale_control("stroke", "Stroke width", node_stroke, .NodeStroke, slider_w, s.show_styles, mut v)
+                                        node_stroke_details(s, node_id, slider_w, mut v)
                                     }
+                                    node_fill_details(s, node_id, slider_w, mut v)
                                 }
                             }
                         }
@@ -1967,25 +2096,26 @@ priv fn inspector(
                             panel_delete_button(mut v, "del", "Delete", bloodnet.app.Msg.DeleteSelection)
                         }
                         warnings_button(s, warnings, mut v)
-                        section_rule("rule_arc_style", mut v)
-                        v.text("caption", "Style", section_heading)
-                        edge_style_row(arc.style, mut v)
-                        tips_section(arc.tip_from, arc.tip_to, true, mut v)
+                        section_rule("rule_arc_order", mut v)
+                        order_section(mut v)
                         v.text_box("wayhint", wrap_text(mut v, "Drag + to insert a waypoint. Double-click a point to remove it.", bloodnet.theme.font_body(13.0), content_w), .Fill, .Hug, label)
                         v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
                             v.button_styled("clear_wp", "Clear waypoints", btn, bloodnet.app.Msg.ClearWaypoints)
                         }
-                        section_rule("rule_arc_look", mut v)
-                        v.text("look_heading", "Appearance", section_heading)
-                        color_section(arc.color, .All, s.show_styles, mut v)
-                        v.col("stroke_section", ui.Box { gap: 10.0 }) { mut v =>
-                            scale_control("stroke", "Stroke width", arc.stroke_w, .ArcStroke, slider_w, s.show_styles, mut v)
-                            scale_control("tip", "Tip size", arc.tip_size, .ArcTip, slider_w, s.show_styles, mut v)
-                        }
-                        section_rule("rule_arc_order", mut v)
-                        order_section(mut v)
                         section_rule("rule_arc_ins", mut v)
                         inscriptions_section(s, id, warnings, mut v)
+                        section_rule("rule_arc_look", mut v)
+                        v.text("look_heading", "Appearance", section_heading)
+                        v.text("caption", "Routing", label)
+                        edge_style_row(arc.style, mut v)
+                        tips_section(arc.tip_from, arc.tip_to, true, mut v)
+                        scale_control("tip", "Tip size", arc.tip_size, .ArcTip, slider_w, s.show_styles, mut v)
+                        color_section(arc.color, .All, arc.stroke_w, s.show_styles, mut v)
+                        v.col("stroke_section", ui.Box { gap: 8.0 }) { mut v =>
+                            stroke_pattern_row(arc.stroke_pattern, .Edges, slider_w, s.show_styles, mut v)
+                            scale_control("stroke", "Stroke width", arc.stroke_w, .ArcStroke, slider_w, s.show_styles, mut v)
+                            scale_control("stroke_opacity", "Stroke opacity", arc.stroke_opacity, .Opacity { scope: .Edges, fill: false }, slider_w, s.show_styles, mut v)
+                        }
                     }
                 } else {
                     v.col("nodesel", ui.Box { gap: 8.0 }) { mut v =>
@@ -2005,6 +2135,7 @@ priv fn inspector(
                                     label_style.pad = ui.Insets { left: 8.0, top: 6.0, right: if label_warned { 28.0 } else { 8.0 }, bottom: 6.0, specified: true }
                                     let spec = ui.FieldSpec { w: .Fill, h: .Fixed { pt: 30.0 }, style: v.style(label_style) }
                                     v.field("field", "Label", s.net.label_of(id).clone(), spec) { move text => bloodnet.app.Msg.PanelEdit { target: .Label { owner: id }, text: move text } }
+                                    tooltip("Edit node label", mut v)
                                     if label_warned { field_warning_overlay(mut v) }
                                 }
                                 v.row("side_segments", ui.Box { w: .Fixed { pt: 150.0 }, gap: 0.0 }) { mut v =>
@@ -2016,20 +2147,20 @@ priv fn inspector(
                                 }
                             }
                         }
-                        section_rule("rule_node_look", mut v)
-                        v.text("look_heading", "Appearance", section_heading)
-                        let node_color = if s.net.element_color(id) is .Some(c) { c } else { 0u8 }
-                        color_section(node_color, .All, s.show_styles, mut v)
-                        let node_fill = if s.net.node_fill(id) is .Some(f) { f } else { bloodnet.model.FILL_DEFAULT }
-                        fill_section(node_fill, s.show_styles, mut v)
-                        let node_stroke = if s.net.node_stroke_width(id) is .Some(sw) { sw } else { bloodnet.model.NODE_STROKE_DEFAULT }
-                        v.col("stroke_section", ui.Box { gap: 8.0 }) { mut v =>
-                            scale_control("stroke", "Stroke width", node_stroke, .NodeStroke, slider_w, s.show_styles, mut v)
-                        }
                         section_rule("rule_node_order", mut v)
                         order_section(mut v)
                         section_rule("rule_node_ins", mut v)
                         inscriptions_section(s, id, warnings, mut v)
+                        section_rule("rule_node_look", mut v)
+                        v.text("look_heading", "Appearance", section_heading)
+                        let node_color = s.net.element_color(id) ?? 0u8
+                        let node_stroke = s.net.node_stroke_width(id) ?? bloodnet.model.NODE_STROKE_DEFAULT
+                        color_section(node_color, .Nodes, node_stroke, s.show_styles, mut v)
+                        v.col("stroke_section", ui.Box { gap: 8.0 }) { mut v =>
+                            scale_control("stroke", "Stroke width", node_stroke, .NodeStroke, slider_w, s.show_styles, mut v)
+                            node_stroke_details(s, id, slider_w, mut v)
+                        }
+                        node_fill_details(s, id, slider_w, mut v)
                     }
                 }
             }

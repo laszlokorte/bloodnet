@@ -96,7 +96,7 @@ old_dispatch = """  function dispatchScroll(movePt, sx, sy) {
     const after = send(ev.scroll, 0, sx, sy, now)"""
 new_dispatch = """  function dispatchScroll(movePt, sx, sy, modBits = 0) {
     const now = movePt ? performance.now() : lastStepNow
-    if (movePt && !send(ev.move, 0, movePt[0], movePt[1], now)) return false
+    if (movePt && !send(ev.move, 0, movePt[0], movePt[1], now, false)) return false
     if (tornDown || ui.dead) return false
     const before = !captureScroll && lastFrame ? frameDigest(lastFrame) : null
     const after = send(ev.scroll, modBits, sx, sy, now)"""
@@ -104,6 +104,14 @@ if old_dispatch not in s or s.count(old_dispatch) != 1:
     raise SystemExit("Unexpected scroll dispatch in host.js")
 else:
     s = s.replace(old_dispatch, new_dispatch, 1)
+old_scroll_result = """    const before = !captureScroll && lastFrame ? frameDigest(lastFrame) : null
+    const after = send(ev.scroll, modBits, sx, sy, now)
+    if (!after) return false
+    return captureScroll || (before !== null && frameDigest(after) !== before)"""
+new_scroll_result = """    return !!send(ev.scroll, modBits, sx, sy, now)"""
+if s.count(old_scroll_result) != 1:
+    raise SystemExit("Unexpected scroll result handling in host.js")
+s = s.replace(old_scroll_result, new_scroll_result, 1)
 
 old_listen = """    listen(surface, 'wheel', e => {
       if (tornDown || ui.dead || e.defaultPrevented || e.ctrlKey || e.metaKey) return
@@ -131,8 +139,8 @@ new_listen = """    listen(surface, 'wheel', e => {
       const sx = clampI32(dx * 16)
       const sy = clampI32(dy * 16)
       if ((dx === 0 && dy === 0) || (sx === 0 && sy === 0)) return
-      if (dispatchScroll(readPoint(e), sx, sy, modBits)) e.preventDefault()
-      else if (modBits !== 0) e.preventDefault()
+      queueWheel(readPoint(e), sx, sy, modBits)
+      e.preventDefault()
     }, { passive: false })"""
 if s.count(old_listen) != 1:
     raise SystemExit("Unexpected wheel listener in host.js")
@@ -142,6 +150,42 @@ def patch(source, old, new):
     if source.count(old) != 1:
         raise SystemExit(f"Unexpected Blood web host: {old}")
     return source.replace(old, new)
+
+s = patch(s, "  function resize() {", """  let wheelRaf = 0
+  let pendingWheel = null
+  function flushWheel() {
+    if (wheelRaf) cancelAnimationFrame(wheelRaf)
+    wheelRaf = 0
+    const pending = pendingWheel
+    pendingWheel = null
+    if (pending && (pending.dx !== 0 || pending.dy !== 0)) {
+      dispatchScroll(pending.point, pending.dx, pending.dy, pending.mods)
+    }
+  }
+  function queueWheel(point, dx, dy, mods) {
+    if (pendingWheel && pendingWheel.mods !== mods) flushWheel()
+    if (pendingWheel) {
+      pendingWheel.point = point
+      pendingWheel.dx = clampI32(pendingWheel.dx + dx)
+      pendingWheel.dy = clampI32(pendingWheel.dy + dy)
+    } else {
+      pendingWheel = { point, dx, dy, mods }
+    }
+    if (!wheelRaf) {
+      wheelRaf = requestAnimationFrame(() => {
+        wheelRaf = 0
+        const pending = pendingWheel
+        pendingWheel = null
+        if (pending && (pending.dx !== 0 || pending.dy !== 0)) {
+          dispatchScroll(pending.point, pending.dx, pending.dy, pending.mods)
+        }
+      })
+    }
+  }
+
+  function resize() {""")
+s = patch(s, "function send(type = 0, mods = 0, a = 0, b = 0, now = performance.now()) {",  "function send(type = 0, mods = 0, a = 0, b = 0, now = performance.now(), paintFrame = true) {")
+s = patch(s, "      paint(frame)\n      sync(frame, type === ev.down)", "      if (paintFrame) {\n        paint(frame)\n        sync(frame, type === ev.down)\n      }")
 
 s = patch(s, '  function point(type, e) {', """  function modifiers(e) {
     return (e.metaKey ? 1 : 0) | (e.shiftKey ? 2 : 0) | (e.altKey ? 4 : 0) | (e.ctrlKey ? 8 : 0)
@@ -181,18 +225,30 @@ s = patch(s,
         b.style.height = `${h}px`
 """,
     """        const [x, y, w, h] = c.rect
-        b.style.transform = `translate3d(${x}px,${y}px,0)`
-        b.style.width = `${w}px`
-        b.style.height = `${h}px`
+        const transform = `translate3d(${x}px,${y}px,0)`
+        const width = `${w}px`
+        const height = `${h}px`
+        if (b.style.transform !== transform) b.style.transform = transform
+        if (b.style.width !== width) b.style.width = width
+        if (b.style.height !== height) b.style.height = height
         if (input) {
           const fieldName = c.name ?? ''
           const inlineCanvas = fieldName === 'Edit label' || fieldName === 'Edit inscription'
-          b.style.fontSize = inlineCanvas ? `${Math.max(1, h / 1.7)}px` : '14px'
-          b.style.fontWeight = fieldName === 'Edit label' || fieldName === 'Label' ? '700' : '400'
+          const fontSize = inlineCanvas ? `${Math.max(1, h / 1.7)}px` : '14px'
+          const fontWeight = fieldName === 'Edit label' || fieldName === 'Label' ? '700' : '400'
+          const fontFamily = fieldName === 'Edit label' ? 'system-ui, sans-serif' : 'ui-monospace, SFMono-Regular, Menlo, monospace'
+          const padding = inlineCanvas ? '0px 4px' : '0px 8px'
+          if (b.style.fontSize !== fontSize) b.style.fontSize = fontSize
+          if (b.style.fontWeight !== fontWeight) b.style.fontWeight = fontWeight
+          if (b.style.fontFamily !== fontFamily) b.style.fontFamily = fontFamily
           // Sidebar fields use 8pt insets; inline canvas editors use 4pt.
-          b.style.padding = inlineCanvas ? '0 4px' : '0 8px'
+          if (b.style.padding !== padding) b.style.padding = padding
         }
 """)
+# Inline editors have accessible names for typography and keyboard routing, not placeholders.
+s = patch(s,
+    "const placeholder = readOnly ? '' : (c.name ?? '')",
+    "const placeholder = readOnly || c.name === 'Edit label' || c.name === 'Edit inscription' ? '' : (c.name ?? '')")
 # Forward right/middle mouse buttons and suppress the canvas context menu.
 s = patch(s,
     "if (pointer !== null || e.button !== 0 || !e.isPrimary) return",
@@ -240,29 +296,28 @@ s = patch(s,
         return
       }
 """)
-# Forward Enter from a focused platform text field so the app can confirm inline edits.
+# Forward Tab from inline inscriptions and unmodified Up/Down from the search field.
+# Blood 0.0.28 routes focused text-input keys through the accessibility mirror's onKeyDown.
 s = patch(s,
-    """      if (e.key === 'Tab') {
-        setClass('pointer-focus', false)
-        if (wasPointer) send(ev.key, 0, 0)
-      }
+    """      const forward = inAccess(e.target) && (
+        (e.key === 'Escape' && isEditableTarget(e.target)) ||
+        (e.key === 'Enter' && isInputElement(e.target))
+      )
 """,
-    """      if (e.key === 'Enter') {
-        e.preventDefault()
-        if (!e.repeat) send(ev.key, e.shiftKey ? 2 : 0, 13)
-        return
-      }
-      if (e.key === 'Tab' && e.target?.ariaLabel === 'Edit inscription') {
-        e.preventDefault()
-        setClass('pointer-focus', false)
-        if (!e.repeat) send(ev.key, e.shiftKey ? 2 : 0, 9)
-        return
-      }
-      if (e.key === 'Tab') {
-        setClass('pointer-focus', false)
-        if (wasPointer) send(ev.key, 0, 0)
-      }
+    """      const forward = inAccess(e.target) && (
+        (e.key === 'Escape' && isEditableTarget(e.target)) ||
+        (e.key === 'Enter' && isInputElement(e.target)) ||
+        (e.key === 'Tab' && e.target?.ariaLabel === 'Edit inscription') ||
+        (!e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') &&
+          e.target?.ariaLabel === 'Search labels and inscriptions')
+      )
 """)
+s = patch(s,
+    "if (!e.repeat) send(ev.key, e.shiftKey ? 2 : 0, keyCode(e.key))",
+    """// The host ABI uses 0xF700 and 0xF701 for Up and Down.
+        const code = e.key === 'Tab' ? 9 : e.key === 'ArrowUp' ? 0xF700
+          : e.key === 'ArrowDown' ? 0xF701 : keyCode(e.key)
+        if (!e.repeat || code === 0xF700 || code === 0xF701) send(ev.key, e.shiftKey ? 2 : 0, code)""")
 # Forward Tab while a pointer drag is held so the app can toggle edge creation modes
 # instead of letting the browser move focus away from the canvas.
 s = patch(s,
@@ -309,7 +364,7 @@ const TRI_META_FLAGS = 52
 
 function scanTris(frame) {
   const count = validCount(frame.tris, frame.triCount, STRIDE.tri)
-  const info = { base: 0, overlay: 0, maxBase: 0, maxOverlay: 0 }
+  const info = { base: 0, overlay: 0, maxBase: 0, maxOverlay: 0, baseBands: [], overlayBands: [] }
   if (!count) return info
   const data = new DataView(frame.tris.buffer, frame.tris.byteOffset, count * STRIDE.tri)
   for (let i = 0; i < count; i++) {
@@ -319,17 +374,21 @@ function scanTris(frame) {
     if ((flags & QUAD_OVERLAY) !== 0) {
       info.overlay++
       if (band > info.maxOverlay) info.maxOverlay = band
+      if (!info.overlayBands[band]) info.overlayBands[band] = []
+      info.overlayBands[band].push(i)
     } else {
       info.base++
       if (band > info.maxBase) info.maxBase = band
+      if (!info.baseBands[band]) info.baseBands[band] = []
+      info.baseBands[band].push(i)
     }
   }
   return info
 }
 
-function drawTris2d(ctx, frame, wantOverlay, band) {
+function drawTris2d(ctx, frame, indices) {
+  if (!indices || !indices.length) return
   const count = validCount(frame.tris, frame.triCount, STRIDE.tri)
-  if (!count) return
   const data = new DataView(frame.tris.buffer, frame.tris.byteOffset, count * STRIDE.tri)
   ctx.save()
   try {
@@ -337,11 +396,8 @@ function drawTris2d(ctx, frame, wantOverlay, band) {
     let open = false
     let fillStyle = null
     const flush = () => { if (open) { ctx.fill(); open = false } }
-    for (let i = 0; i < count; i++) {
+    for (const i of indices) {
       const p = i * STRIDE.tri
-      const flags = data.getUint32(p + TRI_META_FLAGS, true)
-      if (((flags & QUAD_OVERLAY) !== 0) !== wantOverlay) continue
-      if (((flags >>> 8) & 0xff) !== band) continue
       const ax = data.getFloat32(p, true)
       const ay = data.getFloat32(p + 4, true)
       const bx = data.getFloat32(p + 8, true)
@@ -421,7 +477,7 @@ new_top = """      const qMax = qTotal ? (wantOverlay ? part.ovMaxBand : part.ba
       for (let b = 0; b <= top; b++) {
         const qn = bandCount(qCounts, qTotal, b)
         if (qn > 0) emitQuads(qOrder, qFirst ? qFirst[b] : qBase, qn)
-        if (triTotal > 0) drawTris2d(target, frame, wantOverlay, b)
+        if (triTotal > 0) drawTris2d(target, frame, wantOverlay ? triInfo.overlayBands[b] : triInfo.baseBands[b])
         const sn = bandCount(sCounts, sTotal, b)
         if (sn > 0) emitStrokes(sOrder, sFirst ? sFirst[b] : sBase, sn)"""
 if r.count(old_top) != 1:
@@ -672,7 +728,7 @@ w = patch(w, "  return {\n    get dead() { return dead },", """  const PERSIST_K
 
   return {
     get dead() { return dead },""")
-w = patch(w, "      return guard(() => {\n        const ok = e.step_surface(", "      const frame = guard(() => {\n        const ok = e.step_surface(")
+w = patch(w, "      const nowNs = msToNs(now)\n      return guard(() => {\n        const ok = callExport(() => e.step_surface(", "      const nowNs = msToNs(now)\n      const frame = guard(() => {\n        const ok = callExport(() => e.step_surface(")
 w = patch(w, """          runBytes: viewBytes(planes.runs, nr),
           runs,
         }

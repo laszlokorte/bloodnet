@@ -470,7 +470,7 @@ test "selected elements expose color and edge metric controls" {
     let base = ui.key("root").child("inspector_slot").child("inspector").child("arcsel")
     let swatch = base.child("color_section").child("swatches").child("c0")
     let stroke_slider = base.child("stroke_section").child("stroke_control").child("stroke_slider").child("action")
-    let tip_slider = base.child("stroke_section").child("tip_control").child("tip_slider").child("action")
+    let tip_slider = base.child("tip_control").child("tip_slider").child("action")
     assert w.rect_of(swatch) is .Some(_)
     assert w.rect_of(stroke_slider) is .Some(_)
     assert w.rect_of(tip_slider) is .Some(_)
@@ -482,7 +482,7 @@ test "dragging the arc stroke scale changes the stroke width in one undo step" {
     let t = app.net.add_transition(bloodnet.model.Vec2.new(300.0, 100.0))
     let .Some(a) = app.net.add_arc(p, t) else { assert false; return }
     app.select(.Some(a))
-    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 1000.0)
     w.prefer(.Instant)
     let sh = ui.FakeShell {}
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
@@ -1011,7 +1011,7 @@ test "arc style and tips controls use icon segment buttons" {
     let t = app.net.add_transition(bloodnet.model.Vec2.new(300.0, 100.0))
     let .Some(a) = app.net.add_arc(p, t) else { assert false; return }
     app.select(.Some(a))
-    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 1000.0)
     w.prefer(.Instant)
     let sh = ui.FakeShell {}
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
@@ -1030,6 +1030,9 @@ test "arc style and tips controls use icon segment buttons" {
     assert w.rect_of(to.child("t_none").child("action")) is .Some(_)
     assert w.rect_of(to.child("t_single").child("action")) is .Some(_)
     assert w.rect_of(to.child("t_double").child("action")) is .Some(_)
+    let .Some(order) = w.rect_of(base.child("order")) else { assert false; return }
+    let .Some(appearance) = w.rect_of(base.child("look_heading")) else { assert false; return }
+    assert order.y + order.h <= appearance.y
     let rev = tips_body.child("rev").child("action")
     assert w.rect_of(rev) is .Some(_)
     w.input_with(mut app, ui.Input.Activate { id: styles.child("step").child("action") }, view_draw, view_on)
@@ -1139,7 +1142,7 @@ test "scribble options bar exposes color swatches" {
     w.prefer(.Instant)
     let sh = ui.FakeShell {}
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
-    let swatch = ui.key("root").child("tool_options_slot").child("tool_options").child("colors").child("a5")
+    let swatch = ui.key("root").child("tool_options_slot").child("tool_options").child("palette").child("colors").child("a5")
     assert w.rect_of(swatch) is .Some(_)
     w.input_with(mut app, ui.Input.Activate { id: swatch }, view_draw, view_on)
     assert app.annotation_color == 5u8
@@ -1148,35 +1151,78 @@ test "scribble options bar exposes color swatches" {
 test "place and transition tool options edit initial appearance" {
     let app = bloodnet.app.State.new()
     app.tool = bloodnet.app.Tool.Place
-    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1360.0, 760.0)
     w.prefer(.Instant)
     let sh = ui.FakeShell {}
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
     let base = ui.key("root").child("tool_options_slot").child("tool_options")
     let color = base.child("color_group").child("control").child("swatches").child("c4")
-    let fill_none = base.child("fill_group").child("control").child("fill_modes").child("none")
+    let fill_none = base.child("fill_group").child("control").child("fill_modes").child("none").child("action")
     let fill_swatch = base.child("fill_group").child("control").child("fill_swatches").child("f6")
-    let slider = base.child("stroke_group").child("control").child("stroke_slider").child("action")
+    let menu = ui.key("root").child("tool_options_slot").child("slider_menu").child("content")
+    let slider = menu.child("stroke_control").child("stroke_slider").child("action")
     assert w.rect_of(color) is .Some(_)
     assert w.rect_of(fill_none) is .Some(_)
     assert w.rect_of(fill_swatch) is .Some(_)
-    assert w.rect_of(slider) is .Some(_)
-    // Captions sit centered above their controls; all controls share one row.
-    let .Some(c_ctl) = w.rect_of(base.child("color_group").child("control")) else { assert false; return }
-    let .Some(f_ctl) = w.rect_of(base.child("fill_group").child("control")) else { assert false; return }
-    let .Some(s_ctl) = w.rect_of(base.child("stroke_group").child("control")) else { assert false; return }
-    let .Some(c_cap) = w.rect_of(base.child("color_group").child("caption")) else { assert false; return }
-    let .Some(f_cap) = w.rect_of(base.child("fill_group").child("caption")) else { assert false; return }
-    let .Some(s_cap) = w.rect_of(base.child("stroke_group").child("caption")) else { assert false; return }
-    assert (c_ctl.y - f_ctl.y).abs() < 0.01 && (f_ctl.y - s_ctl.y).abs() < 0.01
-    assert c_ctl.x + c_ctl.w <= f_ctl.x + 0.01 && f_ctl.x + f_ctl.w <= s_ctl.x + 0.01
-    assert c_cap.y + c_cap.h <= c_ctl.y + 0.01 && f_cap.y + f_cap.h <= f_ctl.y + 0.01 && s_cap.y + s_cap.h <= s_ctl.y + 0.01
+    assert w.rect_of(slider).is_none()
+    let .Some(c_ctl) = w.rect_of(color) else { assert false; return }
+    let .Some(f_ctl) = w.rect_of(fill_swatch) else { assert false; return }
+    let .Some(toggle) = w.rect_of(base.child("metrics").child("width")) else { assert false; return }
+    assert (c_ctl.y + c_ctl.h * 0.5 - f_ctl.y - f_ctl.h * 0.5).abs() < 0.01
+    assert c_ctl.x + c_ctl.w <= f_ctl.x && f_ctl.x + f_ctl.w <= toggle.x
+    let .Some(fill_end) = w.rect_of(base.child("fill_group").child("control").child("fill_swatches").child("f9")) else { assert false; return }
+    let .Some(dashes) = w.rect_of(base.child("stroke_patterns")) else { assert false; return }
+    assert (dashes.x - fill_end.x - fill_end.w - 10.0).abs() < 0.01
+    assert (toggle.x - dashes.x - dashes.w - 10.0).abs() < 0.01
     w.input_with(mut app, ui.Input.Activate { id: color }, view_draw, view_on)
     assert app.place_defaults.color == 4u8
+    let stroke_none = base.child("color_group").child("control").child("stroke_none").child("action")
+    let stroke_default = base.child("color_group").child("control").child("stroke_default").child("action")
+    let .Some(color_rect) = w.rect_of(color) else { assert false; return }
+    let .Some(none_rect) = w.rect_of(stroke_none) else { assert false; return }
+    let .Some(fill_none_rect) = w.rect_of(fill_none) else { assert false; return }
+    let .Some(fill_rect) = w.rect_of(fill_swatch) else { assert false; return }
+    assert none_rect.w == color_rect.w && none_rect.h == color_rect.h
+    assert fill_none_rect.w == fill_rect.w && fill_none_rect.h == fill_rect.h
+    w.input_with(mut app, ui.Input.Activate { id: stroke_none }, view_draw, view_on)
+    assert app.place_defaults.stroke_w == 0.0
+    w.input_with(mut app, ui.Input.Activate { id: stroke_default }, view_draw, view_on)
+    assert app.place_defaults.stroke_w == bloodnet.model.NODE_STROKE_DEFAULT && app.place_defaults.color == 0u8
+    w.input_with(mut app, ui.Input.Activate { id: color }, view_draw, view_on)
     w.input_with(mut app, ui.Input.Activate { id: fill_none }, view_draw, view_on)
     assert app.place_defaults.fill == bloodnet.model.FILL_NONE
     w.input_with(mut app, ui.Input.Activate { id: fill_swatch }, view_draw, view_on)
     assert app.place_defaults.fill == bloodnet.model.FILL_COLOR_BASE + 6u8
+    let pattern = base.child("stroke_patterns").child("pattern3").child("action")
+    let opacity = menu.child("fill_opacity_control").child("fill_opacity_slider").child("action")
+    assert w.rect_of(pattern) is .Some(_)
+    w.input_with(mut app, ui.Input.Activate { id: pattern }, view_draw, view_on)
+    assert app.place_defaults.stroke_pattern == .DashDotted
+    let fill_toggle = base.child("metrics").child("fill_opacity")
+    let .Some(tr) = w.rect_of(fill_toggle) else { assert false; return }
+    let tx = tr.x + tr.w * 0.5
+    let ty = tr.y + tr.h * 0.5
+    w.input_with(mut app, ui.Input.Down { x: tx, y: ty }, view_draw, view_on)
+    w.input_with(mut app, ui.Input.Up { x: tx, y: ty }, view_draw, view_on)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    assert app.tool_slider_menu == .Some(.Opacity { scope: .NodeTool(.Place), fill: true })
+    assert w.rect_of(slider).is_none()
+    let .Some(op) = w.rect_of(opacity) else { assert false; return }
+    let .Some(panel) = w.rect_of(menu) else { assert false; return }
+    assert (panel.w - op.w - 16.0).abs() < 0.01
+    let ox = op.x + op.w * 0.5
+    let oy = op.y + op.h * 0.5
+    w.input_with(mut app, ui.Input.Move { x: ox, y: oy }, view_draw, view_on)
+    w.input_with(mut app, ui.Input.Down { x: ox, y: oy }, view_draw, view_on)
+    w.input_with(mut app, ui.Input.Move { x: ox + 24.0, y: oy }, view_draw, view_on)
+    w.input_with(mut app, ui.Input.Up { x: ox + 24.0, y: oy }, view_draw, view_on)
+    assert app.place_defaults.fill_opacity == 0.8 && app.place_defaults.stroke_opacity == 1.0
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let .Some(after) = w.rect_of(opacity) else { assert false; return }
+    assert after.x == op.x && after.y == op.y && after.w == op.w && after.h == op.h
+    w.input_with(mut app, ui.Input.Activate { id: base.child("metrics").child("width").child("action") }, view_draw, view_on)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    assert app.tool_slider_menu == .Some(.PlaceToolStroke) && w.rect_of(opacity).is_none()
     let .Some(r) = w.rect_of(slider) else { assert false; return }
     let cx = r.x + r.w * 0.5
     let cy = r.y + r.h * 0.5
@@ -1185,8 +1231,11 @@ test "place and transition tool options edit initial appearance" {
     w.input_with(mut app, ui.Input.Move { x: cx - 12.0, y: cy }, view_draw, view_on)
     w.input_with(mut app, ui.Input.Up { x: cx - 12.0, y: cy }, view_draw, view_on)
     assert app.place_defaults.stroke_w > bloodnet.model.NODE_STROKE_DEFAULT
+    w.input_with(mut app, ui.Input.Activate { id: base.child("metrics").child("width").child("action") }, view_draw, view_on)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    assert w.rect_of(slider).is_none()
     app.tool = bloodnet.app.Tool.Transition
-    let w2 = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    let w2 = ui.Scene.open<bloodnet.app.Msg>(128u64, 1360.0, 760.0)
     w2.prefer(.Instant)
     let sh2 = ui.FakeShell {}
     let _ = w2.step_with(app, mut sh2, ui.OutlineText {}, view_draw)
@@ -1199,7 +1248,7 @@ test "place and transition tool options edit initial appearance" {
 test "edge tool options edit style tips color and automatic metrics" {
     let app = bloodnet.app.State.new()
     app.tool = bloodnet.app.Tool.Arc
-    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1360.0, 760.0)
     w.prefer(.Instant)
     let sh = ui.FakeShell {}
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
@@ -1208,26 +1257,22 @@ test "edge tool options edit style tips color and automatic metrics" {
     let from_double = base.child("from_group").child("control").child("f_double").child("action")
     let to_none = base.child("to_group").child("control").child("t_none").child("action")
     let color = base.child("color_group").child("control").child("swatches").child("c5")
-    let auto_stroke = base.child("stroke_group").child("control").child("auto")
-    let auto_tip = base.child("tip_group").child("control").child("auto")
-    let stroke_slider = base.child("stroke_group").child("control").child("slider_wrap").child("stroke_slider").child("action")
-    assert w.rect_of(smooth) is .Some(_) && w.rect_of(from_double) is .Some(_) && w.rect_of(to_none) is .Some(_)
-    assert w.rect_of(color) is .Some(_) && w.rect_of(auto_stroke) is .Some(_) && w.rect_of(auto_tip) is .Some(_)
-    // Every option group is a single row with the caption centered above its control.
-    let .Some(st_ctl) = w.rect_of(base.child("style_group").child("control")) else { assert false; return }
-    let .Some(fr_ctl) = w.rect_of(base.child("from_group").child("control")) else { assert false; return }
-    let .Some(to_ctl) = w.rect_of(base.child("to_group").child("control")) else { assert false; return }
-    let .Some(co_ctl) = w.rect_of(base.child("color_group").child("control")) else { assert false; return }
-    let .Some(sk_ctl) = w.rect_of(base.child("stroke_group").child("control")) else { assert false; return }
-    let .Some(tp_ctl) = w.rect_of(base.child("tip_group").child("control")) else { assert false; return }
-    assert (st_ctl.y - fr_ctl.y).abs() < 0.01 && (fr_ctl.y - to_ctl.y).abs() < 0.01
-    assert (to_ctl.y - co_ctl.y).abs() < 0.01 && (co_ctl.y - sk_ctl.y).abs() < 0.01 && (sk_ctl.y - tp_ctl.y).abs() < 0.01
-    assert st_ctl.x + st_ctl.w <= fr_ctl.x + 0.01 && fr_ctl.x + fr_ctl.w <= to_ctl.x + 0.01
-    assert to_ctl.x + to_ctl.w <= co_ctl.x + 0.01 && co_ctl.x + co_ctl.w <= sk_ctl.x + 0.01
-    assert sk_ctl.x + sk_ctl.w <= tp_ctl.x + 0.01
-    let .Some(st_cap) = w.rect_of(base.child("style_group").child("caption")) else { assert false; return }
-    let .Some(sk_cap) = w.rect_of(base.child("stroke_group").child("caption")) else { assert false; return }
-    assert st_cap.y + st_cap.h <= st_ctl.y + 0.01 && sk_cap.y + sk_cap.h <= sk_ctl.y + 0.01
+    let menu = ui.key("root").child("tool_options_slot").child("slider_menu").child("content")
+    let auto_stroke = menu.child("stroke_group").child("auto")
+    let auto_tip = menu.child("tip_group").child("auto")
+    let stroke_slider = menu.child("stroke_group").child("stroke_control").child("stroke_slider").child("action")
+    assert w.rect_of(auto_stroke).is_none() && w.rect_of(auto_tip).is_none()
+    let .Some(st_ctl) = w.rect_of(smooth) else { assert false; return }
+    let .Some(fr_ctl) = w.rect_of(from_double) else { assert false; return }
+    let .Some(to_ctl) = w.rect_of(to_none) else { assert false; return }
+    let .Some(co_ctl) = w.rect_of(color) else { assert false; return }
+    assert st_ctl.x < fr_ctl.x && fr_ctl.x < to_ctl.x && to_ctl.x < co_ctl.x
+    assert (st_ctl.y + st_ctl.h * 0.5 - co_ctl.y - co_ctl.h * 0.5).abs() < 0.01
+    let .Some(color_end) = w.rect_of(base.child("color_group").child("control").child("swatches").child("c9")) else { assert false; return }
+    let .Some(dashes) = w.rect_of(base.child("stroke_patterns")) else { assert false; return }
+    let .Some(metrics) = w.rect_of(base.child("metrics")) else { assert false; return }
+    assert (dashes.x - color_end.x - color_end.w - 10.0).abs() < 0.01
+    assert (metrics.x - dashes.x - dashes.w - 10.0).abs() < 0.01
     w.input_with(mut app, ui.Input.Activate { id: smooth }, view_draw, view_on)
     assert app.arc_defaults.style == .Smooth
     w.input_with(mut app, ui.Input.Activate { id: from_double }, view_draw, view_on)
@@ -1236,8 +1281,14 @@ test "edge tool options edit style tips color and automatic metrics" {
     w.input_with(mut app, ui.Input.Activate { id: color }, view_draw, view_on)
     assert app.arc_defaults.color == 5u8
     assert app.arc_defaults.auto_stroke && app.arc_defaults.auto_tip
+    w.input_with(mut app, ui.Input.Activate { id: base.child("metrics").child("width").child("action") }, view_draw, view_on)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    assert app.tool_slider_menu == .Some(.ArcToolStroke)
+    assert w.rect_of(auto_tip).is_none()
     // Auto disables its slider: dragging while automatic leaves the metric untouched.
     let .Some(r0) = w.rect_of(stroke_slider) else { assert false; return }
+    let .Some(panel) = w.rect_of(menu) else { assert false; return }
+    assert (panel.w - r0.w - 16.0).abs() < 0.01
     w.input_with(mut app, ui.Input.Move { x: r0.x + r0.w * 0.5, y: r0.y + r0.h * 0.5 }, view_draw, view_on)
     w.input_with(mut app, ui.Input.Down { x: r0.x + r0.w * 0.5, y: r0.y + r0.h * 0.5 }, view_draw, view_on)
     w.input_with(mut app, ui.Input.Move { x: r0.x + r0.w * 0.5 - 12.0, y: r0.y + r0.h * 0.5 }, view_draw, view_on)
@@ -1259,6 +1310,9 @@ test "edge tool options edit style tips color and automatic metrics" {
     w.input_with(mut app, ui.Input.Move { x: cx - 12.0, y: cy }, view_draw, view_on)
     w.input_with(mut app, ui.Input.Up { x: cx - 12.0, y: cy }, view_draw, view_on)
     assert app.arc_defaults.stroke_w > 2.0
+    w.input_with(mut app, ui.Input.Activate { id: base.child("metrics").child("tip").child("action") }, view_draw, view_on)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    assert app.tool_slider_menu == .Some(.ArcToolTip) && w.rect_of(auto_stroke).is_none()
     w.input_with(mut app, ui.Input.Activate { id: auto_tip }, view_draw, view_on)
     assert !app.arc_defaults.auto_tip
 }
@@ -1392,6 +1446,15 @@ test "search highlights every visible match and arrow keys navigate results" {
     assert app.search_active == 0u64 && app.selection == .Some(p)
     w.input_with(mut app, ui.Input.Key { key: ui.KeyIn.Up }, view_draw, view_on)
     assert app.search_active == 1u64 && app.selection == .Some(t)
+    w.input_with(mut app, ui.Input.Key { key: ui.KeyIn.Enter }, view_draw, view_on)
+    assert !app.show_search_panel && app.selection == .Some(t)
+
+    app.show_search_panel = true
+    app.search_field.set("no matching result")
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    w.input_with(mut app, ui.Input.Focus { id: input }, view_draw, view_on)
+    w.input_with(mut app, ui.Input.Key { key: ui.KeyIn.Enter }, view_draw, view_on)
+    assert app.show_search_panel && app.selection == .Some(t)
 }
 
 test "scribble options bar exposes stroke width slider and zoom toggle" {
@@ -1402,15 +1465,18 @@ test "scribble options bar exposes stroke width slider and zoom toggle" {
     let sh = ui.FakeShell {}
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
     let base = ui.key("root").child("tool_options_slot").child("tool_options")
-    let slider = base.child("width_control").child("width_slider").child("action")
+    let slider = ui.key("root").child("tool_options_slot").child("slider_menu").child("content").child("width_control").child("width_slider").child("action")
     let zoom = base.child("b_annotation_zoom").child("action")
     let clear = base.child("b_clear_annotations")
-    assert w.rect_of(slider) is .Some(_) && w.rect_of(zoom) is .Some(_) && w.rect_of(clear) is .Some(_)
+    assert w.rect_of(slider).is_none() && w.rect_of(zoom).is_some() && w.rect_of(clear).is_some()
     assert app.annotation_zoom_scaled
     w.input_with(mut app, ui.Input.Activate { id: zoom }, view_draw, view_on)
     assert !app.annotation_zoom_scaled
     w.input_with(mut app, ui.Input.Activate { id: zoom }, view_draw, view_on)
     assert app.annotation_zoom_scaled
+    w.input_with(mut app, ui.Input.Activate { id: base.child("width").child("action") }, view_draw, view_on)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    assert app.tool_slider_menu == .Some(.AnnotationWidth)
     let .Some(r) = w.rect_of(slider) else { assert false; return }
     let cx = r.x + r.w * 0.5
     let cy = r.y + r.h * 0.5
@@ -1419,4 +1485,133 @@ test "scribble options bar exposes stroke width slider and zoom toggle" {
     w.input_with(mut app, ui.Input.Move { x: cx - 12.0, y: cy }, view_draw, view_on)
     w.input_with(mut app, ui.Input.Up { x: cx - 12.0, y: cy }, view_draw, view_on)
     assert app.annotation_stroke_width > bloodnet.app.ANNOTATION_WIDTH_PX
+}
+
+
+test "inspector default and none modes match color swatch dimensions" {
+    let app = bloodnet.app.State.new()
+    let p = app.net.add_place(bloodnet.model.Vec2.new(100.0, 100.0))
+    app.select(.Some(p))
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let base = ui.key("root").child("inspector_slot").child("inspector").child("nodesel")
+    let stroke = base.child("color_section").child("swatches")
+    let fill = base.child("fill_section")
+    let .Some(sr) = w.rect_of(stroke.child("c3")) else { assert false; return }
+    let .Some(fr) = w.rect_of(fill.child("fill_swatches").child("f3")) else { assert false; return }
+    for key in ["stroke_default", "stroke_none"] {
+        let .Some(r) = w.rect_of(stroke.child(key).child("action")) else { assert false; return }
+        assert r.w == sr.w && r.h == sr.h
+    }
+    for key in ["default", "none"] {
+        let .Some(r) = w.rect_of(fill.child("fill_modes").child(key).child("action")) else { assert false; return }
+        assert r.w == fr.w && r.h == fr.h
+    }
+    let .Some(none) = w.rect_of(stroke.child("stroke_none").child("action")) else { assert false; return }
+    let x = none.x + none.w * 0.5
+    let y = none.y + none.h * 0.5
+    w.input_with(mut app, ui.Input.Down { x, y }, view_draw, view_on)
+    w.input_with(mut app, ui.Input.Up { x, y }, view_draw, view_on)
+    assert app.net.node_stroke_width(p) == .Some(0.0)
+    w.input_with(mut app, ui.Input.Activate { id: stroke.child("stroke_default").child("action") }, view_draw, view_on)
+    assert app.net.node_stroke_width(p) == .Some(bloodnet.model.NODE_STROKE_DEFAULT)
+    w.input_with(mut app, ui.Input.Activate { id: fill.child("fill_modes").child("none").child("action") }, view_draw, view_on)
+    assert app.net.node_fill(p) == .Some(bloodnet.model.FILL_NONE)
+    w.input_with(mut app, ui.Input.Activate { id: fill.child("fill_modes").child("default").child("action") }, view_draw, view_on)
+    assert app.net.node_fill(p) == .Some(bloodnet.model.FILL_DEFAULT)
+}
+
+test "swatch and slider dropdown offer delayed hover tooltips" {
+    let app = bloodnet.app.State.new()
+    app.tool = .Place
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1360.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let root = ui.key("root")
+    let base = root.child("tool_options_slot").child("tool_options")
+    let swatch = base.child("color_group").child("control").child("swatches").child("c4")
+    let .Some(sr) = w.rect_of(swatch) else { assert false; return }
+    w.input_with(mut app, ui.Input.Move { x: sr.x + sr.w * 0.5, y: sr.y + sr.h * 0.5 }, view_draw, view_on)
+    let .Some(pending) = app.hover_tip else { assert false; return }
+    assert pending.text == "Green stroke" && !pending.visible
+    w.input_with(mut app, ui.Input.Tick { now_ns: 1_000_000_000u64 }, view_draw, view_on)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    assert w.rect_of(root.child("tooltip_slot").child("tooltip")).is_some()
+    let dropdown = base.child("metrics").child("fill_opacity").child("action")
+    let .Some(dr) = w.rect_of(dropdown) else { assert false; return }
+    w.input_with(mut app, ui.Input.Move { x: dr.x + dr.w * 0.5, y: dr.y + dr.h * 0.5 }, view_draw, view_on)
+    let .Some(next) = app.hover_tip else { assert false; return }
+    assert next.text == "Fill opacity: 100%" && !next.visible
+    w.input_with(mut app, ui.Input.Activate { id: dropdown }, view_draw, view_on)
+    assert app.hover_tip.is_none() && app.tool_slider_menu.is_some()
+}
+
+
+test "creation tool options keep multiple groups per wrapped row" {
+    for tool in [bloodnet.app.Tool.Place, bloodnet.app.Tool.Arc] {
+        let app = bloodnet.app.State.new()
+        app.tool = tool
+        let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 950.0, 760.0)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+        let base = ui.key("root").child("tool_options_slot").child("tool_options")
+        let row = base.child("row0")
+        let first = if tool == .Arc { "style_group" } else { "color_group" }
+        let second = if tool == .Arc { "from_group" } else { "fill_group" }
+        let .Some(a) = w.rect_of(row.child(first)) else { assert false; return }
+        let .Some(b) = w.rect_of(row.child(second)) else { assert false; return }
+        let .Some(panel) = w.rect_of(base) else { assert false; return }
+        assert (a.y + a.h * 0.5 - b.y - b.h * 0.5).abs() < 0.01
+        assert a.x + a.w <= b.x && panel.h > 60.0
+        assert panel.x + panel.w <= 638.0
+    }
+}
+
+
+test "topbar and select tool buttons use the shared tooltip overlay" {
+    let app = bloodnet.app.State.new()
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let root = ui.key("root")
+    let open = root.child("topbar_slot").child("topbar").child("row0").child("grp_file").child("b_open_json").child("action")
+    let options = root.child("tool_options_slot").child("tool_options").child("b_waypoints").child("action")
+    for id in [open, options] {
+        let .Some(r) = w.rect_of(id) else { assert false; return }
+        w.input_with(mut app, ui.Input.Move { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 }, view_draw, view_on)
+        let .Some(tip) = app.hover_tip else { assert false; return }
+        assert tip.id == id && !tip.visible
+    }
+    w.input_with(mut app, ui.Input.Tick { now_ns: 1_000_000_000u64 }, view_draw, view_on)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    assert w.rect_of(root.child("tooltip_slot").child("tooltip")).is_some()
+}
+
+test "canvas labels keep one line while crossing either horizontal edge" {
+    let app = bloodnet.app.State.new()
+    let p = app.net.add_place(bloodnet.model.Vec2.new(500.0, 300.0))
+    let _ = app.net.set_label(p, "A long canvas label that should never wrap")
+    let w = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let label = ui.key("root").child("canvas").child("labels").child("lbl${p.raw}").child("lbt${p.raw}")
+    let .Some(mid) = w.rect_of(label) else { assert false; return }
+    app.cam = bloodnet.model.Transform.identity().pan(590.0, 0.0)
+    let right_scene = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    right_scene.prefer(.Instant)
+    let _ = right_scene.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let .Some(right) = right_scene.rect_of(label) else { assert false; return }
+    assert right.x < 1100.0 && right.x + right.w > 1100.0 && right.w == mid.w && right.h == mid.h
+    app.cam = bloodnet.model.Transform.identity().pan(-490.0, 0.0)
+    let left_scene = ui.Scene.open<bloodnet.app.Msg>(128u64, 1100.0, 760.0)
+    left_scene.prefer(.Instant)
+    let _ = left_scene.step_with(app, mut sh, ui.OutlineText {}, view_draw)
+    let .Some(left) = left_scene.rect_of(label) else { assert false; return }
+    assert left.x < 0.0 && left.x + left.w > 0.0 && left.w == mid.w && left.h == mid.h
 }

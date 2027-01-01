@@ -108,6 +108,9 @@ pub struct Place {
     pub color: u8 = 0u8
     /// Stroke thickness in world units.
     pub stroke_w: f32 = NODE_STROKE_DEFAULT
+    pub stroke_pattern: StrokePattern = StrokePattern.Solid
+    pub stroke_opacity: f32 = 1.0
+    pub fill_opacity: f32 = 1.0
     /// Fill choice: `FILL_DEFAULT`, `FILL_NONE`, `FILL_STROKE`, or `FILL_COLOR_BASE + palette`.
     pub fill: u8 = FILL_DEFAULT
 }
@@ -126,6 +129,9 @@ pub struct Transition {
     pub color: u8 = 0u8
     /// Stroke thickness in world units.
     pub stroke_w: f32 = NODE_STROKE_DEFAULT
+    pub stroke_pattern: StrokePattern = StrokePattern.Solid
+    pub stroke_opacity: f32 = 1.0
+    pub fill_opacity: f32 = 1.0
     /// Fill choice: `FILL_DEFAULT`, `FILL_NONE`, `FILL_STROKE`, or `FILL_COLOR_BASE + palette`.
     pub fill: u8 = FILL_DEFAULT
 }
@@ -137,6 +143,20 @@ pub enum NodeKind { Place, Transition }
 /// How an arc's waypoints are joined.
 @derive(std.Json, Eq, Hash, Copy, Show, Ord)
 pub enum EdgeStyle { Linear, Smooth, Step }
+
+@derive(std.Json, Eq, Copy, Show)
+pub enum StrokePattern { Solid, Dashed, Dotted, DashDotted }
+
+/// Alternating on/off lengths in stroke-width units. Solid bypasses dash generation.
+pub fn StrokePattern.intervals(pattern: StrokePattern) -> [f32; 4] {
+    match pattern {
+        .Solid => [1.0, 0.0, 1.0, 0.0]
+        .Dashed => [4.0, 2.5, 4.0, 2.5]
+        .Dotted => [0.8, 2.3, 0.8, 2.3]
+        .DashDotted => [4.0, 2.3, 0.8, 2.3]
+    }
+}
+
 
 /// Arrowhead kind drawn at one endpoint of an arc.
 @derive(std.Json, Eq, Hash, Copy, Show, Ord)
@@ -163,6 +183,8 @@ pub struct Arc {
     pub color: u8 = 0u8
     /// Stroke thickness in world units.
     pub stroke_w: f32 = 2.0f32
+    pub stroke_pattern: StrokePattern = StrokePattern.Solid
+    pub stroke_opacity: f32 = 1.0
     /// Arrowhead length as a multiple of the stroke width.
     pub tip_size: f32 = EDGE_TIP_DEFAULT
     /// Arrowhead kind at the `from` endpoint.
@@ -682,6 +704,82 @@ pub fn Net.node_stroke_width(n: Net, id: NodeId) -> Option<f32> {
     if n.find_place(id) is .Some(p) { return .Some(p.stroke_w) }
     if n.find_transition(id) is .Some(t) { return .Some(t.stroke_w) }
     .None
+}
+
+pub fn Net.set_stroke_pattern(mut n: Net, id: NodeId, value: StrokePattern) -> bool {
+    for i in 0..n.places.len() {
+        if n.places[i].id == id {
+            let old = n.places[i].clone()
+            if old.stroke_pattern == value { return false }
+            std.mem.replace(mut n.places[i], Place { stroke_pattern: value, ..old })
+            return true
+        }
+    }
+    for i in 0..n.transitions.len() {
+        if n.transitions[i].id == id {
+            let old = n.transitions[i].clone()
+            if old.stroke_pattern == value { return false }
+            std.mem.replace(mut n.transitions[i], Transition { stroke_pattern: value, ..old })
+            return true
+        }
+    }
+    for i in 0..n.arcs.len() {
+        if n.arcs[i].id == id {
+            let old = n.arcs[i].clone()
+            if old.stroke_pattern == value { return false }
+            std.mem.replace(mut n.arcs[i], Arc { stroke_pattern: value, ..old })
+            return true
+        }
+    }
+    false
+}
+
+pub fn Net.set_stroke_opacity(mut n: Net, id: NodeId, value: f32) -> bool {
+    for i in 0..n.places.len() {
+        if n.places[i].id == id {
+            let old = n.places[i].clone()
+            if old.stroke_opacity == value { return false }
+            std.mem.replace(mut n.places[i], Place { stroke_opacity: value, ..old })
+            return true
+        }
+    }
+    for i in 0..n.transitions.len() {
+        if n.transitions[i].id == id {
+            let old = n.transitions[i].clone()
+            if old.stroke_opacity == value { return false }
+            std.mem.replace(mut n.transitions[i], Transition { stroke_opacity: value, ..old })
+            return true
+        }
+    }
+    for i in 0..n.arcs.len() {
+        if n.arcs[i].id == id {
+            let old = n.arcs[i].clone()
+            if old.stroke_opacity == value { return false }
+            std.mem.replace(mut n.arcs[i], Arc { stroke_opacity: value, ..old })
+            return true
+        }
+    }
+    false
+}
+
+pub fn Net.set_fill_opacity(mut n: Net, id: NodeId, value: f32) -> bool {
+    for i in 0..n.places.len() {
+        if n.places[i].id == id {
+            let old = n.places[i].clone()
+            if old.fill_opacity == value { return false }
+            std.mem.replace(mut n.places[i], Place { fill_opacity: value, ..old })
+            return true
+        }
+    }
+    for i in 0..n.transitions.len() {
+        if n.transitions[i].id == id {
+            let old = n.transitions[i].clone()
+            if old.fill_opacity == value { return false }
+            std.mem.replace(mut n.transitions[i], Transition { fill_opacity: value, ..old })
+            return true
+        }
+    }
+    false
 }
 
 pub fn Net.set_node_stroke_width(mut n: Net, id: NodeId, width: f32) -> bool {
