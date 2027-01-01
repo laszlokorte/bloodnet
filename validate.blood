@@ -18,7 +18,7 @@ pub struct Warning {
 
 /// How an arc's end tips make its inscriptions behave from the transition's perspective.
 @derive(Copy, Eq, Show)
-priv enum ArcRole { Pattern, ListPattern, Expression, ListExpression, Invalid }
+pub enum ArcRole { Pattern, ListPattern, Expression, ListExpression, Invalid }
 
 priv struct Unit {
     owner: bloodnet.model.NodeId
@@ -145,7 +145,7 @@ priv fn arc_role(
     .Invalid
 }
 
-priv fn arc_role_of(n: bloodnet.model.Net, a: bloodnet.model.Arc) -> Option<ArcRole> {
+pub fn arc_role_of(n: bloodnet.model.Net, a: bloodnet.model.Arc) -> Option<ArcRole> {
     let .Some((place_tip, transition_tip)) = arc_tips(n, a) else { return .None }
     .Some(arc_role(place_tip, transition_tip))
 }

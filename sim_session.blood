@@ -1,0 +1,128 @@
+/// Headless manual simulation session. Candidate handles are local to this session.
+namespace bloodnet.sim_session
+
+@derive(std.Json, Show)
+pub enum SessionError {
+    DuplicateTransition
+    UnknownTransition
+    Search(bloodnet.simulation.SearchError)
+    HandleExhausted
+    UnknownCandidate
+    DuplicateCandidate
+    Step(bloodnet.simulation.StepError)
+}
+
+/// Bindings shown here come from input matching. Transition inscriptions run at commit.
+@derive(std.Json)
+pub struct CandidatePreview {
+    pub deferred_list_input: bool
+    pub id: u64
+    pub transition: u64
+    pub bindings: Vec<bloodnet.simulation.Binding>
+    pub claims: Vec<bloodnet.simulation.Claim>
+}
+
+@derive(std.Json)
+pub enum QueryResult { Found(CandidatePreview), Pending, Exhausted }
+
+priv struct IssuedCandidate {
+    id: u64
+    firing: bloodnet.simulation.MatchedFiring
+}
+
+priv struct TransitionSearch {
+    program: bloodnet.simulation.TransitionProgram
+    cursor: Option<bloodnet.simulation.CandidateSearch> = .None
+}
+
+pub struct Session {
+    priv marking: bloodnet.simulation.Marking
+    priv searches: Vec<TransitionSearch>
+    priv issued: Vec<IssuedCandidate> = []
+    priv next_id: u64 = 1u64
+}
+
+pub fn Session.new(marking: bloodnet.simulation.Marking, programs: Vec<bloodnet.simulation.TransitionProgram>) -> Result<Session, SessionError> {
+    let searches: Vec<TransitionSearch> = []
+    let ids: Vec<u64> = []
+    for program in programs {
+        if ids.contains(program.id) { return .Err(.DuplicateTransition) }
+        ids.push(program.id)
+        searches.push(TransitionSearch { program: program.clone() })
+    }
+    .Ok(Session { marking: marking.clone(), searches })
+}
+
+/// Replaces the loaded net without making old handles valid again.
+pub fn Session.replace_net(mut s: Session, marking: bloodnet.simulation.Marking, programs: Vec<bloodnet.simulation.TransitionProgram>) -> Result<(), SessionError> {
+    match Session.new(marking, programs) {
+        .Err(error) => .Err(error)
+        .Ok(next) => {
+            s.marking = next.marking
+            s.searches = next.searches
+            s.issued.clear()
+            .Ok(())
+        }
+    }
+}
+
+pub fn Session.snapshot(s: Session) -> bloodnet.simulation.Marking { s.marking.clone() }
+
+pub fn Session.transitions(s: Session) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    for search in s.searches { ids.push(search.program.id) }
+    ids
+}
+
+/// Returns at most one candidate and examines at most `budget` assignments per call.
+pub fn Session.query(mut s: Session, transition: u64, budget: u64) -> Result<QueryResult, SessionError> {
+    let index: Option<u64> = for i in 0..s.searches.len() {
+        if s.searches[i].program.id == transition { break .Some(i) }
+    } else { .None }
+    let .Some(i) = index else { return .Err(.UnknownTransition) }
+    if s.next_id == std.u64.MAX { return .Err(.HandleExhausted) }
+    let cursor = match std.mem.take(mut s.searches[i].cursor) {
+        .Some(cursor) => cursor
+        .None => match bloodnet.simulation.CandidateSearch.new(s.marking, s.searches[i].program) {
+            .Ok(cursor) => cursor
+            .Err(error) => return .Err(.Search(error))
+        }
+    }
+    let result = cursor.next(budget)
+    s.searches[i].cursor = .Some(cursor)
+    match result {
+        .Pending => .Ok(.Pending)
+        .Exhausted => .Ok(.Exhausted)
+        .Found(firing) => {
+            let id = s.next_id
+            s.next_id += 1u64
+            let preview = CandidatePreview { deferred_list_input: !firing.list_inputs.is_empty(), id, transition, bindings: firing.bindings.clone(), claims: firing.claims.clone() }
+            s.issued.push(IssuedCandidate { id, firing })
+            .Ok(.Found(preview))
+        }
+    }
+}
+
+/// Resolves only issued handles. Repeating an input-free handle requests additional instances.
+pub fn Session.fire(mut s: Session, ids: Vec<u64>) -> Result<bloodnet.simulation.StepResult, SessionError> {
+    let firings: Vec<bloodnet.simulation.MatchedFiring> = []
+    let used: Vec<u64> = []
+    for id in ids {
+        let index: Option<u64> = for i in 0..s.issued.len() {
+            if s.issued[i].id == id { break .Some(i) }
+        } else { .None }
+        let .Some(i) = index else { return .Err(.UnknownCandidate) }
+        let firing = s.issued[i].firing
+        if (!firing.claims.is_empty() || firing.has_list_input) && used.contains(id) { return .Err(.DuplicateCandidate) }
+        used.push(id)
+        firings.push(firing.clone())
+    }
+    match s.marking.execute_step(firings) {
+        .Err(error) => .Err(.Step(error))
+        .Ok(result) => {
+            s.issued.clear()
+            for i in 0..s.searches.len() { s.searches[i].cursor = .None }
+            .Ok(result)
+        }
+    }
+}

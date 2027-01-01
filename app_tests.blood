@@ -4701,6 +4701,31 @@ test "frame drag previews nodes entering and leaving capture" {
     assert leaving.net.find_frame(blocker).is_some()
 }
 
+test "dragging a node previews newly capturing unlocked frames until it leaves or drops" {
+    let s = bloodnet.app.State.new()
+    s.show_minimap = false
+    s.fit_pending = false
+    s.tool = .Select
+    let center = bloodnet.model.Vec2.new(400.0, 200.0)
+    let outer = s.net.add_frame(center, 100.0, 90.0)
+    let inner = s.net.add_frame(center, 70.0, 60.0)
+    let locked = s.net.add_frame(center, 50.0, 50.0)
+    let node = s.net.add_place(bloodnet.model.Vec2.new(200.0, 200.0))
+    s.select(.Some(node))
+    down(mut s, 200.0, 200.0, false)
+    assert s.node_drag_capture_targets().is_empty()
+    send(mut s, .PointerMove { x: 400.0, y: 200.0, vp_w: 800.0, vp_h: 600.0 })
+    assert s.node_drag_capture_targets() == [outer, inner, locked]
+    let _ = s.net.set_frame_locked(locked, true)
+    assert s.node_drag_capture_targets() == [outer, inner]
+    let _ = s.net.set_frame_locked(locked, false)
+    send(mut s, .PointerMove { x: 200.0, y: 200.0, vp_w: 800.0, vp_h: 600.0 })
+    assert s.node_drag_capture_targets().is_empty()
+    send(mut s, .PointerMove { x: 400.0, y: 200.0, vp_w: 800.0, vp_h: 600.0 })
+    up(mut s, 400.0, 200.0)
+    assert s.net.node_pos(node) == .Some(center) && s.node_drag_capture_targets().is_empty()
+}
+
 test "locked frames reject edits that change captured membership" {
     let s = bloodnet.app.State.new()
     s.show_minimap = false

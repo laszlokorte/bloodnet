@@ -144,6 +144,15 @@ pub const HANDLE_SELECTION_LIMIT: u64 = 10u64
 @derive(Copy, Eq, Show)
 pub enum ArcPressThreshold { NodeShape, CenterHandle }
 
+/// Transient canvas data from the simulation worker, never saved with the drawing.
+@derive(std.Json, Copy)
+pub struct SimulationPlacePreview {
+    pub place: u64
+    pub count: u64
+    pub consumed: bool
+    pub produced: bool
+}
+
 /// A snapshot of the net for undo/redo.
 pub struct Snapshot {
     pub net: bloodnet.model.Net
@@ -674,6 +683,7 @@ pub struct State {
     pub frame_picker_field: ui.TextField = ui.TextField {}
     pub frame_picker_active: Option<u64> = .None
     priv frame_picker_original_cam: Option<bloodnet.model.Transform> = .None
+    pub simulation_places: Map<u64, SimulationPlacePreview> = Map.new()
     pub show_minimap: bool = true
     pub hover_minimap: bool = false
     priv last_tool_click: Option<Tool> = .None
@@ -1297,6 +1307,31 @@ pub fn State.selected_ids(s: State) -> Vec<bloodnet.model.NodeId> {
     let ids = s.others.clone()
     if s.selection is .Some(id) { ids.push(id) }
     move ids
+}
+
+/// Unlocked frames gaining a dragged place or transition relative to the drag checkpoint.
+pub fn State.node_drag_capture_targets(s: State) -> Vec<bloodnet.model.NodeId> {
+    let targets: Vec<bloodnet.model.NodeId> = []
+    let .Node { id, moved: true, .. } = s.drag else { return targets }
+    if s.net.frames.is_empty() || s.undo.is_empty() { return targets }
+    let before = s.undo[s.undo.len() - 1u64].net
+    let dragged = s.selected_ids()
+    if !dragged.contains(id) { dragged.push(id) }
+    for frame in s.net.frames {
+        if frame.locked { continue }
+        let .Some(old) = before.find_frame(frame.id) else { continue }
+        let current = bloodnet.frames.members(s.net, frame)
+        let previous = bloodnet.frames.members(before, old)
+        for member in current {
+            if !dragged.contains(member) || previous.contains(member) { continue }
+            let kind = s.net.node_kind(member)
+            if kind == .Some(.Place) || kind == .Some(.Transition) {
+                targets.push(frame.id)
+                break
+            }
+        }
+    }
+    targets
 }
 
 /// Elements whose capture membership is changing for the frame being moved or resized.

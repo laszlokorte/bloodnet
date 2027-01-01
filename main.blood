@@ -193,6 +193,9 @@ pub fn draw(s: bloodnet.app.State, mut v: ui.View<bloodnet.app.Msg>) {
                         canvas_label_editor_sized(s.net, view_cam, cw, ch, id, s.label_field, s.show_styles, label_font_size, mut v)
                     }
                     for p in s.net.places {
+                        if s.simulation_places.get_cloned(p.id.raw()) is .Some(preview) {
+                            simulation_token_count(p, preview.count, view_cam, cw, ch, mut v)
+                        }
                         let is_selected = selected.contains(p.id)
                         if s.show_labels {
                             let text_style = if s.show_styles && p.color != 0u8 {
@@ -663,6 +666,18 @@ pub fn canvas_label_sized(
     if lx + run_w <= 0.0 || lx >= cw || ly < 0.0 || ly >= ch { return }
     v.col("lbl${id.raw}", ui.Box { w: .Fixed { pt: lx + run_w }, h: .Fill, align: .End, pad: ui.Insets { top: ly } }) { mut v =>
         v.text_box("lbt${id.raw}", text, .Fixed { pt: run_w }, .Hug, style)
+    }
+}
+
+priv fn simulation_token_count(p: bloodnet.model.Place, count: u64, cam: bloodnet.model.Transform, cw: f32, ch: f32, mut v: ui.View<bloodnet.app.Msg>) {
+    let center = cam.to_screen(p.pos)
+    if center.x < 0.0 || center.x >= cw || center.y < 0.0 || center.y >= ch { return }
+    let text = "${count}"
+    let font = bloodnet.theme.font_canvas_label(12.0)
+    let width = std.f32.ceil(v.measure_text(text, font)) + 1.0
+    let style = v.style(ui.Style { font, color: .Some(bloodnet.theme.ink()), bg: .Some(bloodnet.theme.ground()) })
+    v.col("sim_count${p.id.raw()}", ui.Box { w: .Fixed { pt: center.x + width * 0.5 }, h: .Fill, align: .End, pad: ui.Insets { top: std.num.max<f32>(center.y - 8.0, 0.0) } }) { mut v =>
+        v.text_box("count", text, .Fixed { pt: width }, .Hug, style)
     }
 }
 

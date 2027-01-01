@@ -1,0 +1,175 @@
+/// Converts an editor drawing into GUI-independent simulation data.
+namespace bloodnet.sim_compile
+
+pub struct CompiledNet {
+    pub marking: bloodnet.simulation.Marking
+    pub transitions: Vec<bloodnet.simulation.TransitionProgram>
+}
+
+pub fn CompiledNet.to_package(net: CompiledNet) -> bloodnet.sim_protocol.Package {
+    bloodnet.sim_protocol.Package {
+        version: bloodnet.sim_protocol.VERSION
+        places: net.marking.places.clone()
+        initial: net.marking.initial.clone()
+        transitions: net.transitions.clone()
+    }
+}
+
+@derive(Show)
+pub enum CompileError {
+    InvalidMarking
+    InvalidArc { owner: u64 }
+    InvalidInscription { owner: u64, index: u64, message: str }
+}
+
+priv struct Unit {
+    owner: u64
+    index: u64
+    requires_names: Vec<str>
+    binds: Vec<str>
+}
+
+priv fn schedule(units: Vec<Unit>, mut available: Vec<str>) -> Result<Vec<u64>, CompileError> {
+    let ordered: Vec<u64> = []
+    let done = Vec.filled(units.len(), false)
+    while ordered.len() < units.len() {
+        let progress = false
+        for i in 0..units.len() {
+            if done[i] { continue }
+            let ready = for name in units[i].requires_names {
+                if !available.contains(name) { break false }
+            } else { true }
+            if !ready { continue }
+            done[i] = true
+            ordered.push(i)
+            for name in units[i].binds {
+                if !available.contains(name) { available.push(name.clone()) }
+            }
+            progress = true
+        }
+        if !progress {
+            for i in 0..units.len() {
+                if !done[i] {
+                    return .Err(.InvalidInscription { owner: units[i].owner, index: units[i].index, message: "Unbound or cyclic inscription dependency." })
+                }
+            }
+        }
+    }
+    .Ok(ordered)
+}
+
+priv fn compile_transition(n: bloodnet.model.Net, t: bloodnet.model.Transition) -> Result<bloodnet.simulation.TransitionProgram, CompileError> {
+    let program = bloodnet.simulation.TransitionProgram { id: t.id.raw() }
+    let input_units: Vec<Unit> = []
+    let list_units: Vec<Unit> = []
+    let checks: Vec<Unit> = []
+    let available: Vec<str> = []
+    for a in n.arcs {
+        if a.from != t.id && a.to != t.id { continue }
+        let owner = a.id.raw()
+        let .Some(role) = bloodnet.validate.arc_role_of(n, a) else { return .Err(.InvalidArc { owner }) }
+        if role == .Invalid { return .Err(.InvalidArc { owner }) }
+        let place = if a.from == t.id { a.to.raw() } else { a.from.raw() }
+        let texts: Vec<str> = []
+        let indices: Vec<u64> = []
+        for i in 0..a.inscriptions.len() {
+            if a.inscriptions[i].text.trim().is_empty() { continue }
+            texts.push(a.inscriptions[i].text.clone())
+            indices.push(i)
+        }
+        if texts.is_empty() {
+            texts.push("{}")
+            indices.push(0u64)
+        }
+        for i in 0..texts.len() {
+            let index = indices[i]
+            if role == .Pattern || role == .ListPattern {
+                let info = bloodnet.syntax.check_pattern(texts[i])
+                let .Some(pattern) = info.program else { return .Err(.InvalidInscription { owner, index, message: info.message }) }
+                let mode: bloodnet.simulation.AccessMode = if a.tip_from == .NoTip && a.tip_to == .NoTip { .ReadLock }
+                    else if a.tip_from == .Single && a.tip_to == .Single { .WriteLock }
+                    else { .Consume }
+                let unit = Unit { owner, index, requires_names: info.pins, binds: info.binds }
+                if role == .ListPattern {
+                    program.has_list_input = true
+                    list_units.push(unit)
+                    program.list_inputs.push(bloodnet.simulation.ListInputProgram { arc: owner, place, pattern })
+                } else {
+                    input_units.push(unit)
+                    program.inputs.push(bloodnet.simulation.InputProgram { place, mode, pattern })
+                }
+            } else {
+                let info = bloodnet.syntax.check_expression(texts[i])
+                if !info.ok { return .Err(.InvalidInscription { owner, index, message: info.message }) }
+                checks.push(Unit { owner, index, requires_names: info.free, binds: [] })
+                program.outputs.push(bloodnet.simulation.OutputProgram { place, expression: info.program, list_mode: role == .ListExpression })
+            }
+        }
+    }
+    let input_order = match schedule(input_units, mut available) { .Ok(order) => order, .Err(error) => return .Err(error) }
+    let inputs: Vec<bloodnet.simulation.InputProgram> = []
+    for i in input_order { inputs.push(program.inputs[i].clone()) }
+    program.inputs = inputs
+    let list_order = match schedule(list_units, mut available) { .Ok(order) => order, .Err(error) => return .Err(error) }
+    let list_inputs: Vec<bloodnet.simulation.ListInputProgram> = []
+    for i in list_order { list_inputs.push(program.list_inputs[i].clone()) }
+    program.list_inputs = list_inputs
+
+    let binding_units: Vec<Unit> = []
+    let bindings: Vec<bloodnet.simulation.TransitionInscription> = []
+    let actions: Vec<bloodnet.simulation.TransitionInscription> = []
+    for index in 0..t.inscriptions.len() {
+        let text = t.inscriptions[index].text
+        if text.trim().is_empty() { continue }
+        let info = bloodnet.syntax.check_transition(text)
+        if !info.ok { return .Err(.InvalidInscription { owner: program.id, index, message: info.message }) }
+        let inscription = bloodnet.simulation.TransitionInscription { index, pattern: info.pattern, expression: info.expression }
+        if info.kind == .Binding {
+            let required = info.free.clone()
+            for pin in info.pins { required.push(pin.clone()) }
+            binding_units.push(Unit { owner: program.id, index, requires_names: required, binds: info.binds })
+            bindings.push(inscription)
+        } else {
+            checks.push(Unit { owner: program.id, index, requires_names: info.free, binds: [] })
+            actions.push(inscription)
+        }
+    }
+    let order = match schedule(binding_units, mut available) { .Ok(order) => order, .Err(error) => return .Err(error) }
+    if schedule(checks, mut available) is .Err(error) { return .Err(error) }
+    for i in order { program.inscriptions.push(bindings[i].clone()) }
+    for action in actions { program.inscriptions.push(action.clone()) }
+    .Ok(program)
+}
+
+/// Compiles the flat drawing. Frames do not yet define nested simulation instances.
+pub fn compile(n: bloodnet.model.Net) -> Result<CompiledNet, CompileError> {
+    let places: Vec<u64> = []
+    let initial: Vec<bloodnet.simulation.InitialToken> = []
+    for p in n.places {
+        let owner = p.id.raw()
+        places.push(owner)
+        for index in 0..p.inscriptions.len() {
+            let text = p.inscriptions[index].text
+            if text.trim().is_empty() { continue }
+            let info = bloodnet.syntax.check_expression(text)
+            if !info.ok { return .Err(.InvalidInscription { owner, index, message: info.message }) }
+            if !info.literal { return .Err(.InvalidInscription { owner, index, message: "Initial tokens must be literals." }) }
+            let .Ok(value) = bloodnet.simulation.evaluate_expression(info.program, []) else {
+                return .Err(.InvalidInscription { owner, index, message: "Cannot evaluate initial token." })
+            }
+            initial.push(bloodnet.simulation.InitialToken { place: owner, value })
+        }
+    }
+    let .Some(marking) = bloodnet.simulation.Marking.new(move places, move initial) else { return .Err(.InvalidMarking) }
+    for a in n.arcs {
+        if bloodnet.validate.arc_role_of(n, a).is_none() { return .Err(.InvalidArc { owner: a.id.raw() }) }
+    }
+    let transitions: Vec<bloodnet.simulation.TransitionProgram> = []
+    for t in n.transitions {
+        match compile_transition(n, t) {
+            .Ok(program) => transitions.push(program)
+            .Err(error) => return .Err(error)
+        }
+    }
+    .Ok(CompiledNet { marking, transitions })
+}

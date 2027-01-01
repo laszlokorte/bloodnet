@@ -139,3 +139,148 @@ test "a list-input transition cannot fire concurrently with itself" {
     assert error == .ListTransitionConcurrent
     assert marking.step == 0u64 && marking.token_count(10u64) == 1u64
 }
+
+test "simulation expression evaluator resolves bindings and builds ordered values" {
+    let expression = bloodnet.syntax.check_expression("{x, [:ok, x + 1]}")
+    assert expression.ok
+    let bindings: Vec<bloodnet.simulation.Binding> = [
+        bloodnet.simulation.Binding { name: "x", value: bloodnet.sim_value.Value.Integer(4i64) },
+    ].to_vec()
+    let .Ok(value) = bloodnet.simulation.evaluate_expression(expression.program, bindings) else { assert false; return }
+    assert value == bloodnet.sim_value.Value.Tuple([
+        bloodnet.sim_value.Value.Integer(4i64),
+        bloodnet.sim_value.Value.List([
+            bloodnet.sim_value.Value.Atom("ok"),
+            bloodnet.sim_value.Value.Integer(5i64),
+        ]),
+    ])
+}
+
+test "simulation expression arithmetic preserves numeric kinds and divides to float" {
+    let integer = bloodnet.syntax.check_expression("2 + 3 * 4")
+    let .Ok(integer_value) = bloodnet.simulation.evaluate_expression(integer.program, []) else { assert false; return }
+    assert integer_value == bloodnet.sim_value.Value.Integer(14i64)
+
+    let mixed = bloodnet.syntax.check_expression("1 + 2.5")
+    let .Ok(mixed_value) = bloodnet.simulation.evaluate_expression(mixed.program, []) else { assert false; return }
+    assert mixed_value == bloodnet.sim_value.Value.Float(3.5)
+
+    let division = bloodnet.syntax.check_expression("1 / 2")
+    let .Ok(division_value) = bloodnet.simulation.evaluate_expression(division.program, []) else { assert false; return }
+    assert division_value == bloodnet.sim_value.Value.Float(0.5)
+}
+
+test "simulation expression evaluator reports arithmetic and program failures" {
+    let overflow = bloodnet.syntax.check_expression("9223372036854775807 + 1")
+    let .Err(overflow_error) = bloodnet.simulation.evaluate_expression(overflow.program, []) else { assert false; return }
+    assert overflow_error == .Overflow
+
+    let division_by_zero = bloodnet.syntax.check_expression("1.0 / 0.0")
+    let .Err(division_error) = bloodnet.simulation.evaluate_expression(division_by_zero.program, []) else { assert false; return }
+    assert division_error == .DivisionByZero
+
+    let missing = bloodnet.syntax.check_expression("x + 1")
+    let .Err(missing_error) = bloodnet.simulation.evaluate_expression(missing.program, []) else { assert false; return }
+    assert missing_error == .MissingBinding
+
+    let mismatch = bloodnet.syntax.check_expression(":ready + 1")
+    let .Err(type_error) = bloodnet.simulation.evaluate_expression(mismatch.program, []) else { assert false; return }
+    assert type_error == .TypeMismatch
+
+    let malformed: Vec<bloodnet.syntax.ExpressionInstruction> = [.Add]
+    let .Err(program_error) = bloodnet.simulation.evaluate_expression(malformed, []) else { assert false; return }
+    assert program_error == .StackUnderflow
+}
+
+test "compiled drawing fires across reversed arcs and dependency-ordered inscriptions" {
+    let n = bloodnet.model.Net.new()
+    let source = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let dest = n.add_place(bloodnet.model.Vec2.new(200.0, 0.0))
+    let t = n.add_transition(bloodnet.model.Vec2.new(100.0, 0.0))
+    let .Some(input) = n.add_arc(t, source) else { assert false; return }
+    let .Some(output) = n.add_arc(t, dest) else { assert false; return }
+    let _ = n.set_arc_tip_kind(input, .From, .Single)
+    let _ = n.set_arc_tip_kind(input, .To, .NoTip)
+    for (owner, index, text) in [(source, 0u64, "4"), (input, 0u64, "x"), (output, 0u64, "y"), (t, 0u64, "y = z * 2"), (t, 1u64, "z = x + 1"), (t, 2u64, "do: false")] {
+        let _ = n.add_inscription(owner, 0.0, 0.0)
+        let _ = n.set_inscription_text(owner, index, text)
+    }
+    let .Ok(compiled) = bloodnet.sim_compile.compile(n) else { assert false; return }
+    let .Ok(session) = bloodnet.sim_session.Session.new(compiled.marking, compiled.transitions) else { assert false; return }
+    assert session.transitions() == [t.raw()]
+    let .Ok(.Pending) = session.query(t.raw(), 0u64) else { assert false; return }
+    let .Ok(.Found(candidate)) = session.query(t.raw(), 1u64) else { assert false; return }
+    let .Err(.DuplicateCandidate) = session.fire([candidate.id, candidate.id]) else { assert false; return }
+    assert session.snapshot().step == 0u64
+    let .Ok(step) = session.fire([candidate.id]) else { assert false; return }
+    let marking = session.snapshot()
+    assert step.step == 1u64 && marking.tokens.len() == 1u64
+    assert marking.tokens[0u64].place == dest.raw() && marking.tokens[0u64].value == .Integer(10i64)
+    let .Err(.UnknownCandidate) = session.fire([candidate.id]) else { assert false; return }
+    let .Ok(.Exhausted) = session.query(t.raw(), 1u64) else { assert false; return }
+}
+
+test "simulation search resumes and matches separate occurrences with shared bindings" {
+    let .Some(marking) = bloodnet.simulation.Marking.new([10u64, 20u64], [
+        bloodnet.simulation.InitialToken { place: 10u64, value: .Integer(4i64) },
+        bloodnet.simulation.InitialToken { place: 10u64, value: .Integer(4i64) },
+    ]) else { assert false; return }
+    let program = bloodnet.simulation.TransitionProgram {
+        id: 30u64,
+        inputs: [
+            bloodnet.simulation.InputProgram { place: 10u64, mode: .Consume, pattern: .Bind("x") },
+            bloodnet.simulation.InputProgram { place: 10u64, mode: .Consume, pattern: .Pin("x") },
+        ],
+        outputs: [bloodnet.simulation.OutputProgram { place: 20u64, expression: bloodnet.syntax.check_expression("x + 1").program }],
+    }
+    let .Ok(cursor) = bloodnet.simulation.CandidateSearch.new(marking, program) else { assert false; return }
+    assert cursor.next(1u64) is .Pending
+    let .Found(first) = cursor.next(1u64) else { assert false; return }
+    let .Found(second) = cursor.next(1u64) else { assert false; return }
+    assert first.claims[0u64].occurrence == second.claims[1u64].occurrence
+    assert first.claims[0u64].occurrence != first.claims[1u64].occurrence
+    assert cursor.next(1u64) is .Exhausted
+    let .Ok(result) = marking.execute_step([first]) else { assert false; return }
+    assert result.step == 1u64 && marking.tokens.len() == 1u64
+    assert marking.tokens[0u64].place == 20u64 && marking.tokens[0u64].value == .Integer(5i64)
+}
+
+test "simulation executes matched firings atomically and expands list outputs" {
+    let marking = seed_marking()
+    let before = marking.export_checkpoint()
+    let bad = bloodnet.syntax.check_expression("9223372036854775807 + 1")
+    let good = bloodnet.syntax.check_expression("[x, x + 1]")
+    assert bad.ok && good.ok
+    let first = bloodnet.simulation.MatchedFiring {
+        transition: 30u64,
+        bindings: [bloodnet.simulation.Binding { name: "x", value: .Integer(4i64) }],
+        claims: [bloodnet.simulation.Claim { occurrence: 1u64, mode: .Consume }],
+        outputs: [bloodnet.simulation.OutputProgram { place: 20u64, expression: good.program, list_mode: true }],
+    }
+    let second = bloodnet.simulation.MatchedFiring {
+        transition: 31u64,
+        outputs: [bloodnet.simulation.OutputProgram { place: 20u64, expression: bad.program }],
+    }
+    let .Err(.Evaluation { firing, output, error }) = marking.execute_step([first.clone(), second]) else { assert false; return }
+    assert firing == 1u64 && output == 0u64 && error == .Overflow
+    assert marking.export_checkpoint() == before
+    let .Ok(result) = marking.execute_step([first]) else { assert false; return }
+    assert result.step == 1u64 && result.events.len() == 3u64
+    assert marking.token_count(10u64) == 0u64 && marking.token_count(20u64) == 2u64
+    assert marking.tokens[0u64].value == .Integer(4i64)
+    assert marking.tokens[1u64].value == .Integer(5i64)
+}
+
+test "simulation expression evaluator rejects integer and float overflow" {
+    let integer_overflow: Vec<bloodnet.syntax.ExpressionInstruction> = [
+        .Literal(.Integer(std.i64.MIN)), .Negate,
+    ]
+    let .Err(integer_error) = bloodnet.simulation.evaluate_expression(integer_overflow, []) else { assert false; return }
+    assert integer_error == .Overflow
+
+    let float_overflow: Vec<bloodnet.syntax.ExpressionInstruction> = [
+        .Literal(.Float(std.f64.MAX)), .Literal(.Float(2.0)), .Multiply,
+    ]
+    let .Err(float_error) = bloodnet.simulation.evaluate_expression(float_overflow, []) else { assert false; return }
+    assert float_error == .NonFinite
+}

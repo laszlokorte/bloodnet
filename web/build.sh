@@ -63,6 +63,8 @@ fi
 
 mkdir -p "$out"
 "$blood" build bloodnet.web --emit cdylib --target wasm32-unknown-unknown -o "$out/surface.wasm"
+"$blood" build bloodnet.sim_web --emit cdylib --target wasm32-unknown-unknown -o "$out/simulation.wasm"
+cp "$here/simulation-worker.js" "$here/simulation-panel.js" "$out/"
 cp "$tmp_js"/abi.js "$tmp_js"/trap.js "$tmp_js"/host.js "$tmp_js"/window.js "$tmp_js"/render.js "$tmp_js"/editor.js "$tmp_js"/ui.wgsl "$out/"
 
 # The WebGPU renderer is much slower than the Canvas 2D path in current browsers. Keep it
@@ -358,6 +360,8 @@ s = patch(s,
 s = patch(s,
     "if (targetUsable && syncedFocus !== nextFocus && activeWasOwned) {",
     "const activeIsIdle = !active || active === document.body || active === document.documentElement\n        if (targetUsable && syncedFocus !== nextFocus && (activeWasOwned || activeIsIdle)) {")
+s = "import { attachSimulationPanel } from './simulation-panel.js'\n" + s
+s = patch(s, "  runtimeReady = true\n", "  runtimeReady = true\n  attachSimulationPanel(ui)\n")
 open(p, "w").write(s)
 
 # Draw at the platform font's natural width. Keep the enclosing panel clip, not
@@ -878,6 +882,22 @@ w = patch(w, """  return {
   return {
     get dead() { return dead },
     importFile,
+    exportSimulation() { return guard(() => callExport(() => readExportText(e.export_surface_simulation))) },
+    exportDrawing() { return guard(() => callExport(() => readExportText(e.save_surface_json))) },
+    setSimulationPreview(rows) {
+      if (dead) return
+      const bytes = encoder.encode(JSON.stringify(rows))
+      const ptr = alloc(bytes.length)
+      try {
+        new Uint8Array(e.memory.buffer, ptr, bytes.length).set(bytes)
+        if (!callExport(() => e.set_surface_simulation_preview(handle, ptr, bytes.length))) {
+          throw new Error('Could not update the simulation canvas')
+        }
+      } finally {
+        e.blood_free(ptr, bytes.length)
+      }
+      refresh?.()
+    },
     setRefresh(fn) { refresh = fn },
     edit(now, id, command, anchor, caret, data = '', basis = undefined) {""")
 window_path.write_text(w)

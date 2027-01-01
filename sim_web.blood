@@ -1,0 +1,31 @@
+/// Wasm transport for the headless simulation protocol.
+namespace bloodnet.sim_web
+
+priv struct State {
+    server: bloodnet.sim_protocol.Server = bloodnet.sim_protocol.Server.new()
+    response: Vec<u8> = []
+}
+
+@export("open_simulation")
+pub fn open_simulation() -> u64 { std.hot.box_new<State>(State {}) }
+
+/// Executes a command once; reading the response separately never repeats the command.
+@export("simulation_request")
+pub fn simulation_request(handle: u64, data: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let text = try { std.text.from_utf8_slice(data)? } catch { std.Malformed => "" }
+    s.response = std.bytes.of_str(s.server.request(text))
+    if s.response.len() > 2147483647u64 { return 0u32 }
+    s.response.len().to_u32()
+}
+
+@export("simulation_response")
+pub fn simulation_response(handle: u64, mut out: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if out.len() != s.response.len() { return false }
+    let _ = std.slice.copy_from<u8>(mut out, s.response.view_of())
+    s.response.clear()
+    true
+}

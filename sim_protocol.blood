@@ -1,0 +1,102 @@
+/// Versioned, GUI-independent manual simulation commands.
+namespace bloodnet.sim_protocol
+
+pub const VERSION: u32 = 1u32
+pub const MAX_QUERY_BUDGET: u64 = 10000u64
+
+@derive(std.Json)
+pub struct Package {
+    pub version: u32
+    pub places: Vec<u64>
+    pub initial: Vec<bloodnet.simulation.InitialToken>
+    pub transitions: Vec<bloodnet.simulation.TransitionProgram>
+}
+
+@derive(std.Json)
+pub enum Command {
+    Load(Package)
+    Transitions
+    Snapshot
+    Query { transition: u64, budget: u64 }
+    Fire { candidates: Vec<u64> }
+}
+
+@derive(std.Json)
+pub struct Request {
+    pub version: u32
+    pub command: Command
+}
+
+@derive(std.Json)
+pub enum Reply {
+    Loaded
+    Transitions(Vec<u64>)
+    Snapshot(bloodnet.simulation.Marking)
+    Query(bloodnet.sim_session.QueryResult)
+    Fired(bloodnet.simulation.StepResult)
+    SessionError(bloodnet.sim_session.SessionError)
+    InvalidRequest
+    UnsupportedVersion
+    InvalidPackage
+    NoSession
+    BudgetExceeded
+}
+
+@derive(std.Json)
+pub struct Response {
+    pub version: u32
+    pub reply: Reply
+}
+
+pub struct Server {
+    priv session: Option<bloodnet.sim_session.Session> = .None
+}
+
+pub fn Server.new() -> Server { Server {} }
+
+priv fn Server.dispatch(mut s: Server, command: Command) -> Reply {
+    if command is .Load(package) {
+        if package.version != VERSION { return .UnsupportedVersion }
+        let .Some(marking) = bloodnet.simulation.Marking.new(package.places.clone(), package.initial.clone()) else { return .InvalidPackage }
+        if std.mem.take(mut s.session) is .Some(session) {
+            defer { s.session = .Some(session) }
+            return match session.replace_net(marking, package.transitions) {
+                .Ok(()) => .Loaded
+                .Err(error) => .SessionError(error)
+            }
+        }
+        match bloodnet.sim_session.Session.new(marking, package.transitions) {
+            .Ok(session) => {
+                s.session = .Some(session)
+                return .Loaded
+            }
+            .Err(error) => return .SessionError(error)
+        }
+    }
+    let .Some(session) = std.mem.take(mut s.session) else { return .NoSession }
+    defer { s.session = .Some(session) }
+    match command {
+        .Load(_) => .InvalidRequest
+        .Transitions => .Transitions(session.transitions())
+        .Snapshot => .Snapshot(session.snapshot())
+        .Query { transition, budget } => {
+            if budget > MAX_QUERY_BUDGET { return .BudgetExceeded }
+            match session.query(transition, budget) {
+                .Ok(result) => .Query(result)
+                .Err(error) => .SessionError(error)
+            }
+        }
+        .Fire { candidates } => match session.fire(candidates) {
+            .Ok(result) => .Fired(result)
+            .Err(error) => .SessionError(error)
+        }
+    }
+}
+
+pub fn Server.request(mut s: Server, text: str) -> str {
+    let reply: Reply = try {
+        let request = std.json.decode<Request>(text)?
+        if request.version == VERSION { s.dispatch(request.command) } else { .UnsupportedVersion }
+    } catch { std.json.Bad => .InvalidRequest }
+    std.json.encode(Response { version: VERSION, reply })
+}

@@ -120,7 +120,7 @@ pub fn match_pattern(
     }
 }
 
-@derive(Copy, Eq, Show)
+@derive(std.Json, Copy, Eq, Show)
 pub enum CommitError {
     EmptyStep
     UnknownOccurrence
@@ -292,4 +292,452 @@ priv fn event_output_count(events: Vec<TokenEvent>) -> u64 {
     let count = 0u64
     for event in events { if event.kind == .Produced { count += 1u64 } }
     count
+}
+
+@derive(std.Json, Eq, Show, Copy)
+pub enum EvalError {
+    MissingBinding
+    StackUnderflow
+    InvalidProgram
+    TypeMismatch
+    DivisionByZero
+    Overflow
+    NonFinite
+}
+
+priv fn pop_value(mut stack: Vec<bloodnet.sim_value.Value>) -> Result<bloodnet.sim_value.Value, EvalError> {
+    if stack.is_empty() { return .Err(.StackUnderflow) }
+    let popped: Option<bloodnet.sim_value.Value> = try { .Some(stack.pop()?) } catch { NotFound => .None }
+    match popped {
+        .Some(value) => .Ok(value)
+        .None => .Err(.StackUnderflow)
+    }
+}
+
+priv fn pop_collection(
+    mut stack: Vec<bloodnet.sim_value.Value>,
+    count: u64,
+) -> Result<Vec<bloodnet.sim_value.Value>, EvalError> {
+    if stack.len() < count { return .Err(.StackUnderflow) }
+    let reversed: Vec<bloodnet.sim_value.Value> = []
+    for _ in 0..count {
+        let .Ok(value) = pop_value(mut stack) else { return .Err(.StackUnderflow) }
+        reversed.push(value)
+    }
+    let values: Vec<bloodnet.sim_value.Value> = []
+    for i in 0..count {
+        values.push(bloodnet.sim_value.Value.owned_copy(reversed[count - i - 1u64]))
+    }
+    .Ok(values)
+}
+
+priv fn value_as_f64(value: bloodnet.sim_value.Value) -> Result<f64, EvalError> {
+    match value {
+        .Integer(number) => .Ok(std.i64.to_f64(number))
+        .Float(number) => {
+            if std.f64.is_finite(number) { .Ok(number) } else { .Err(.NonFinite) }
+        }
+        _ => .Err(.TypeMismatch)
+    }
+}
+
+priv fn checked_integer_binary(
+    op: bloodnet.syntax.ExpressionInstruction,
+    left: i64,
+    right: i64,
+) -> Result<bloodnet.sim_value.Value, EvalError> {
+    match op {
+        .Add => {
+            let value = try { std.i64.checked_add(left, right)? } catch { std.Overflow => return .Err(.Overflow) }
+            .Ok(.Integer(value))
+        }
+        .Subtract => {
+            let value = try { std.i64.checked_sub(left, right)? } catch { std.Overflow => return .Err(.Overflow) }
+            .Ok(.Integer(value))
+        }
+        .Multiply => {
+            let value = try { std.i64.checked_mul(left, right)? } catch { std.Overflow => return .Err(.Overflow) }
+            .Ok(.Integer(value))
+        }
+        _ => .Err(.InvalidProgram)
+    }
+}
+
+priv fn float_binary(
+    op: bloodnet.syntax.ExpressionInstruction,
+    left: f64,
+    right: f64,
+) -> Result<bloodnet.sim_value.Value, EvalError> {
+    if op == .Divide && right == 0.0 { return .Err(.DivisionByZero) }
+    let value = match op {
+        .Add => left + right
+        .Subtract => left - right
+        .Multiply => left * right
+        .Divide => left / right
+        _ => return .Err(.InvalidProgram)
+    }
+    if std.f64.is_finite(value) { .Ok(.Float(value)) } else { .Err(.NonFinite) }
+}
+
+priv fn apply_binary(
+    op: bloodnet.syntax.ExpressionInstruction,
+    left: bloodnet.sim_value.Value,
+    right: bloodnet.sim_value.Value,
+) -> Result<bloodnet.sim_value.Value, EvalError> {
+    match (left, right) {
+        (.Integer(a), .Integer(b)) => {
+            if op == .Divide {
+                if b == 0i64 { return .Err(.DivisionByZero) }
+                return float_binary(op, std.i64.to_f64(a), std.i64.to_f64(b))
+            }
+            checked_integer_binary(op, a, b)
+        }
+        (a, b) => {
+            let left_number = match value_as_f64(a) {
+                .Ok(value) => value
+                .Err(error) => return .Err(error)
+            }
+            let right_number = match value_as_f64(b) {
+                .Ok(value) => value
+                .Err(error) => return .Err(error)
+            }
+            float_binary(op, left_number, right_number)
+        }
+    }
+}
+
+priv fn apply_negate(value: bloodnet.sim_value.Value) -> Result<bloodnet.sim_value.Value, EvalError> {
+    match value {
+        .Integer(number) => {
+            let result = try { std.i64.checked_neg(number)? } catch { std.Overflow => return .Err(.Overflow) }
+            .Ok(.Integer(result))
+        }
+        .Float(number) => {
+            if !std.f64.is_finite(number) { return .Err(.NonFinite) }
+            .Ok(.Float(-number))
+        }
+        _ => .Err(.TypeMismatch)
+    }
+}
+
+priv fn run_binary_instruction(
+    mut stack: Vec<bloodnet.sim_value.Value>,
+    op: bloodnet.syntax.ExpressionInstruction,
+) -> Result<(), EvalError> {
+    let .Ok(right) = pop_value(mut stack) else { return .Err(.StackUnderflow) }
+    let .Ok(left) = pop_value(mut stack) else { return .Err(.StackUnderflow) }
+    match apply_binary(op, left, right) {
+        .Ok(value) => { stack.push(value); .Ok(()) }
+        .Err(error) => .Err(error)
+    }
+}
+
+/// Evaluates the syntax module's deterministic postfix expression program without mutating state.
+/// Integer arithmetic is checked; `/` always returns a float, and mixed numeric operations promote
+/// to float. Any malformed program or failed operation returns an error without a partial value.
+pub fn evaluate_expression(
+    program: Vec<bloodnet.syntax.ExpressionInstruction>,
+    bindings: Vec<Binding>,
+) -> Result<bloodnet.sim_value.Value, EvalError> {
+    let stack: Vec<bloodnet.sim_value.Value> = []
+    for instruction in program {
+        match instruction {
+            .Literal(value) => stack.push(bloodnet.sim_value.Value.owned_copy(value))
+            .Variable(name) => {
+                let .Some(value) = find_binding_value(bindings, name) else { return .Err(.MissingBinding) }
+                stack.push(value)
+            }
+            .List(count) => {
+                let .Ok(values) = pop_collection(mut stack, count) else { return .Err(.StackUnderflow) }
+                stack.push(.List(values))
+            }
+            .Tuple(count) => {
+                let .Ok(values) = pop_collection(mut stack, count) else { return .Err(.StackUnderflow) }
+                stack.push(.Tuple(values))
+            }
+            .Negate => {
+                let .Ok(value) = pop_value(mut stack) else { return .Err(.StackUnderflow) }
+                match apply_negate(value) {
+                    .Ok(result) => stack.push(result)
+                    .Err(error) => return .Err(error)
+                }
+            }
+            .Add => match run_binary_instruction(mut stack, .Add) { .Ok(()) => (), .Err(error) => return .Err(error) }
+            .Subtract => match run_binary_instruction(mut stack, .Subtract) { .Ok(()) => (), .Err(error) => return .Err(error) }
+            .Multiply => match run_binary_instruction(mut stack, .Multiply) { .Ok(()) => (), .Err(error) => return .Err(error) }
+            .Divide => match run_binary_instruction(mut stack, .Divide) { .Ok(()) => (), .Err(error) => return .Err(error) }
+        }
+    }
+    if stack.len() != 1u64 { return .Err(.InvalidProgram) }
+    pop_value(mut stack)
+}
+
+/// One outgoing inscription, evaluated against the firing's resolved bindings.
+@derive(std.Json)
+pub struct OutputProgram {
+    pub place: u64
+    pub expression: Vec<bloodnet.syntax.ExpressionInstruction>
+    pub list_mode: bool = false
+}
+
+/// A binding inscription or a pure `do:` expression (whose result is discarded).
+@derive(std.Json)
+pub struct TransitionInscription {
+    pub index: u64
+    pub pattern: Option<bloodnet.syntax.PatternProgram> = .None
+    pub expression: Vec<bloodnet.syntax.ExpressionInstruction>
+}
+
+/// Matched inputs, with transition inscriptions and outputs still to be evaluated.
+pub struct MatchedFiring {
+    pub list_inputs: Vec<ListInputProgram> = []
+    pub inscriptions: Vec<TransitionInscription> = []
+    pub transition: u64
+    pub bindings: Vec<Binding> = []
+    pub claims: Vec<Claim> = []
+    pub outputs: Vec<OutputProgram> = []
+    pub has_list_input: bool = false
+}
+
+@derive(std.Json, Show)
+pub enum StepError {
+    Commit(CommitError)
+    CompetingListDrains { place: u64 }
+    ListInputMismatch { firing: u64, arc: u64 }
+    InscriptionEvaluation { firing: u64, inscription: u64, error: EvalError }
+    BindingMismatch { firing: u64, inscription: u64 }
+    Evaluation { firing: u64, output: u64, error: EvalError }
+}
+
+/// One compiled input inscription. Multiple inscriptions on an arc are separate inputs.
+@derive(std.Json)
+pub struct InputProgram {
+    pub place: u64
+    pub mode: AccessMode
+    pub pattern: bloodnet.syntax.PatternProgram
+}
+
+/// One list-mode inscription; inscriptions on the same arc share one drain.
+@derive(std.Json)
+pub struct ListInputProgram {
+    pub arc: u64
+    pub place: u64
+    pub pattern: bloodnet.syntax.PatternProgram
+}
+
+@derive(std.Json)
+pub struct TransitionProgram {
+    pub list_inputs: Vec<ListInputProgram> = []
+    pub inscriptions: Vec<TransitionInscription> = []
+    pub id: u64
+    pub inputs: Vec<InputProgram> = []
+    pub outputs: Vec<OutputProgram> = []
+    pub has_list_input: bool = false
+}
+
+@derive(std.Json, Show, Copy, Eq)
+pub enum SearchError { ListInputUnsupported, UnknownPlace }
+
+pub enum SearchResult { Found(MatchedFiring), Pending, Exhausted }
+
+/// A cursor for one transition on one marking. Pools follow marking order.
+pub struct CandidateSearch {
+    priv program: TransitionProgram
+    priv pools: Vec<Vec<u64>>
+    priv positions: Vec<u64>
+    priv tokens: Vec<Token>
+    priv exhausted: bool
+}
+
+pub fn CandidateSearch.new(marking: Marking, program: TransitionProgram) -> Result<CandidateSearch, SearchError> {
+    if program.has_list_input && program.list_inputs.is_empty() { return .Err(.ListInputUnsupported) }
+    for input in program.list_inputs {
+        if !marking.places.contains(input.place) { return .Err(.UnknownPlace) }
+    }
+    let pools: Vec<Vec<u64>> = []
+    let exhausted = false
+    for input in program.inputs {
+        if !marking.places.contains(input.place) { return .Err(.UnknownPlace) }
+        let pool: Vec<u64> = []
+        for i in 0..marking.tokens.len() {
+            if marking.tokens[i].place == input.place { pool.push(i) }
+        }
+        if pool.is_empty() { exhausted = true }
+        pools.push(pool)
+    }
+    .Ok(CandidateSearch { program: program.clone(), pools, positions: Vec.filled(program.inputs.len(), 0u64), tokens: marking.tokens.clone(), exhausted })
+}
+
+priv fn CandidateSearch.advance(mut cursor: CandidateSearch) {
+    let i = cursor.positions.len()
+    while i > 0u64 {
+        i -= 1u64
+        let next = cursor.positions[i] + 1u64
+        if next < cursor.pools[i].len() {
+            cursor.positions[i] = next
+            return
+        }
+        cursor.positions[i] = 0u64
+    }
+    cursor.exhausted = true
+}
+
+priv fn CandidateSearch.match_current(cursor: CandidateSearch) -> Option<MatchedFiring> {
+    let bindings: Vec<Binding> = []
+    let claims: Vec<Claim> = []
+    for i in 0..cursor.positions.len() {
+        let input = cursor.program.inputs[i]
+        let token = cursor.tokens[cursor.pools[i][cursor.positions[i]]]
+        for claim in claims {
+            if claim.occurrence == token.occurrence { return .None }
+        }
+        let .Some(next) = match_pattern(input.pattern, token.value, move bindings) else { return .None }
+        bindings = next
+        claims.push(Claim { occurrence: token.occurrence, mode: input.mode })
+    }
+    .Some(MatchedFiring { transition: cursor.program.id, bindings, claims, outputs: cursor.program.outputs.clone(), inscriptions: cursor.program.inscriptions.clone(), list_inputs: cursor.program.list_inputs.clone(), has_list_input: !cursor.program.list_inputs.is_empty() })
+}
+
+/// Examines at most `budget` assignments against the captured marking. Start a new
+/// search after committing a step. Input-free transitions yield once per search.
+pub fn CandidateSearch.next(mut cursor: CandidateSearch, budget: u64) -> SearchResult {
+    for _ in 0..budget {
+        if cursor.exhausted { return .Exhausted }
+        let matched = cursor.match_current()
+        cursor.advance()
+        if matched is .Some(firing) { return .Found(firing) }
+    }
+    if cursor.exhausted { .Exhausted } else { .Pending }
+}
+
+/// Greedily matches a fixed list pattern as an ordered subsequence. Unbound list
+/// variables bind the remaining pool; a wildcard needs no occurrences of its own.
+priv fn match_list_input(input: ListInputProgram, pool: Vec<Token>, mut used: Vec<u64>, move bindings: Vec<Binding>) -> Option<Vec<Binding>> {
+    match input.pattern {
+        .Wildcard => .Some(bindings)
+        .List(patterns) => {
+            let start = 0u64
+            for pattern in patterns {
+                let found = false
+                while start < pool.len() && !found {
+                    let token = pool[start]
+                    start += 1u64
+                    if used.contains(token.occurrence) { continue }
+                    if match_pattern(pattern, token.value, bindings.clone()) is .Some(next) {
+                        bindings = next
+                        used.push(token.occurrence)
+                        found = true
+                    }
+                }
+                if !found { return .None }
+            }
+            .Some(bindings)
+        }
+        _ => {
+            let items: Vec<bloodnet.sim_value.Value> = []
+            for token in pool {
+                if !used.contains(token.occurrence) {
+                    items.push(bloodnet.sim_value.Value.owned_copy(token.value))
+                    used.push(token.occurrence)
+                }
+            }
+            match_pattern(input.pattern, .List(items), move bindings)
+        }
+    }
+}
+
+priv struct Drain {
+    place: u64
+    arc: u64
+    firing: u64
+}
+
+/// Stages every output before touching the marking or its occurrence allocator.
+pub fn Marking.execute_step(mut m: Marking, firings: Vec<MatchedFiring>) -> Result<StepResult, StepError> {
+    let reserved: Set<u64> = Set.new()
+    let drains: Vec<Drain> = []
+    let transitions_with_lists: Set<u64> = Set.new()
+    for i in 0..firings.len() {
+        let firing = firings[i]
+        for claim in firing.claims { let _ = reserved.insert(claim.occurrence) }
+        if firing.list_inputs.is_empty() { continue }
+        if !transitions_with_lists.insert(firing.transition) { return .Err(.Commit(.ListTransitionConcurrent)) }
+        for input in firing.list_inputs {
+            if !m.places.contains(input.place) { return .Err(.Commit(.UnknownPlace)) }
+            let existing: Option<Drain> = for drain in drains {
+                if drain.place == input.place { break .Some(drain.clone()) }
+            } else { .None }
+            if existing is .Some(drain) {
+                if drain.firing != i || drain.arc != input.arc { return .Err(.CompetingListDrains { place: input.place }) }
+            } else {
+                drains.push(Drain { place: input.place, arc: input.arc, firing: i })
+            }
+        }
+    }
+
+    let candidates: Vec<Candidate> = []
+    for i in 0..firings.len() {
+        let firing = firings[i]
+        let bindings = firing.bindings.clone()
+        let claims = firing.claims.clone()
+        if !firing.list_inputs.is_empty() {
+            let used: Vec<u64> = []
+            for input in firing.list_inputs {
+                let pool: Vec<Token> = []
+                for token in m.tokens {
+                    if token.place == input.place && !reserved.contains(token.occurrence) { pool.push(token.clone()) }
+                }
+                pool.sort_by { a, b =>
+                    if a.occurrence < b.occurrence { .Less }
+                    else if a.occurrence > b.occurrence { .Greater }
+                    else { .Equal }
+                }
+                let .Some(next) = match_list_input(input, pool, mut used, move bindings) else {
+                    return .Err(.ListInputMismatch { firing: i, arc: input.arc })
+                }
+                bindings = next
+            }
+            for drain in drains {
+                if drain.firing != i { continue }
+                for token in m.tokens {
+                    if token.place == drain.place && !reserved.contains(token.occurrence) {
+                        claims.push(Claim { occurrence: token.occurrence, mode: .Consume })
+                    }
+                }
+            }
+        }
+        for inscription in firing.inscriptions {
+            let value = match evaluate_expression(inscription.expression, bindings) {
+                .Ok(value) => value
+                .Err(error) => return .Err(.InscriptionEvaluation { firing: i, inscription: inscription.index, error })
+            }
+            if inscription.pattern is .Some(pattern) {
+                let .Some(next) = match_pattern(pattern, value, move bindings) else {
+                    return .Err(.BindingMismatch { firing: i, inscription: inscription.index })
+                }
+                bindings = next
+            }
+        }
+        let outputs: Vec<Output> = []
+        for j in 0..firing.outputs.len() {
+            let program = firing.outputs[j]
+            let value = match evaluate_expression(program.expression, bindings) {
+                .Ok(value) => value
+                .Err(error) => return .Err(.Evaluation { firing: i, output: j, error })
+            }
+            if program.list_mode {
+                let .List(items) = value else { return .Err(.Evaluation { firing: i, output: j, error: .TypeMismatch }) }
+                for item in items {
+                    outputs.push(Output { place: program.place, value: bloodnet.sim_value.Value.owned_copy(item) })
+                }
+            } else {
+                outputs.push(Output { place: program.place, value })
+            }
+        }
+        candidates.push(Candidate { transition: firing.transition, bindings, claims, outputs, has_list_input: firing.has_list_input || !firing.list_inputs.is_empty() })
+    }
+    match Marking.commit_step(mut m, candidates) {
+        .Ok(result) => .Ok(result)
+        .Err(error) => .Err(.Commit(error))
+    }
 }

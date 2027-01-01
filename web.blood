@@ -44,6 +44,37 @@ pub fn save_surface_json(handle: u64, mut out: [u8]) -> u32 {
     if n > 4294967295u64 { 4294967295u32 } else { n.to_u32() }
 }
 
+/// Updates only the ephemeral simulation overlay; an empty array clears it.
+@export("set_surface_simulation_preview")
+pub fn set_surface_simulation_preview(handle: u64, data: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return false }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    let rows = try {
+        let text = std.text.from_utf8_slice(data)?
+        std.json.decode<Vec<bloodnet.app.SimulationPlacePreview>>(text)?
+    } catch { std.Malformed => return false, std.json.Bad => return false }
+    let places: Map<u64, bloodnet.app.SimulationPlacePreview> = Map.new()
+    for row in rows { let _ = places.insert(row.place, row) }
+    s.model.simulation_places = places
+    true
+}
+
+/// Compiles the current drawing to a worker Load command, or reports a compile error.
+@export("export_surface_simulation")
+pub fn export_surface_simulation(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    let text = match bloodnet.sim_compile.compile(s.model.net) {
+        .Ok(net) => std.json.encode(bloodnet.sim_protocol.Request { version: bloodnet.sim_protocol.VERSION, command: .Load(net.to_package()) })
+        .Err(error) => std.json.encode(std.text.show(error))
+    }
+    let bytes = std.bytes.of_str(text)
+    let n = bytes.len()
+    if n > 2147483647u64 { return 0u32 }
+    if out.len() >= n { let _ = std.slice.copy_from<u8>(mut out, bytes.view_of()) }
+    n.to_u32()
+}
+
 /// Serializes the drawing as SVG into the host buffer; returns its full size.
 @export("export_surface_svg")
 pub fn export_surface_svg(handle: u64, mut out: [u8]) -> u32 {
