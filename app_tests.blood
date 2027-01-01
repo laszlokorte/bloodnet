@@ -168,6 +168,21 @@ test "undo then redo restores the placed node" {
     assert s.net.places.len() == 1
 }
 
+test "new places and transitions use half-opacity fill by default" {
+    let s = bloodnet.app.State.new()
+    s.show_minimap = false
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    s.tool = bloodnet.app.Tool.Place
+    down(mut s, 100.0, 100.0, false)
+    up(mut s, 100.0, 100.0)
+    assert s.net.places[0u64].fill_opacity == bloodnet.model.NODE_FILL_OPACITY_DEFAULT
+    s.tool = bloodnet.app.Tool.Transition
+    down(mut s, 300.0, 100.0, false)
+    up(mut s, 300.0, 100.0)
+    assert s.net.transitions[0u64].fill_opacity == bloodnet.model.NODE_FILL_OPACITY_DEFAULT
+}
+
 test "node tool options set initial appearance for new places and transitions" {
     let s = bloodnet.app.State.new()
     s.show_minimap = false
@@ -3287,6 +3302,57 @@ test "ctrl+f toggles the search panel selects its query and escape closes it" {
     assert !s.show_search_panel
 }
 
+test "frame picker filters labeled frames case-insensitively" {
+    let s = bloodnet.app.State.new()
+    let alpha = s.net.add_frame(bloodnet.model.Vec2.new(100.0, 100.0), 80.0, 50.0)
+    let beta = s.net.add_frame(bloodnet.model.Vec2.new(300.0, 100.0), 80.0, 50.0)
+    let _ = s.net.add_frame(bloodnet.model.Vec2.new(500.0, 100.0), 80.0, 50.0)
+    s.net.set_label(alpha, "Alpha component")
+    s.net.set_label(beta, "Beta frame")
+    let all = bloodnet.app.frame_picker_results(s.net, "")
+    assert all.len() == 2u64 && all[0u64].id == alpha && all[1u64].id == beta
+    let filtered = bloodnet.app.frame_picker_results(s.net, "ETA")
+    assert filtered.len() == 1u64 && filtered[0u64].id == beta
+    assert bloodnet.app.frame_picker_results(s.net, "missing").is_empty()
+}
+
+test "frame picker arrow navigation previews cyclically, escape restores and enter commits" {
+    let s = bloodnet.app.State.new()
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let original = bloodnet.model.Transform { pan_x: 37.0, pan_y: -22.0, zoom: 1.4, rotation: 0.35 }
+    s.cam = original
+    let first = s.net.add_frame(bloodnet.model.Vec2.new(150.0, 120.0), 80.0, 50.0)
+    let second = s.net.add_frame(bloodnet.model.Vec2.new(520.0, 330.0), 100.0, 65.0)
+    s.net.set_label(first, "First")
+    s.net.set_label(second, "Second")
+    send(mut s, .Key { key: ui.KeyIn.Char { ch: bloodnet.keys.K_P }, mods: ui.Mods { cmd: true }, vp_w: 800.0, vp_h: 600.0 })
+    assert s.show_frame_picker && s.frame_picker_active == .None && s.cam == original
+    send(mut s, .Key { key: ui.KeyIn.Enter, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    assert s.show_frame_picker && s.cam == original
+
+    let (vw, vh) = bloodnet.app.fit_viewport(800.0, 600.0)
+    send(mut s, .Key { key: ui.KeyIn.Down, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    assert s.frame_picker_active == .Some(0u64) && s.cam.rotation == original.rotation
+    assert bloodnet.model.Vec2.dist(s.cam.to_screen(s.net.frames[0u64].pos), bloodnet.model.Vec2.new(vw * 0.5, vh * 0.5)) < 0.01
+    let first_preview = s.cam
+    assert first_preview.zoom < 4.0
+    send(mut s, .Key { key: ui.KeyIn.Up, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    assert s.frame_picker_active == .Some(1u64)
+    assert bloodnet.model.Vec2.dist(s.cam.to_screen(s.net.frames[1u64].pos), bloodnet.model.Vec2.new(vw * 0.5, vh * 0.5)) < 0.01
+    send(mut s, .Key { key: ui.KeyIn.Down, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    assert s.frame_picker_active == .Some(0u64) && s.cam == first_preview
+    send(mut s, .Key { key: ui.KeyIn.Escape, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    assert !s.show_frame_picker && s.cam == original
+
+    send(mut s, .Key { key: ui.KeyIn.Char { ch: bloodnet.keys.K_P }, mods: ui.Mods { ctrl: true }, vp_w: 800.0, vp_h: 600.0 })
+    assert s.frame_picker_active == .None && s.cam == original
+    send(mut s, .Key { key: ui.KeyIn.Down, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    let confirmed = s.cam
+    send(mut s, .Key { key: ui.KeyIn.Enter, mods: nmods(), vp_w: 800.0, vp_h: 600.0 })
+    assert !s.show_frame_picker && s.cam == confirmed
+}
+
 test "search arrow navigation wraps and selects matching elements" {
     let s = bloodnet.app.State.new()
     s.vp_w = 800.0
@@ -4503,9 +4569,12 @@ test "fit frame follows incoming and outgoing arcs without moving the net" {
     let .Some(edge) = s.net.add_arc(t, p) else { assert false; return }
     let _ = s.net.add_arc(p2, t)
     let _ = s.net.insert_waypoint(edge, 0u64, bloodnet.model.Vec2.new(300.0, 380.0))
+    let .Some(component_bounds) = bloodnet.frames.connected_bounds(s.net, s.net.frames[0u64]) else { assert false; return }
     s.select(.Some(frame))
     send(mut s, .FitFrameToComponent)
     let fitted = s.net.frames[0u64]
+    assert fitted.half_w == component_bounds.width() * 0.5 + bloodnet.frames.FRAME_CONTENT_PADDING
+    assert fitted.half_h == component_bounds.height() * 0.5 + bloodnet.frames.FRAME_CONTENT_PADDING
     let members = bloodnet.frames.members(s.net, fitted)
     assert members.len() == 3u64 && members.contains(p) && members.contains(t) && members.contains(p2)
     assert fitted.pos.y + fitted.half_h > 380.0
@@ -4557,8 +4626,8 @@ test "fit frame to captured contents excludes connected elements outside the fra
     send(mut s, .FitFrameToContents)
     let .Some(fitted) = s.net.find_frame(frame) else { assert false; return }
     assert fitted.pos == bloodnet.model.Vec2.new(bounds.center_x(), bounds.center_y())
-    assert fitted.half_w == bounds.width() * 0.5 + 24.0
-    assert fitted.half_h == bounds.height() * 0.5 + 24.0
+    assert fitted.half_w == bounds.width() * 0.5 + bloodnet.frames.FRAME_CONTENT_PADDING
+    assert fitted.half_h == bounds.height() * 0.5 + bloodnet.frames.FRAME_CONTENT_PADDING
     assert s.net.node_pos(p) == .Some(bloodnet.model.Vec2.new(160.0, 200.0))
     assert s.net.node_pos(t) == .Some(bloodnet.model.Vec2.new(240.0, 200.0))
     assert s.net.node_pos(outside) == .Some(bloodnet.model.Vec2.new(600.0, 200.0))
@@ -4630,6 +4699,143 @@ test "frame drag previews nodes entering and leaving capture" {
     assert bloodnet.app.State.frame_capture_changes(leaving).contains((leaving_node, .Leaving))
     up(mut leaving, 280.0, 200.0)
     assert leaving.net.find_frame(blocker).is_some()
+}
+
+test "locked frames reject edits that change captured membership" {
+    let s = bloodnet.app.State.new()
+    s.show_minimap = false
+    s.fit_pending = false
+    let at = bloodnet.model.Vec2.new(200.0, 200.0)
+    let frame = s.net.add_frame(at, 90.0, 70.0)
+    let node = s.net.add_place(at)
+    let _ = s.net.set_frame_locked(frame, true)
+    s.select(.Some(node))
+    send(mut s, .DeleteSelection)
+    assert s.net.find_place(node).is_some()
+    assert s.selection == .Some(node)
+
+    s.tool = .Select
+    let undo_before_drag = s.undo.len()
+    down(mut s, at.x, at.y, false)
+    assert s.drag is .Node { .. }
+    send(mut s, .PointerMove { x: 400.0, y: 200.0, vp_w: 800.0, vp_h: 600.0 })
+    assert s.drag is .Node { .. }
+    assert s.net.node_pos(node) == .Some(bloodnet.model.Vec2.new(400.0, 200.0))
+    let violation = bloodnet.app.State.locked_capture_preview(s)
+    assert violation.frames.contains(frame) && violation.elements.contains(node)
+    up(mut s, 400.0, 200.0)
+    assert s.drag == .None
+    assert s.net.node_pos(node) == .Some(at)
+    assert s.undo.len() == undo_before_drag
+
+    s.tool = .Place
+    down(mut s, 260.0, at.y, false)
+    assert s.drag is .Create { .. }
+    let creation_violation = bloodnet.app.State.locked_capture_preview(s)
+    assert creation_violation.frames.contains(frame) && creation_violation.node.is_some()
+    up(mut s, 260.0, at.y)
+    assert s.net.places.len() == 1u64
+}
+
+test "locked frame resize previews the violated capture set" {
+    let s = bloodnet.app.State.new()
+    s.show_minimap = false
+    let node = s.net.add_sized_place(bloodnet.model.Vec2.new(315.0, 250.0), 12.0, 10.0)
+    let frame = s.net.add_frame(bloodnet.model.Vec2.new(235.0, 250.0), 60.0, 40.0)
+    let _ = s.net.set_frame_locked(frame, true)
+    s.select(.Some(frame))
+    down(mut s, 307.0, 250.0, false)
+    assert s.drag is .Resize { .. }
+    bloodnet.app.on_move(mut s, 339.0, 250.0)
+    let violation = bloodnet.app.State.locked_capture_preview(s)
+    assert violation.frames.contains(frame) && violation.elements.contains(node)
+}
+
+test "creating a frame previews locked-capture violations" {
+    let s = bloodnet.app.State.new()
+    s.show_minimap = false
+    let locked = s.net.add_frame(bloodnet.model.Vec2.new(200.0, 200.0), 90.0, 70.0)
+    let node = s.net.add_place(bloodnet.model.Vec2.new(200.0, 200.0))
+    let _ = s.net.set_frame_locked(locked, true)
+    s.tool = .Frame
+    down(mut s, 50.0, 150.0, false)
+    assert s.drag is .FrameCreate { .. }
+    send(mut s, .PointerMove { x: 240.0, y: 250.0, vp_w: 800.0, vp_h: 600.0 })
+    let violation = bloodnet.app.State.locked_capture_preview(s)
+    assert violation.frames.contains(locked) && violation.elements.contains(node)
+    assert violation.frame.is_some()
+}
+
+test "edge-tool target creation previews and respects locked captures" {
+    let s = bloodnet.app.State.new()
+    s.show_minimap = false
+    s.fit_pending = false
+    s.vp_w = 800.0
+    s.vp_h = 600.0
+    let source = s.net.add_sized_place(bloodnet.model.Vec2.new(100.0, 100.0), 20.0, 20.0)
+    let frame = s.net.add_frame(bloodnet.model.Vec2.new(300.0, 100.0), 60.0, 60.0)
+    let _ = s.net.set_frame_locked(frame, true)
+    s.tool = .Arc
+    down(mut s, 100.0, 100.0, false)
+    send(mut s, .PointerMove { x: 300.0, y: 100.0, vp_w: 800.0, vp_h: 600.0 })
+    assert s.drag is .Connect { .. }
+    let .Some(connection) = s.connection() else { assert false; return }
+    assert connection.source == source && connection.target.is_none()
+    let violation = bloodnet.app.State.locked_capture_preview(s)
+    assert violation.frames.contains(frame) && violation.node.is_some()
+    up(mut s, 300.0, 100.0)
+    assert s.net.transitions.is_empty() && s.net.arcs.is_empty()
+}
+
+test "locked frame drag validates membership only when completed" {
+    let s = bloodnet.app.State.new()
+    s.show_minimap = false
+    s.fit_pending = false
+    let at = bloodnet.model.Vec2.new(200.0, 200.0)
+    let frame = s.net.add_frame(at, 90.0, 70.0)
+    let node = s.net.add_place(at)
+    let _ = s.net.set_frame_locked(frame, true)
+    s.tool = .Select
+    let undo_before_drag = s.undo.len()
+    down(mut s, at.x, at.y, false)
+    send(mut s, .PointerMove { x: 400.0, y: 200.0, vp_w: 800.0, vp_h: 600.0 })
+    assert s.net.node_pos(node) == .Some(bloodnet.model.Vec2.new(400.0, 200.0))
+    send(mut s, .PointerMove { x: 220.0, y: 200.0, vp_w: 800.0, vp_h: 600.0 })
+    assert s.net.node_pos(node) == .Some(bloodnet.model.Vec2.new(220.0, 200.0))
+    up(mut s, 220.0, 200.0)
+    assert s.net.node_pos(node) == .Some(bloodnet.model.Vec2.new(220.0, 200.0))
+    assert s.undo.len() == undo_before_drag + 1u64
+}
+
+test "locked frames can move together with their captured contents" {
+    let s = bloodnet.app.State.new()
+    s.show_minimap = false
+    s.fit_pending = false
+    let frame_pos = bloodnet.model.Vec2.new(200.0, 200.0)
+    let frame = s.net.add_frame(frame_pos, 50.0, 45.0)
+    let node = s.net.add_place(frame_pos)
+    let _ = s.net.set_frame_locked(frame, true)
+    s.tool = .Frame
+    down(mut s, 245.0, 200.0, false)
+    assert s.drag is .FrameMove { .. }
+    send(mut s, .PointerMove { x: 275.0, y: 200.0, vp_w: 800.0, vp_h: 600.0 })
+    assert s.drag is .FrameMove { .. }
+    assert s.net.find_frame(frame) is .Some(moved) && moved.pos == bloodnet.model.Vec2.new(230.0, 200.0)
+    assert s.net.node_pos(node) == .Some(bloodnet.model.Vec2.new(230.0, 200.0))
+}
+
+test "frame lock and template status persist without changing label text" {
+    let s = bloodnet.app.State.new()
+    let frame = s.net.add_frame(bloodnet.model.Vec2.new(100.0, 100.0), 80.0, 60.0)
+    send(mut s, .PanelEdit { target: .Label { owner: frame }, text: "Worker" })
+    send(mut s, .SetFrameLocked { id: frame, locked: true })
+    send(mut s, .SetFrameNetTemplate { id: frame, enabled: true })
+    let .Some(model_frame) = s.net.find_frame(frame) else { assert false; return }
+    assert model_frame.locked && model_frame.net_template
+    assert model_frame.display_label() == "Worker"
+    let .Some(restored) = bloodnet.persist.decode(bloodnet.persist.encode(s.net)) else { assert false; return }
+    let .Some(restored_frame) = restored.find_frame(frame) else { assert false; return }
+    assert restored_frame.locked && restored_frame.net_template
 }
 
 test "resizing a frame does not move its nodes and frame appearance persists" {

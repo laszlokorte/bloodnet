@@ -1,0 +1,141 @@
+namespace bloodnet.simulation_tests
+
+fn seed_marking() -> bloodnet.simulation.Marking {
+    let places: Vec<u64> = [10u64, 20u64].to_vec()
+    let initial: Vec<bloodnet.simulation.InitialToken> = [
+        bloodnet.simulation.InitialToken { place: 10u64, value: bloodnet.sim_value.Value.Atom("ready") },
+    ].to_vec()
+    let .Some(marking) = bloodnet.simulation.Marking.new(move places, move initial) else { return bloodnet.simulation.Marking {} }
+    marking
+}
+
+test "simulation pattern matcher extends bindings and checks pins recursively" {
+    let checked = bloodnet.syntax.check_pattern("{x, [^seed, x]}")
+    assert checked.ok
+    let .Some(pattern) = checked.program else { assert false; return }
+    let initial: Vec<bloodnet.simulation.Binding> = [
+        bloodnet.simulation.Binding { name: "seed", value: bloodnet.sim_value.Value.Integer(9i64) },
+    ].to_vec()
+    let value = bloodnet.sim_value.Value.Tuple([
+        bloodnet.sim_value.Value.Integer(9i64),
+        bloodnet.sim_value.Value.List([
+            bloodnet.sim_value.Value.Integer(9i64),
+            bloodnet.sim_value.Value.Integer(9i64),
+        ]),
+    ])
+    let .Some(bindings) = bloodnet.simulation.match_pattern(pattern, value, move initial) else { assert false; return }
+    assert bindings.len() == 2u64
+    let found_x = false
+    for binding in bindings {
+        if binding.name == "x" && binding.value == bloodnet.sim_value.Value.Integer(9i64) { found_x = true }
+    }
+    assert found_x
+
+    let wrong = bloodnet.sim_value.Value.Tuple([
+        bloodnet.sim_value.Value.Integer(9i64),
+        bloodnet.sim_value.Value.List([
+            bloodnet.sim_value.Value.Integer(9i64),
+            bloodnet.sim_value.Value.Integer(10i64),
+        ]),
+    ])
+    let initial_again: Vec<bloodnet.simulation.Binding> = [
+        bloodnet.simulation.Binding { name: "seed", value: bloodnet.sim_value.Value.Integer(9i64) },
+    ].to_vec()
+    assert bloodnet.simulation.match_pattern(pattern, wrong, move initial_again).is_none()
+}
+
+test "simulation pattern matcher requires exact tuple and ordered list shapes" {
+    let checked = bloodnet.syntax.check_pattern("{head, [:ok, tail]}")
+    assert checked.ok
+    let .Some(pattern) = checked.program else { assert false; return }
+    let value = bloodnet.sim_value.Value.Tuple([
+        bloodnet.sim_value.Value.Atom("h"),
+        bloodnet.sim_value.Value.List([
+            bloodnet.sim_value.Value.Atom("ok"),
+            bloodnet.sim_value.Value.Atom("t"),
+        ]),
+    ])
+    let .Some(bindings) = bloodnet.simulation.match_pattern(pattern, value, []) else { assert false; return }
+    assert bindings.len() == 2u64
+    let reversed = bloodnet.sim_value.Value.Tuple([
+        bloodnet.sim_value.Value.Atom("h"),
+        bloodnet.sim_value.Value.List([
+            bloodnet.sim_value.Value.Atom("t"),
+            bloodnet.sim_value.Value.Atom("ok"),
+        ]),
+    ])
+    assert bloodnet.simulation.match_pattern(pattern, reversed, []).is_none()
+}
+
+test "simulation marking checkpoint roundtrips and ignores occurrence ids in state equality" {
+    let original = seed_marking()
+    let encoded = bloodnet.simulation.Marking.export_checkpoint(original)
+    let .Some(restored) = bloodnet.simulation.Marking.import_checkpoint(encoded) else { assert false; return }
+    assert bloodnet.simulation.Marking.same_state(original, restored)
+    assert restored.step == 0u64 && restored.next_occurrence == 2u64
+}
+
+test "simulation step consumes inputs and produces outputs atomically" {
+    let marking = seed_marking()
+    let candidate = bloodnet.simulation.Candidate {
+        transition: 30u64,
+        claims: [bloodnet.simulation.Claim { occurrence: 1u64, mode: .Consume }],
+        outputs: [bloodnet.simulation.Output { place: 20u64, value: bloodnet.sim_value.Value.Atom("ready") }],
+    }
+    let .Ok(result) = bloodnet.simulation.Marking.commit_step(mut marking, [candidate]) else { assert false; return }
+    assert marking.step == 1u64
+    assert marking.token_count(10u64) == 0u64 && marking.token_count(20u64) == 1u64
+    assert result.events.len() == 2u64
+    assert result.events[0u64].kind == .Consumed && result.events[1u64].kind == .Produced
+}
+
+test "read locks may share a token between concurrent firings" {
+    let marking = seed_marking()
+    let first = bloodnet.simulation.Candidate {
+        transition: 30u64,
+        claims: [bloodnet.simulation.Claim { occurrence: 1u64, mode: .ReadLock }],
+    }
+    let second = bloodnet.simulation.Candidate {
+        transition: 31u64,
+        claims: [bloodnet.simulation.Claim { occurrence: 1u64, mode: .ReadLock }],
+    }
+    let .Ok(result) = bloodnet.simulation.Marking.commit_step(mut marking, [first, second]) else { assert false; return }
+    assert marking.token_count(10u64) == 1u64 && result.events.is_empty()
+}
+
+test "read locks conflict with consuming and write-lock claims" {
+    let marking = seed_marking()
+    let reader = bloodnet.simulation.Candidate {
+        transition: 30u64,
+        claims: [bloodnet.simulation.Claim { occurrence: 1u64, mode: .ReadLock }],
+    }
+    let writer = bloodnet.simulation.Candidate {
+        transition: 31u64,
+        claims: [bloodnet.simulation.Claim { occurrence: 1u64, mode: .WriteLock }],
+    }
+    let .Err(error) = bloodnet.simulation.Marking.commit_step(mut marking, [reader, writer]) else { assert false; return }
+    assert error == .ConflictingClaims
+    assert marking.step == 0u64 && marking.token_count(10u64) == 1u64
+}
+
+test "write lock reports consumption and production while preserving the marking" {
+    let marking = seed_marking()
+    let candidate = bloodnet.simulation.Candidate {
+        transition: 30u64,
+        claims: [bloodnet.simulation.Claim { occurrence: 1u64, mode: .WriteLock }],
+    }
+    let .Ok(result) = bloodnet.simulation.Marking.commit_step(mut marking, [candidate]) else { assert false; return }
+    assert marking.token_count(10u64) == 1u64
+    assert result.events.len() == 2u64
+    assert result.events[0u64].kind == .Consumed && result.events[1u64].kind == .Produced
+    assert result.events[0u64].value == result.events[1u64].value
+}
+
+test "a list-input transition cannot fire concurrently with itself" {
+    let marking = seed_marking()
+    let first = bloodnet.simulation.Candidate { transition: 30u64, has_list_input: true }
+    let second = bloodnet.simulation.Candidate { transition: 30u64, has_list_input: true }
+    let .Err(error) = bloodnet.simulation.Marking.commit_step(mut marking, [first, second]) else { assert false; return }
+    assert error == .ListTransitionConcurrent
+    assert marking.step == 0u64 && marking.token_count(10u64) == 1u64
+}

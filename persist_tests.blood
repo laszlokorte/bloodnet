@@ -86,7 +86,7 @@ test "version 2 drawings load with default node stroke and fill" {
     assert n.places[0u64].fill == bloodnet.model.FILL_DEFAULT
     assert n.places[0u64].label_side == .South
     assert n.places[0u64].stroke_pattern == .Solid
-    assert n.places[0u64].stroke_opacity == 1.0 && n.places[0u64].fill_opacity == 1.0
+    assert n.places[0u64].stroke_opacity == 1.0 && n.places[0u64].fill_opacity == bloodnet.model.NODE_FILL_OPACITY_DEFAULT
 }
 
 test "version 1 drawings migrate absolute tip sizes to stroke multipliers" {

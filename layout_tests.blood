@@ -5,10 +5,10 @@ fn near(a: f32, b: f32, eps: f32) -> bool { (a - b).abs() <= eps }
 fn check_non_capture_layout(n: bloodnet.model.Net, p: bloodnet.model.NodeId, parent: bloodnet.model.Frame, child: bloodnet.model.Frame) {
     let .Some(pos) = n.node_pos(p) else { assert false; return }
     let place = n.places[0u64]
-    assert (pos.x - parent.pos.x).abs() + place.half_w + bloodnet.frames.LAYOUT_PADDING <= parent.half_w
-    assert (pos.y - parent.pos.y).abs() + place.half_h + bloodnet.frames.LAYOUT_PADDING <= parent.half_h
-    let clear_x = (pos.x - child.pos.x).abs() >= child.half_w + place.half_w + bloodnet.frames.LAYOUT_PADDING
-    let clear_y = (pos.y - child.pos.y).abs() >= child.half_h + place.half_h + bloodnet.frames.LAYOUT_PADDING
+    assert (pos.x - parent.pos.x).abs() + place.half_w + bloodnet.frames.FRAME_CONTENT_PADDING <= parent.half_w
+    assert (pos.y - parent.pos.y).abs() + place.half_h + bloodnet.frames.FRAME_CONTENT_PADDING <= parent.half_h
+    let clear_x = (pos.x - child.pos.x).abs() >= child.half_w + place.half_w + bloodnet.frames.FRAME_CONTENT_PADDING
+    let clear_y = (pos.y - child.pos.y).abs() >= child.half_h + place.half_h + bloodnet.frames.FRAME_CONTENT_PADDING
     assert clear_x || clear_y
     assert !bloodnet.frames.members(n, child).contains(p)
 }
@@ -65,8 +65,8 @@ test "incremental and one shot node layouts keep captured node bounds padded ins
         assert bloodnet.frames.members(n, frame).contains(p)
         let .Some(pos) = n.node_pos(p) else { assert false; return }
         let node = n.places[0u64]
-        assert (pos.x - frame.pos.x).abs() + node.half_w + bloodnet.frames.LAYOUT_PADDING <= frame.half_w
-        assert (pos.y - frame.pos.y).abs() + node.half_h + bloodnet.frames.LAYOUT_PADDING <= frame.half_h
+        assert (pos.x - frame.pos.x).abs() + node.half_w + bloodnet.frames.FRAME_CONTENT_PADDING <= frame.half_w
+        assert (pos.y - frame.pos.y).abs() + node.half_h + bloodnet.frames.FRAME_CONTENT_PADDING <= frame.half_h
         assert n.node_pos(t) == .Some(outside)
     }
     bloodnet.layout.Net.auto_layout(mut n)

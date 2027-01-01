@@ -1,0 +1,59 @@
+/// Immutable token values used by the portable simulation runtime.
+namespace bloodnet.sim_value
+
+/// Runtime values are tagged so integer/float and binary/atom distinctions survive
+/// checkpoints and WebAssembly message boundaries.
+@derive(std.Json, Eq, Show)
+pub enum Value {
+    Integer(i64)
+    Float(f64)
+    Binary(Vec<u8>)
+    Tuple(Vec<Value>)
+    List(Vec<Value>)
+    Atom(str)
+}
+
+pub const FORMAT_VERSION: u32 = 1u32
+
+@derive(std.Json)
+priv struct ValueEnvelope {
+    version: u32
+    value: Value
+}
+
+pub fn Value.true_atom() -> Value { Value.Atom("true") }
+pub fn Value.false_atom() -> Value { Value.Atom("false") }
+pub fn Value.nil_atom() -> Value { Value.Atom("nil") }
+pub fn Value.empty_tuple() -> Value { Value.Tuple([]) }
+
+/// Copies a borrowed value into an independent owned tree.
+pub fn Value.owned_copy(v: Value) -> Value {
+    match v {
+        .Integer(n) => .Integer(n)
+        .Float(n) => .Float(n)
+        .Binary(bytes) => .Binary(bytes.clone())
+        .Tuple(items) => {
+            let copy: Vec<Value> = []
+            for item in items { copy.push(Value.owned_copy(item)) }
+            .Tuple(copy)
+        }
+        .List(items) => {
+            let copy: Vec<Value> = []
+            for item in items { copy.push(Value.owned_copy(item)) }
+            .List(copy)
+        }
+        .Atom(name) => .Atom(name.clone())
+    }
+}
+
+/// Encodes a value using the tagged, versioned runtime-value envelope.
+pub fn Value.encode(v: Value) -> str {
+    std.json.encode(ValueEnvelope { version: FORMAT_VERSION, value: v.clone() })
+}
+
+/// Decodes a versioned runtime-value envelope.
+pub fn Value.decode(text: str) -> Option<Value> {
+    let envelope: ValueEnvelope = try { std.json.decode<ValueEnvelope>(text)? } catch { std.json.Bad => return .None }
+    if envelope.version != FORMAT_VERSION { return .None }
+    .Some(envelope.value)
+}

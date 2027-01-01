@@ -613,7 +613,7 @@ pub fn paint_warnings(
         let pos: Option<(f32, f32)> = match w.target {
             .Label => {
                 if !flags.show_labels { continue }
-                let label = n.label_of(w.owner)
+                let label = n.display_label(w.owner)
                 if label.len() == 0u64 { .None } else {
                     let .Some((cx, ly)) = bloodnet.view.label_screen(n, cam, w.owner, flags.styled) else { continue }
                     let width = bloodnet.view.label_text_width(label, flags.styled, cam.zoom)
@@ -693,7 +693,7 @@ priv fn paint_node_highlight(s: bloodnet.app.State, id: bloodnet.model.NodeId, c
     }
 }
 
-/// Draws selected outlines plus transient hints for nodes entering or leaving a frame.
+/// Draws selected outlines plus transient frame-capture and locked-membership hints.
 pub fn paint_selection_highlights(s: bloodnet.app.State, cam: bloodnet.model.Transform, mut c: ui.canvas.Ctx) {
     let ids = s.selected_ids()
     let highlight = ui.Color.srgb(255u8, 66u8, 88u8, 0.5)
@@ -722,6 +722,50 @@ pub fn paint_selection_highlights(s: bloodnet.app.State, cam: bloodnet.model.Tra
             .Leaving => bloodnet.theme.palette_color_alpha(2u8, 0.95)
         }
         paint_node_highlight(s, id, cam, hint, 4.0, mut c)
+    }
+
+    let violations = bloodnet.app.State.locked_capture_preview(s)
+    let violation_ink = bloodnet.theme.warning()
+    for id in violations.elements {
+        if s.net.find_frame(id) is .Some(frame) {
+            frame_outline(frame.pos, frame.half_w, frame.half_h, cam, violation_ink, 3.0, mut c)
+        } else {
+            paint_node_highlight(s, id, cam, violation_ink, 4.0, mut c)
+        }
+    }
+    let locked_ink = bloodnet.theme.red_bright()
+    for id in violations.frames {
+        if s.net.find_frame(id) is .Some(frame) {
+            frame_outline(frame.pos, frame.half_w, frame.half_h, cam, locked_ink, 3.0, mut c)
+            let corner = screen(cam, bloodnet.model.Vec2.new(frame.pos.x + frame.half_w, frame.pos.y - frame.half_h))
+            draw_warning_marker(corner.x, corner.y, mut c)
+        }
+    }
+    if violations.node is .Some(plan) { paint_creation_highlight(plan, cam, locked_ink, 4.0, mut c) }
+    if violations.frame is .Some(box) {
+        frame_outline(box.center, box.half_w, box.half_h, cam, locked_ink, 3.0, mut c)
+        let corner = screen(cam, bloodnet.model.Vec2.new(box.center.x + box.half_w, box.center.y - box.half_h))
+        draw_warning_marker(corner.x, corner.y, mut c)
+    }
+}
+
+priv fn paint_creation_highlight(plan: bloodnet.app.Creation, cam: bloodnet.model.Transform, ink: ui.Color, extra_width: f32, mut c: ui.canvas.Ctx) {
+    let center = screen(cam, plan.pos)
+    let st = ui.canvas.StrokeStyle { width: std.num.max<f32>(0.45, bloodnet.model.NODE_STROKE_DEFAULT * cam.zoom) + extra_width, ink, ..ui.canvas.StrokeStyle.plain(ink) }
+    match plan.kind {
+        .Place => {
+            let rx = plan.half_w * cam.zoom
+            let ry = plan.half_h * cam.zoom
+            if ((plan.half_w - plan.half_h) * cam.zoom).abs() < 0.01 { c.arc(center, rx, 0.0, 6.283185307179586, st) }
+            else { ellipse_ring(center, rx, ry, cam.rotation, st, mut c) }
+        }
+        .Transition => {
+            let a = screen(cam, bloodnet.model.Vec2.new(plan.pos.x - plan.half_w, plan.pos.y - plan.half_h))
+            let b = screen(cam, bloodnet.model.Vec2.new(plan.pos.x + plan.half_w, plan.pos.y - plan.half_h))
+            let d = screen(cam, bloodnet.model.Vec2.new(plan.pos.x - plan.half_w, plan.pos.y + plan.half_h))
+            let e = screen(cam, bloodnet.model.Vec2.new(plan.pos.x + plan.half_w, plan.pos.y + plan.half_h))
+            stroke_path([a, b, e, d], true, st, mut c)
+        }
     }
 }
 
@@ -1408,7 +1452,7 @@ pub fn text_areas(s: bloodnet.app.State, cam: bloodnet.model.Transform) -> Vec<T
     let out: Vec<TextArea> = []
     for owner in s.selected_ids() {
         if s.show_labels && !bloodnet.app.Net.is_arc_id(s.net, owner) {
-            let label = s.net.label_of(owner).clone()
+            let label = s.net.display_label(owner)
             let editing = s.label_editing && s.edit_inscription.is_none() && s.label_for == .Some(owner)
             if label.len() > 0u64 && !editing {
                 if bloodnet.view.label_screen(s.net, cam, owner, s.show_styles) is .Some((cx, ly)) {
@@ -1476,7 +1520,7 @@ pub fn search_hit_area(s: bloodnet.app.State, cam: bloodnet.model.Transform, hit
     match hit.target {
         .Label => {
             if !s.show_labels || bloodnet.app.Net.is_arc_id(s.net, hit.owner) { return .None }
-            let label = s.net.label_of(hit.owner).clone()
+            let label = s.net.display_label(hit.owner)
             if label.len() == 0u64 { return .None }
             let editing = s.label_editing && s.edit_inscription.is_none() && s.label_for == .Some(hit.owner)
             if editing { return .None }

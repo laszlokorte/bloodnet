@@ -3,6 +3,31 @@
 /// free variables, bindings and pinned variables for the net validator.
 namespace bloodnet.syntax
 
+pub const PROGRAM_VERSION: u32 = 1u32
+
+@derive(std.Json, Eq, Show)
+pub enum ExpressionInstruction {
+    Literal(bloodnet.sim_value.Value)
+    Variable(str)
+    List(u64)
+    Tuple(u64)
+    Negate
+    Add
+    Subtract
+    Multiply
+    Divide
+}
+
+@derive(std.Json, Eq, Show)
+pub enum PatternProgram {
+    Wildcard
+    Bind(str)
+    Pin(str)
+    Literal(bloodnet.sim_value.Value)
+    List(Vec<PatternProgram>)
+    Tuple(Vec<PatternProgram>)
+}
+
 pub struct ExprInfo {
     pub ok: bool = false
     pub free: Vec<str> = []
@@ -10,6 +35,7 @@ pub struct ExprInfo {
     pub numeric: bool = false
     /// True when the expression can produce a list value (a list literal or a variable).
     pub may_be_list: bool = false
+    pub program: Vec<ExpressionInstruction> = []
     pub message: str = ""
 }
 
@@ -19,6 +45,7 @@ pub struct PatternInfo {
     pub pins: Vec<str> = []
     /// True when the pattern can match some list value.
     pub matches_list: bool = false
+    pub program: Option<PatternProgram> = .None
     pub message: str = ""
 }
 
@@ -31,6 +58,8 @@ pub struct TransitionInfo {
     pub binds: Vec<str> = []
     pub pins: Vec<str> = []
     pub free: Vec<str> = []
+    pub pattern: Option<PatternProgram> = .None
+    pub expression: Vec<ExpressionInstruction> = []
     pub message: str = ""
 }
 
@@ -164,8 +193,32 @@ fn expr_error(message: str) -> ExprInfo {
     ExprInfo { ok: false, message: message.clone() }
 }
 
-fn expr_atom() -> ExprInfo {
-    ExprInfo { ok: true, literal: true }
+fn expr_literal(value: bloodnet.sim_value.Value) -> ExprInfo {
+    ExprInfo { ok: true, literal: true, numeric: match value.clone() { .Integer(_) | .Float(_) => true, _ => false }, program: [ExpressionInstruction.Literal(value.clone())] }
+}
+
+fn expr_atom(name: str) -> ExprInfo {
+    expr_literal(.Atom(name.clone()))
+}
+
+priv fn quoted_string(raw: str) -> Option<str> {
+    let value: str = try { std.json.decode<str>(raw)? } catch { std.json.Bad => return .None }
+    .Some(value)
+}
+
+priv fn number_value(raw: str) -> Option<bloodnet.sim_value.Value> {
+    if raw.contains(".") {
+        let value = try { std.num.parse_f64(raw)? } catch { std.Malformed => return .None }
+        return .Some(.Float(value))
+    }
+    let value = try { std.num.parse_i64(raw)? } catch { std.Malformed => return .None, std.Overflow => return .None }
+    .Some(.Integer(value))
+}
+
+priv fn negative_number_value(raw: str) -> Option<bloodnet.sim_value.Value> {
+    let signed = "-"
+    signed.push(raw)
+    number_value(signed)
 }
 
 fn pattern_error(message: str) -> PatternInfo {
@@ -177,49 +230,53 @@ priv fn Parser.parse_primary(mut p: Parser) -> ExprInfo {
     if Parser.at_end(p) { return expr_error("Expected an expression.") }
     let b = Parser.peek(p)
     if b == 34u8 {
+        let start = p.pos
         if !Parser.skip_string(mut p) { return expr_error("Unterminated string literal.") }
-        return ExprInfo { ok: true, literal: true }
-    }
-    if b == 45u8 {
-        Parser.advance(mut p)
-        Parser.skip_ws(mut p)
-        if Parser.at_end(p) || !is_digit(Parser.peek(p)) {
-            return expr_error("Unary '-' is only supported before a number.")
-        }
-        if !Parser.take_number(mut p) { return expr_error("Invalid number literal.") }
-        return ExprInfo { ok: true, literal: true, numeric: true }
+        let raw = p.text[start..p.pos].clone()
+        let .Some(value) = quoted_string(raw) else { return expr_error("Invalid string escape.") }
+        return expr_literal(.Binary(std.bytes.of_str(value)))
     }
     if is_digit(b) {
+        let start = p.pos
         if !Parser.take_number(mut p) { return expr_error("Invalid number literal.") }
-        return ExprInfo { ok: true, literal: true, numeric: true }
+        let raw = p.text[start..p.pos].clone()
+        let .Some(value) = number_value(raw) else { return expr_error("Invalid number literal.") }
+        return expr_literal(value)
     }
     if b == 58u8 {
         Parser.advance(mut p)
         if Parser.peek(p) == 34u8 {
+            let start = p.pos
             if !Parser.skip_string(mut p) { return expr_error("Unterminated quoted atom.") }
-            return expr_atom()
+            let raw = p.text[start..p.pos].clone()
+            let .Some(name) = quoted_string(raw) else { return expr_error("Invalid quoted atom.") }
+            return expr_atom(name)
         }
         if !is_ident_start(Parser.peek(p)) {
             return expr_error("Expected an atom name after ':'.")
         }
-        let _ = Parser.read_ident(mut p)
-        return expr_atom()
+        let name = Parser.read_ident(mut p)
+        return expr_atom(name)
     }
     if b == 91u8 {
         Parser.advance(mut p)
         Parser.skip_ws(mut p)
         if Parser.peek(p) == 93u8 {
             Parser.advance(mut p)
-            return ExprInfo { ok: true, literal: true, may_be_list: true }
+            return ExprInfo { ok: true, literal: true, may_be_list: true, program: [ExpressionInstruction.List(0u64)] }
         }
         let free: Vec<str> = []
+        let program: Vec<ExpressionInstruction> = []
         let literal = true
+        let count = 0u64
         let done = false
         while !done {
             let item = Parser.parse_expr(mut p)
             if !item.ok { return item }
             add_names(mut free, item.free)
             if !item.literal { literal = false }
+            for instruction in item.program { program.push(instruction.clone()) }
+            count += 1u64
             Parser.skip_ws(mut p)
             let sep = Parser.peek(p)
             if sep == 44u8 {
@@ -236,23 +293,28 @@ priv fn Parser.parse_primary(mut p: Parser) -> ExprInfo {
                 return expr_error("Expected ',' or ']' in list.")
             }
         }
-        return ExprInfo { ok: true, free, literal, may_be_list: true }
+        program.push(.List(count))
+        return ExprInfo { ok: true, free, literal, may_be_list: true, program }
     }
     if b == 123u8 {
         Parser.advance(mut p)
         Parser.skip_ws(mut p)
         if Parser.peek(p) == 125u8 {
             Parser.advance(mut p)
-            return ExprInfo { ok: true, literal: true }
+            return ExprInfo { ok: true, literal: true, program: [ExpressionInstruction.Tuple(0u64)] }
         }
         let free: Vec<str> = []
+        let program: Vec<ExpressionInstruction> = []
         let literal = true
+        let count = 0u64
         let done = false
         while !done {
             let item = Parser.parse_expr(mut p)
             if !item.ok { return item }
             add_names(mut free, item.free)
             if !item.literal { literal = false }
+            for instruction in item.program { program.push(instruction.clone()) }
+            count += 1u64
             Parser.skip_ws(mut p)
             let sep = Parser.peek(p)
             if sep == 44u8 {
@@ -269,7 +331,8 @@ priv fn Parser.parse_primary(mut p: Parser) -> ExprInfo {
                 return expr_error("Expected ',' or '}' in tuple.")
             }
         }
-        return ExprInfo { ok: true, free, literal }
+        program.push(.Tuple(count))
+        return ExprInfo { ok: true, free, literal, program }
     }
     if b == 40u8 {
         Parser.advance(mut p)
@@ -283,7 +346,7 @@ priv fn Parser.parse_primary(mut p: Parser) -> ExprInfo {
     if is_ident_start(b) {
         let name = Parser.read_ident(mut p)
         if name == "true" || name == "false" || name == "nil" {
-            return expr_atom()
+            return expr_atom(name)
         }
         if is_upper(b) {
             return expr_error("Uppercase names are not variables; use an :atom instead.")
@@ -292,8 +355,8 @@ priv fn Parser.parse_primary(mut p: Parser) -> ExprInfo {
             return expr_error("Wildcard '_' is only allowed in patterns.")
         }
         let free: Vec<str> = []
-        free.push(name)
-        return ExprInfo { ok: true, free, may_be_list: true }
+        free.push(name.clone())
+        return ExprInfo { ok: true, free, may_be_list: true, program: [ExpressionInstruction.Variable(name)] }
     }
     expr_error("Unexpected character in expression.")
 }
@@ -302,20 +365,31 @@ priv fn Parser.parse_unary(mut p: Parser) -> ExprInfo {
     Parser.skip_ws(mut p)
     if Parser.peek(p) == 45u8 {
         Parser.advance(mut p)
+        Parser.skip_ws(mut p)
+        if is_digit(Parser.peek(p)) {
+            let start = p.pos
+            if !Parser.take_number(mut p) { return expr_error("Invalid number literal.") }
+            let raw = p.text[start..p.pos].clone()
+            let .Some(value) = negative_number_value(raw) else { return expr_error("Invalid number literal.") }
+            return expr_literal(value)
+        }
         let inner = Parser.parse_unary(mut p)
         if !inner.ok { return inner }
-        if inner.literal && inner.numeric {
-            return ExprInfo { ok: true, literal: true, numeric: true }
-        }
-        return expr_error("Unary '-' is only supported before a number.")
+        let program = inner.program.clone()
+        program.push(.Negate)
+        return ExprInfo { ok: true, free: inner.free, literal: inner.literal, numeric: inner.numeric, program }
     }
     Parser.parse_primary(mut p)
 }
 
-fn expr_binary(left: ExprInfo, right: ExprInfo) -> ExprInfo {
+fn expr_binary(left: ExprInfo, right: ExprInfo, instruction: ExpressionInstruction) -> ExprInfo {
     let free = left.free.clone()
     add_names(mut free, right.free)
-    ExprInfo { ok: true, free, literal: false }
+    let program: Vec<ExpressionInstruction> = []
+    for item in left.program { program.push(item.clone()) }
+    for item in right.program { program.push(item.clone()) }
+    program.push(instruction.clone())
+    ExprInfo { ok: true, free, literal: false, numeric: left.numeric && right.numeric, program }
 }
 
 priv fn Parser.parse_mul(mut p: Parser) -> ExprInfo {
@@ -329,7 +403,8 @@ priv fn Parser.parse_mul(mut p: Parser) -> ExprInfo {
             Parser.advance(mut p)
             let right = Parser.parse_unary(mut p)
             if !right.ok { return right }
-            left = expr_binary(left, right)
+            let instruction = if b == 42u8 { ExpressionInstruction.Multiply } else { ExpressionInstruction.Divide }
+            left = expr_binary(left, right, instruction)
         } else {
             running = false
         }
@@ -348,7 +423,8 @@ priv fn Parser.parse_add(mut p: Parser) -> ExprInfo {
             Parser.advance(mut p)
             let right = Parser.parse_mul(mut p)
             if !right.ok { return right }
-            left = expr_binary(left, right)
+            let instruction = if b == 43u8 { ExpressionInstruction.Add } else { ExpressionInstruction.Subtract }
+            left = expr_binary(left, right, instruction)
         } else {
             running = false
         }
@@ -378,12 +454,15 @@ priv fn Parser.parse_pattern(mut p: Parser) -> PatternInfo {
             return pattern_error("Wildcard '_' cannot be pinned.")
         }
         let pins: Vec<str> = []
-        pins.push(name)
-        return PatternInfo { ok: true, pins, matches_list: true }
+        pins.push(name.clone())
+        return PatternInfo { ok: true, pins, matches_list: true, program: .Some(.Pin(name)) }
     }
     if b == 34u8 {
+        let start = p.pos
         if !Parser.skip_string(mut p) { return pattern_error("Unterminated string literal.") }
-        return PatternInfo { ok: true }
+        let raw = p.text[start..p.pos].clone()
+        let .Some(value) = quoted_string(raw) else { return pattern_error("Invalid string escape.") }
+        return PatternInfo { ok: true, program: .Some(.Literal(.Binary(std.bytes.of_str(value)))) }
     }
     if b == 45u8 {
         Parser.advance(mut p)
@@ -391,40 +470,52 @@ priv fn Parser.parse_pattern(mut p: Parser) -> PatternInfo {
         if !is_digit(Parser.peek(p)) {
             return pattern_error("Only negative number literals are supported in patterns.")
         }
+        let start = p.pos
         if !Parser.take_number(mut p) { return pattern_error("Invalid number literal.") }
-        return PatternInfo { ok: true }
+        let raw = p.text[start..p.pos].clone()
+        let .Some(value) = negative_number_value(raw) else { return pattern_error("Invalid number literal.") }
+        return PatternInfo { ok: true, program: .Some(.Literal(value)) }
     }
     if is_digit(b) {
+        let start = p.pos
         if !Parser.take_number(mut p) { return pattern_error("Invalid number literal.") }
-        return PatternInfo { ok: true }
+        let raw = p.text[start..p.pos].clone()
+        let .Some(value) = number_value(raw) else { return pattern_error("Invalid number literal.") }
+        return PatternInfo { ok: true, program: .Some(.Literal(value)) }
     }
     if b == 58u8 {
         Parser.advance(mut p)
         if Parser.peek(p) == 34u8 {
+            let start = p.pos
             if !Parser.skip_string(mut p) { return pattern_error("Unterminated quoted atom.") }
-            return PatternInfo { ok: true }
+            let raw = p.text[start..p.pos].clone()
+            let .Some(name) = quoted_string(raw) else { return pattern_error("Invalid quoted atom.") }
+            return PatternInfo { ok: true, program: .Some(.Literal(.Atom(name))) }
         }
         if !is_ident_start(Parser.peek(p)) {
             return pattern_error("Expected an atom name after ':'.")
         }
-        let _ = Parser.read_ident(mut p)
-        return PatternInfo { ok: true }
+        let name = Parser.read_ident(mut p)
+        return PatternInfo { ok: true, program: .Some(.Literal(.Atom(name))) }
     }
     if b == 91u8 {
         Parser.advance(mut p)
         Parser.skip_ws(mut p)
         if Parser.peek(p) == 93u8 {
             Parser.advance(mut p)
-            return PatternInfo { ok: true, matches_list: true }
+            return PatternInfo { ok: true, matches_list: true, program: .Some(.List([])) }
         }
         let binds: Vec<str> = []
         let pins: Vec<str> = []
+        let items: Vec<PatternProgram> = []
         let done = false
         while !done {
             let item = Parser.parse_pattern(mut p)
             if !item.ok { return item }
             add_names(mut binds, item.binds)
             add_names(mut pins, item.pins)
+            let .Some(program) = item.program else { return pattern_error("Missing nested pattern program.") }
+            items.push(program)
             Parser.skip_ws(mut p)
             let sep = Parser.peek(p)
             if sep == 44u8 {
@@ -441,23 +532,26 @@ priv fn Parser.parse_pattern(mut p: Parser) -> PatternInfo {
                 return pattern_error("Expected ',' or ']' in pattern list.")
             }
         }
-        return PatternInfo { ok: true, binds, pins, matches_list: true }
+        return PatternInfo { ok: true, binds, pins, matches_list: true, program: .Some(.List(items)) }
     }
     if b == 123u8 {
         Parser.advance(mut p)
         Parser.skip_ws(mut p)
         if Parser.peek(p) == 125u8 {
             Parser.advance(mut p)
-            return PatternInfo { ok: true }
+            return PatternInfo { ok: true, program: .Some(.Tuple([])) }
         }
         let binds: Vec<str> = []
         let pins: Vec<str> = []
+        let items: Vec<PatternProgram> = []
         let done = false
         while !done {
             let item = Parser.parse_pattern(mut p)
             if !item.ok { return item }
             add_names(mut binds, item.binds)
             add_names(mut pins, item.pins)
+            let .Some(program) = item.program else { return pattern_error("Missing nested pattern program.") }
+            items.push(program)
             Parser.skip_ws(mut p)
             let sep = Parser.peek(p)
             if sep == 44u8 {
@@ -474,7 +568,7 @@ priv fn Parser.parse_pattern(mut p: Parser) -> PatternInfo {
                 return pattern_error("Expected ',' or '}' in pattern tuple.")
             }
         }
-        return PatternInfo { ok: true, binds, pins }
+        return PatternInfo { ok: true, binds, pins, program: .Some(.Tuple(items)) }
     }
     if b == 40u8 {
         Parser.advance(mut p)
@@ -488,17 +582,17 @@ priv fn Parser.parse_pattern(mut p: Parser) -> PatternInfo {
     if is_ident_start(b) {
         let name = Parser.read_ident(mut p)
         if name == "true" || name == "false" || name == "nil" {
-            return PatternInfo { ok: true }
+            return PatternInfo { ok: true, program: .Some(.Literal(.Atom(name))) }
         }
         if is_upper(b) {
             return pattern_error("Uppercase names are not variables; use an :atom instead.")
         }
         if name == "_" {
-            return PatternInfo { ok: true, matches_list: true }
+            return PatternInfo { ok: true, matches_list: true, program: .Some(.Wildcard) }
         }
         let binds: Vec<str> = []
-        binds.push(name)
-        return PatternInfo { ok: true, binds, matches_list: true }
+        binds.push(name.clone())
+        return PatternInfo { ok: true, binds, matches_list: true, program: .Some(.Bind(name)) }
     }
     pattern_error("Expected a pattern.")
 }
@@ -570,7 +664,7 @@ pub fn check_transition(text: str) -> TransitionInfo {
             if !Parser.at_end(p) {
                 return transition_error("Unexpected text after do expression.")
             }
-            return TransitionInfo { ok: true, kind: .Do, free: info.free }
+            return TransitionInfo { ok: true, kind: .Do, free: info.free, expression: info.program }
         }
         p.pos = start
     }
@@ -587,5 +681,5 @@ pub fn check_transition(text: str) -> TransitionInfo {
     if !Parser.at_end(p) {
         return transition_error("Unexpected text after expression.")
     }
-    TransitionInfo { ok: true, kind: .Binding, binds: pat.binds, pins: pat.pins, free: info.free }
+    TransitionInfo { ok: true, kind: .Binding, binds: pat.binds, pins: pat.pins, free: info.free, pattern: pat.program, expression: info.program }
 }

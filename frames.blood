@@ -77,6 +77,23 @@ pub fn members(n: bloodnet.model.Net, frame: bloodnet.model.Frame) -> Vec<bloodn
     ids
 }
 
+/// True when every frame that was locked before an edit still exists and, if it remains
+/// locked, captures exactly the same set of elements afterward. Unlocking is always allowed.
+pub fn locked_membership_preserved(before: bloodnet.model.Net, after: bloodnet.model.Net) -> bool {
+    for old in before.frames {
+        if !old.locked { continue }
+        let .Some(current) = after.find_frame(old.id) else { return false }
+        if !current.locked { continue }
+        let before_members = members(before, old)
+        let after_members = members(after, current)
+        if before_members.len() != after_members.len() { return false }
+        for id in before_members {
+            if !after_members.contains(id) { return false }
+        }
+    }
+    true
+}
+
 /// Capture owners by index in the net's frame array, snapshotted before layout.
 pub fn capture_owners(n: bloodnet.model.Net) -> Map<bloodnet.model.NodeId, Vec<u64>> {
     let owners: Map<bloodnet.model.NodeId, Vec<u64>> = Map.new()
@@ -94,8 +111,8 @@ pub fn closest_owner(frames: Vec<bloodnet.model.Frame>, owners: [u64]) -> Option
     .Some(top)
 }
 
-/// Minimum inset between a laid-out node and a capturing or non-capturing frame.
-pub const LAYOUT_PADDING: f32 = 12.0
+/// Shared inset around frame contents used by autolayout and both frame-fit actions.
+pub const FRAME_CONTENT_PADDING: f32 = 24.0
 
 /// Legal node centers are the intersection of its owners' interiors inset by node size and padding.
 pub fn center_limits(frames: Vec<bloodnet.model.Frame>, owners: [u64], hw: f32, hh: f32, padding: f32) -> Option<bloodnet.model.Aabb> {
@@ -314,10 +331,10 @@ pub fn separation_plan(n: bloodnet.model.Net) -> Option<Vec<bloodnet.model.Frame
 priv fn captured_position(before: Vec<bloodnet.model.Frame>, after: Vec<bloodnet.model.Frame>, owners: [u64], pos: bloodnet.model.Vec2, hw: f32, hh: f32) -> bloodnet.model.Vec2 {
     let .Some(top) = closest_owner(before, owners) else { return pos }
     let target = pos.add(after[top].pos.sub(before[top].pos))
-    let limit: Option<bloodnet.model.Aabb> = if center_limits(after, owners, hw, hh, LAYOUT_PADDING) is .Some(b) {
+    let limit: Option<bloodnet.model.Aabb> = if center_limits(after, owners, hw, hh, FRAME_CONTENT_PADDING) is .Some(b) {
         .Some(b)
     } else { center_limits(after, owners, hw, hh, 0.0) }
-    let exclusions = exclusion_bounds(after, owners, hw, hh, LAYOUT_PADDING)
+    let exclusions = exclusion_bounds(after, owners, hw, hh, FRAME_CONTENT_PADDING)
     constrain_node_position(target, limit, exclusions)
 }
 
@@ -428,8 +445,11 @@ pub fn hit(n: bloodnet.model.Net, cam: bloodnet.model.Transform, world: bloodnet
         let dy = (world.y - f.pos.y).abs()
         let body = dx <= f.half_w + tolerance && dy <= f.half_h + tolerance
         let label = false
-        if labels && !f.label.is_empty() && bloodnet.view.label_screen(n, cam, f.id, styled) is .Some((x, y)) {
-            label = screen.x >= x && screen.x <= x + bloodnet.view.label_text_width(f.label, styled, cam.zoom)
+        let has_label = !f.label.is_empty()
+        if labels && has_label && bloodnet.view.label_screen(n, cam, f.id, styled) is .Some((x, y)) {
+            let width = bloodnet.view.label_text_width(f.label, styled, cam.zoom)
+            let left = bloodnet.view.label_text_left(n.label_side(f.id), x, width)
+            label = screen.x >= left && screen.x <= left + width
                 && screen.y >= y && screen.y <= y + bloodnet.view.label_line_height(styled, cam.zoom)
         }
         if body || label {

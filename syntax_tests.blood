@@ -107,3 +107,46 @@ test "patterns and expressions report list compatibility" {
     let expr_tuple = bloodnet.syntax.check_expression("{x}")
     assert expr_tuple.ok && !expr_tuple.may_be_list
 }
+
+test "expressions compile to deterministic postfix programs" {
+    let expr = bloodnet.syntax.check_expression("[x + 1, {true, :\"a b\", \"hi\\n\"}]")
+    assert expr.ok && expr.program.len() == 8u64
+    assert expr.program[0] == .Variable("x")
+    assert expr.program[1] == .Literal(.Integer(1i64))
+    assert expr.program[2] == .Add
+    assert expr.program[3] == .Literal(.Atom("true"))
+    assert expr.program[4] == .Literal(.Atom("a b"))
+    assert expr.program[5] == .Literal(.Binary(std.bytes.of_str("hi\n")))
+    assert expr.program[6] == .Tuple(3u64)
+    assert expr.program[7] == .List(2u64)
+
+    let int = bloodnet.syntax.check_expression("1")
+    let float = bloodnet.syntax.check_expression("1.0")
+    assert int.program[0] == .Literal(.Integer(1i64))
+    assert float.program[0] == .Literal(.Float(1.0))
+    let negative = bloodnet.syntax.check_expression("-2.5")
+    assert negative.program == [.Literal(.Float(-2.5))]
+    let minimum = bloodnet.syntax.check_expression("-9223372036854775808")
+    assert minimum.ok && minimum.numeric
+}
+
+test "patterns compile to recursive matcher programs" {
+    let pattern = bloodnet.syntax.check_pattern("{x, [:ok, ^y, [true, _]]}")
+    assert pattern.ok && pattern.program == .Some(.Tuple([
+        .Bind("x"),
+        .List([.Literal(.Atom("ok")), .Pin("y"), .List([.Literal(.Atom("true")), .Wildcard])])
+    ]))
+    assert has(pattern.binds, "x") && pattern.pins == ["y"]
+    let negative = bloodnet.syntax.check_pattern("-7")
+    assert negative.program == .Some(.Literal(.Integer(-7i64)) )
+}
+
+test "transition programs retain both pattern and expression bytecode" {
+    let binding = bloodnet.syntax.check_transition("x = y + 1")
+    assert binding.pattern == .Some(.Bind("x"))
+    assert binding.expression == [.Variable("y"), .Literal(.Integer(1i64)), .Add]
+    let action = bloodnet.syntax.check_transition("do: {x, [1]}")
+    assert action.expression == [
+        .Variable("x"), .Literal(.Integer(1i64)), .List(1u64), .Tuple(2u64)
+    ]
+}

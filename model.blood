@@ -112,7 +112,7 @@ pub struct Place {
     pub stroke_w: f32 = NODE_STROKE_DEFAULT
     pub stroke_pattern: StrokePattern = StrokePattern.Solid
     pub stroke_opacity: f32 = 1.0
-    pub fill_opacity: f32 = 1.0
+    pub fill_opacity: f32 = NODE_FILL_OPACITY_DEFAULT
     /// Fill choice: `FILL_DEFAULT`, `FILL_NONE`, `FILL_STROKE`, or `FILL_COLOR_BASE + palette`.
     pub fill: u8 = FILL_DEFAULT
 }
@@ -133,7 +133,7 @@ pub struct Transition {
     pub stroke_w: f32 = NODE_STROKE_DEFAULT
     pub stroke_pattern: StrokePattern = StrokePattern.Solid
     pub stroke_opacity: f32 = 1.0
-    pub fill_opacity: f32 = 1.0
+    pub fill_opacity: f32 = NODE_FILL_OPACITY_DEFAULT
     /// Fill choice: `FILL_DEFAULT`, `FILL_NONE`, `FILL_STROKE`, or `FILL_COLOR_BASE + palette`.
     pub fill: u8 = FILL_DEFAULT
 }
@@ -221,6 +221,10 @@ pub struct Frame {
     pub stroke_opacity: f32 = 1.0
     pub fill: u8 = FILL_DEFAULT
     pub fill_opacity: f32 = 1.0
+    /// Prevents edits that change this frame's captured element set.
+    pub locked: bool = false
+    /// Marks this frame as a named net template for simulation.
+    pub net_template: bool = false
 }
 
 /// The net: node collections plus their arcs and the next id to hand out.
@@ -264,6 +268,30 @@ pub fn Net.remove_frame(mut n: Net, id: NodeId) -> bool {
     false
 }
 
+pub fn Net.set_frame_locked(mut n: Net, id: NodeId, locked: bool) -> bool {
+    for i in 0..n.frames.len() {
+        if n.frames[i].id == id {
+            if n.frames[i].locked == locked { return false }
+            let old = n.frames[i].clone()
+            std.mem.replace(mut n.frames[i], Frame { locked, ..old })
+            return true
+        }
+    }
+    false
+}
+
+pub fn Net.set_frame_net_template(mut n: Net, id: NodeId, net_template: bool) -> bool {
+    for i in 0..n.frames.len() {
+        if n.frames[i].id == id {
+            if n.frames[i].net_template == net_template { return false }
+            let old = n.frames[i].clone()
+            std.mem.replace(mut n.frames[i], Frame { net_template, ..old })
+            return true
+        }
+    }
+    false
+}
+
 /// Absolute radius of a place's ring, in world units.
 pub const PLACE_RADIUS: f32 = 28.0
 
@@ -277,6 +305,8 @@ pub const ARROW_HALF_W: f32 = 5.0
 
 /// Default stroke width for places and transitions, in world units.
 pub const NODE_STROKE_DEFAULT: f32 = 2.0
+/// Default fill opacity for places and transitions.
+pub const NODE_FILL_OPACITY_DEFAULT: f32 = 0.5
 /// Nodes may have no stroke at all.
 pub const NODE_STROKE_MIN: f32 = 0.0
 /// Node fill choices.
@@ -1620,6 +1650,14 @@ pub fn Net.label_of(n: Net, id: NodeId) -> str {
     if n.find_place(id) is .Some(p) { return p.label }
     if n.find_transition(id) is .Some(t) { return t.label }
     ""
+}
+
+/// Text for a frame's canvas label; status icons are rendered separately.
+pub fn Frame.display_label(f: Frame) -> str { f.label.clone() }
+
+pub fn Net.display_label(n: Net, id: NodeId) -> str {
+    if n.find_frame(id) is .Some(f) { return f.display_label() }
+    n.label_of(id).clone()
 }
 
 pub fn Net.label_side(n: Net, id: NodeId) -> LabelSide {

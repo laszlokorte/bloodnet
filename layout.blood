@@ -106,9 +106,9 @@ pub fn Solver.new(n: bloodnet.model.Net, selected: Vec<bloodnet.model.NodeId>) -
         ys.push(p.pos.y)
         radii.push(node_radius(p.half_w, p.half_h))
         let captured: [u64] = if owners.get_view(p.id) is .Some(indices) { indices.view_of() } else { [] }
-        let limit: Option<bloodnet.model.Aabb> = if captured.is_empty() { .None } else if bloodnet.frames.center_limits(n.frames, captured, p.half_w, p.half_h, bloodnet.frames.LAYOUT_PADDING) is .Some(b) { .Some(b) } else { bloodnet.frames.center_limits(n.frames, captured, p.half_w, p.half_h, 0.0) }
+        let limit: Option<bloodnet.model.Aabb> = if captured.is_empty() { .None } else if bloodnet.frames.center_limits(n.frames, captured, p.half_w, p.half_h, bloodnet.frames.FRAME_CONTENT_PADDING) is .Some(b) { .Some(b) } else { bloodnet.frames.center_limits(n.frames, captured, p.half_w, p.half_h, 0.0) }
         limits.push(limit)
-        exclusions.push(bloodnet.frames.exclusion_bounds(n.frames, captured, p.half_w, p.half_h, bloodnet.frames.LAYOUT_PADDING))
+        exclusions.push(bloodnet.frames.exclusion_bounds(n.frames, captured, p.half_w, p.half_h, bloodnet.frames.FRAME_CONTENT_PADDING))
     }
     for t in n.transitions {
         node_ids.push(t.id)
@@ -118,9 +118,9 @@ pub fn Solver.new(n: bloodnet.model.Net, selected: Vec<bloodnet.model.NodeId>) -
         ys.push(t.pos.y)
         radii.push(node_radius(t.half_w, t.half_h))
         let captured: [u64] = if owners.get_view(t.id) is .Some(indices) { indices.view_of() } else { [] }
-        let limit: Option<bloodnet.model.Aabb> = if captured.is_empty() { .None } else if bloodnet.frames.center_limits(n.frames, captured, t.half_w, t.half_h, bloodnet.frames.LAYOUT_PADDING) is .Some(b) { .Some(b) } else { bloodnet.frames.center_limits(n.frames, captured, t.half_w, t.half_h, 0.0) }
+        let limit: Option<bloodnet.model.Aabb> = if captured.is_empty() { .None } else if bloodnet.frames.center_limits(n.frames, captured, t.half_w, t.half_h, bloodnet.frames.FRAME_CONTENT_PADDING) is .Some(b) { .Some(b) } else { bloodnet.frames.center_limits(n.frames, captured, t.half_w, t.half_h, 0.0) }
         limits.push(limit)
-        exclusions.push(bloodnet.frames.exclusion_bounds(n.frames, captured, t.half_w, t.half_h, bloodnet.frames.LAYOUT_PADDING))
+        exclusions.push(bloodnet.frames.exclusion_bounds(n.frames, captured, t.half_w, t.half_h, bloodnet.frames.FRAME_CONTENT_PADDING))
     }
     let node_count = xs.len()
 

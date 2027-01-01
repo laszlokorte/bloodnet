@@ -199,7 +199,7 @@ for event in ('type', 'ev.down'):
     s = patch(s, f'send({event}, 0, pt[0], pt[1])', f'send({event}, pointerMods(e), pt[0], pt[1])')
 anchor = '      const noMod = !e.metaKey && !e.ctrlKey && !e.altKey'
 s = patch(s, anchor, """      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.isComposing && !e.defaultPrevented &&
-          (inSurface(e.target) || isRootTarget(e.target)) && /^f$/i.test(e.key)) {
+          (inSurface(e.target) || isRootTarget(e.target)) && /^[fp]$/i.test(e.key)) {
         e.preventDefault()
         send(ev.key, modifiers(e), e.key.codePointAt(0))
         return
@@ -308,7 +308,7 @@ s = patch(s,
         return
       }
 """)
-# Forward Tab from inline inscriptions and unmodified Up/Down from the search field.
+# Forward Tab from inline inscriptions and unmodified Up/Down from the search and frame-picker fields.
 # Blood 0.0.28 routes focused text-input keys through the accessibility mirror's onKeyDown.
 s = patch(s,
     """      const forward = inAccess(e.target) && (
@@ -321,7 +321,8 @@ s = patch(s,
         (e.key === 'Enter' && isInputElement(e.target)) ||
         (e.key === 'Tab' && e.target?.ariaLabel === 'Edit inscription') ||
         (!e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') &&
-          e.target?.ariaLabel === 'Search labels and inscriptions')
+          (e.target?.ariaLabel === 'Search labels and inscriptions' ||
+           e.target?.ariaLabel === 'Filter labeled frames'))
       )
 """)
 s = patch(s,

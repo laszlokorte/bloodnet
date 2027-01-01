@@ -658,6 +658,10 @@ pub fn label_line_height(styled: bool, zoom: f32) -> f32 {
     bloodnet.view.label_display_size(styled, zoom) * (16.0 / 14.0)
 }
 
+pub const FRAME_STATUS_ICON_SIZE: f32 = 20.0
+pub const FRAME_STATUS_ICON_GAP: f32 = 4.0
+pub const FRAME_STATUS_ICON_INSET: f32 = 6.0
+
 /// Horizontal left edge of a label of `text_width` aligned to its side anchor `anchor_x`.
 pub fn label_text_left(side: bloodnet.model.LabelSide, anchor_x: f32, text_width: f32) -> f32 {
     match side {

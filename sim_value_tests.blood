@@ -1,0 +1,26 @@
+namespace bloodnet.sim_value_tests
+
+test "simulation values preserve distinct numeric types" {
+    let integer = bloodnet.sim_value.Value.Integer(1)
+    let float = bloodnet.sim_value.Value.Float(1.0)
+    assert integer != float
+    assert integer == bloodnet.sim_value.Value.Integer(1)
+}
+
+test "simulation value checkpoint roundtrips nested data and arbitrary bytes" {
+    let value = bloodnet.sim_value.Value.Tuple([
+        bloodnet.sim_value.Value.Atom("ok"),
+        bloodnet.sim_value.Value.List([
+            bloodnet.sim_value.Value.Binary([0u8, 255u8, 10u8].to_vec()),
+            bloodnet.sim_value.Value.Float(2.5),
+        ]),
+    ])
+    let encoded = value.encode()
+    let .Some(decoded) = bloodnet.sim_value.Value.decode(encoded) else { assert false; return }
+    assert decoded == value
+}
+
+test "simulation value checkpoint rejects unsupported versions and malformed input" {
+    assert bloodnet.sim_value.Value.decode("{\"version\":99,\"value\":null}").is_none()
+    assert bloodnet.sim_value.Value.decode("not json").is_none()
+}

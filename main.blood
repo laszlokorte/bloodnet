@@ -52,6 +52,8 @@ pub fn draw(s: bloodnet.app.State, mut v: ui.View<bloodnet.app.Msg>) {
         v.key(ui.KeyIn.Char { ch: bloodnet.keys.K_A }, ui.Mods { cmd: true }, bloodnet.app.Msg.Key { key: ui.KeyIn.Char { ch: bloodnet.keys.K_A }, mods: ui.Mods { cmd: true }, vp_w: cw, vp_h: ch })
         v.key(ui.KeyIn.Char { ch: bloodnet.keys.K_F }, ui.Mods { ctrl: true }, bloodnet.app.Msg.Key { key: ui.KeyIn.Char { ch: bloodnet.keys.K_F }, mods: ui.Mods { ctrl: true }, vp_w: cw, vp_h: ch })
         v.key(ui.KeyIn.Char { ch: bloodnet.keys.K_F }, ui.Mods { cmd: true }, bloodnet.app.Msg.Key { key: ui.KeyIn.Char { ch: bloodnet.keys.K_F }, mods: ui.Mods { cmd: true }, vp_w: cw, vp_h: ch })
+        v.key(ui.KeyIn.Char { ch: bloodnet.keys.K_P }, ui.Mods { ctrl: true }, bloodnet.app.Msg.Key { key: ui.KeyIn.Char { ch: bloodnet.keys.K_P }, mods: ui.Mods { ctrl: true }, vp_w: cw, vp_h: ch })
+        v.key(ui.KeyIn.Char { ch: bloodnet.keys.K_P }, ui.Mods { cmd: true }, bloodnet.app.Msg.Key { key: ui.KeyIn.Char { ch: bloodnet.keys.K_P }, mods: ui.Mods { cmd: true }, vp_w: cw, vp_h: ch })
         v.key(ui.KeyIn.Char { ch: bloodnet.keys.K_C }, ui.Mods { ctrl: true }, bloodnet.app.Msg.Key { key: ui.KeyIn.Char { ch: bloodnet.keys.K_C }, mods: ui.Mods { ctrl: true }, vp_w: cw, vp_h: ch })
         v.key(ui.KeyIn.Char { ch: bloodnet.keys.K_C }, ui.Mods { cmd: true }, bloodnet.app.Msg.Key { key: ui.KeyIn.Char { ch: bloodnet.keys.K_C }, mods: ui.Mods { cmd: true }, vp_w: cw, vp_h: ch })
         v.key(ui.KeyIn.Char { ch: bloodnet.keys.K_X }, ui.Mods { ctrl: true }, bloodnet.app.Msg.Key { key: ui.KeyIn.Char { ch: bloodnet.keys.K_X }, mods: ui.Mods { ctrl: true }, vp_w: cw, vp_h: ch })
@@ -76,6 +78,10 @@ pub fn draw(s: bloodnet.app.State, mut v: ui.View<bloodnet.app.Msg>) {
         if s.show_search_panel {
             v.key(ui.KeyIn.Up, ui.Mods {}, bloodnet.app.Msg.SearchMove { delta: -1 })
             v.key(ui.KeyIn.Down, ui.Mods {}, bloodnet.app.Msg.SearchMove { delta: 1 })
+        }
+        if s.show_frame_picker {
+            v.key(ui.KeyIn.Up, ui.Mods {}, bloodnet.app.Msg.FramePickerMove { delta: -1 })
+            v.key(ui.KeyIn.Down, ui.Mods {}, bloodnet.app.Msg.FramePickerMove { delta: 1 })
         }
         // Full-window canvas with the UI panels floating above it.
         v.stack("canvas", ui.Box { style: v.style(ui.Style { clip_children: true }), w: .Fill, h: .Fill }) { mut v =>
@@ -114,14 +120,17 @@ pub fn draw(s: bloodnet.app.State, mut v: ui.View<bloodnet.app.Msg>) {
                     v.stack("frame_labels", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                         if s.show_labels {
                             for frame in s.net.frames {
+                                let active = selected.contains(frame.id)
+                                let frame_ink = if s.show_styles && frame.color != 0u8 { bloodnet.theme.palette_color(frame.color) }
+                                    else if active { bloodnet.theme.red_bright() } else { bloodnet.theme.ink_body() }
+                                canvas_frame_status_icons(view_cam, cw, ch, frame, s.show_styles, label_font_size, frame_ink, mut v)
                                 if !(s.label_editing && s.label_for == .Some(frame.id)) {
-                                    let active = selected.contains(frame.id)
                                     let frame_style = if s.show_styles && frame.color != 0u8 {
                                         let st = bloodnet.theme.canvas_label_for(frame.color, active)
                                         st.font = bloodnet.theme.font_canvas_label(label_font_size)
                                         v.style(st)
                                     } else if active { selected_label_style } else { label_style }
-                                    canvas_label_sized(s.net, view_cam, cw, ch, frame.id, frame.label, s.show_styles, frame_style, label_font_size, mut v)
+                                    canvas_label_sized(s.net, view_cam, cw, ch, frame.id, frame.display_label(), s.show_styles, frame_style, label_font_size, mut v)
                                 }
                             }
                         }
@@ -282,6 +291,12 @@ pub fn draw(s: bloodnet.app.State, mut v: ui.View<bloodnet.app.Msg>) {
             let search_left = std.num.max<f32>((w - bloodnet.app.SEARCH_PANEL_W) * 0.5, margin)
             v.col("search_slot", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: search_left, top: top_offset } }) { mut v =>
                 search_panel(s, mut v)
+            }
+        }
+        if s.show_frame_picker {
+            let picker_left = std.num.max<f32>((w - bloodnet.app.SEARCH_PANEL_W) * 0.5, margin)
+            v.col("frame_picker_slot", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: picker_left, top: top_offset } }) { mut v =>
+                frame_picker_panel(s, mut v)
             }
         }
         // Floating inspector on the right (or floating bottom drawer when compact).
@@ -642,7 +657,8 @@ pub fn canvas_label_sized(
     if text.len() == 0u64 { return }
     let .Some((x, ly)) = bloodnet.draw.label_screen(n, cam, id, styled) else { return }
     let text_w = v.measure_text(text, bloodnet.theme.font_canvas_label(font_size))
-    let lx = bloodnet.view.label_text_left(n.label_side(id), x, text_w)
+    let anchor_x = x
+    let lx = bloodnet.view.label_text_left(n.label_side(id), anchor_x, text_w)
     let run_w = std.f32.ceil(text_w) + 1.0
     if lx + run_w <= 0.0 || lx >= cw || ly < 0.0 || ly >= ch { return }
     v.col("lbl${id.raw}", ui.Box { w: .Fixed { pt: lx + run_w }, h: .Fill, align: .End, pad: ui.Insets { top: ly } }) { mut v =>
@@ -664,6 +680,37 @@ pub fn canvas_label_editor(
     bloodnet.canvas_label_editor_sized(n, cam, cw, ch, id, field, styled, bloodnet.view.label_display_size(styled, cam.zoom), mut v)
 }
 
+/// Draws frame status glyphs as a vertical stack just inside the frame's top-left corner.
+pub fn canvas_frame_status_icons(
+    cam: bloodnet.model.Transform,
+    cw: f32,
+    ch: f32,
+    frame: bloodnet.model.Frame,
+    styled: bool,
+    font_size: f32,
+    ink: ui.Color,
+    mut v: ui.View<bloodnet.app.Msg>,
+) {
+    let corner = cam.to_screen(bloodnet.model.Vec2.new(frame.pos.x - frame.half_w, frame.pos.y - frame.half_h))
+    let size = bloodnet.view.FRAME_STATUS_ICON_SIZE
+    let left = corner.x + bloodnet.view.FRAME_STATUS_ICON_INSET
+    let top = corner.y + bloodnet.view.FRAME_STATUS_ICON_INSET
+    let stack_height = (if frame.locked { size } else { 0.0 }) + (if frame.net_template { size } else { 0.0 })
+        + (if frame.locked && frame.net_template { bloodnet.view.FRAME_STATUS_ICON_GAP } else { 0.0 })
+    if left + size <= 0.0 || left >= cw || top + stack_height <= 0.0 || top >= ch { return }
+    if frame.locked {
+        v.col("frame_lock${frame.id.raw}", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.canvas_static("icon", ui.Size { w: size, h: size }) { mut c => paint_panel_icon(.FrameLock(true), ink, mut c) }
+        }
+    }
+    if frame.net_template {
+        let net_top = top + (if frame.locked { size + bloodnet.view.FRAME_STATUS_ICON_GAP } else { 0.0 })
+        v.col("frame_net${frame.id.raw}", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top: net_top, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.canvas_static("icon", ui.Size { w: size, h: size }) { mut c => paint_panel_icon(.NetTemplate, ink, mut c) }
+        }
+    }
+}
+
 /// Places the active rename field at a node's label position with an explicit font size.
 pub fn canvas_label_editor_sized(
     n: bloodnet.model.Net,
@@ -683,9 +730,10 @@ pub fn canvas_label_editor_sized(
     let width = std.num.max<f32>(text_w + 8.0, font_size + 8.0)
     let field_h = std.num.max<f32>(font_size * 1.7, 1.0)
     let line_h = font_size * (16.0 / 14.0)
-    let left = bloodnet.view.label_text_left(n.label_side(id), x, text_w) - 4.0
+    let anchor_x = x
+    let left = bloodnet.view.label_text_left(n.label_side(id), anchor_x, text_w) - 4.0
     let top = ly - std.num.max<f32>(0.0, (field_h - line_h) * 0.5)
-    if x < -width || x > cw + width || top < -30.0 || top > ch + 30.0 { return }
+    if anchor_x < -width || anchor_x > cw + width || top < -30.0 || top > ch + 30.0 { return }
     let field_style = bloodnet.theme.inline_label_field_style()
     field_style.font = font
     if styled && n.element_color(id) is .Some(c) && c != 0u8 { field_style.color = .Some(bloodnet.theme.palette_color(c)) }
@@ -1149,6 +1197,47 @@ priv fn search_panel(s: bloodnet.app.State, mut v: ui.View<bloodnet.app.Msg>) {
     }
 }
 
+/// Frame picker with filtering, keyboard preview, confirmation, and cancellation.
+priv fn frame_picker_panel(s: bloodnet.app.State, mut v: ui.View<bloodnet.app.Msg>) {
+    let panel = v.style(bloodnet.theme.search_panel_style())
+    let title = v.style(ui.Style { color: .Some(bloodnet.theme.ink()), font: bloodnet.theme.font_label(16.0) })
+    let hint = v.style(ui.Style { color: .Some(bloodnet.theme.ink2()), font: bloodnet.theme.font_body(13.0) })
+    let frames = bloodnet.app.frame_picker_results(s.net, s.frame_picker_field.value)
+    let list_h = bloodnet.app.search_results_height(frames.len())
+
+    v.col("frame_picker_panel", ui.Box { w: .Fixed { pt: bloodnet.app.SEARCH_PANEL_W }, h: .Hug, gap: 8.0, style: panel }) { mut v =>
+        v.row("header", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            v.text("title", "Go to frame", title)
+            v.space()
+            panel_close_button("close", "Cancel frame picker", bloodnet.app.Msg.FramePickerCancel, mut v)
+        }
+        let spec = ui.FieldSpec { w: .Fill, h: .Fixed { pt: 32.0 }, style: v.style(bloodnet.theme.field_style()) }
+        v.text_field("filter", "Filter labeled frames", s.frame_picker_field, spec) { move change => bloodnet.app.Msg.FramePickerField { change: move change } }
+        tooltip("Filter labeled frames", mut v)
+        v.on_key(ui.KeyIn.Up, ui.Mods {}, bloodnet.app.Msg.FramePickerMove { delta: -1 })
+        v.on_key(ui.KeyIn.Down, ui.Mods {}, bloodnet.app.Msg.FramePickerMove { delta: 1 })
+        v.on_key(ui.KeyIn.Enter, ui.Mods {}, bloodnet.app.Msg.FramePickerConfirm)
+        if frames.is_empty() {
+            let message = if s.frame_picker_field.value.is_empty() { "No labeled frames." } else { "No matching frames." }
+            v.text_box("empty", message, .Fill, .Hug, hint)
+        } else {
+            let scroll_style = v.style(ui.Style { pad: ui.Insets.zero() })
+            v.scroll("results", ui.Box { w: .Fill, h: .Fixed { pt: list_h }, gap: bloodnet.app.SEARCH_RESULT_GAP, style: scroll_style }) { mut v =>
+                for i in 0..frames.len() {
+                    let frame = frames[i]
+                    let active = if s.frame_picker_active is .Some(active_ix) { i == active_ix } else { false }
+                    let st = bloodnet.theme.button_style(active)
+                    st.font = bloodnet.theme.font_label(13.0)
+                    st.pad = ui.Insets { left: 10.0, right: 10.0, top: 0.0, bottom: 0.0, specified: true }
+                    let style = v.style(st)
+                    v.button_box("frame${i}", frame.label.clone(), .Fill, .Fixed { pt: bloodnet.app.SEARCH_RESULT_ROW_H }, style, bloodnet.app.Msg.FramePickerSelect { index: i })
+                }
+            }
+        }
+        v.text_box("hint", "↑/↓ preview · Enter go · Esc restore view", .Fill, .Hug, hint)
+    }
+}
+
 /// Human-readable element name for warning entries in the warnings panel.
 priv fn element_title(n: bloodnet.model.Net, id: bloodnet.model.NodeId) -> str {
     if n.find_frame(id) is .Some(frame) {
@@ -1478,6 +1567,10 @@ pub enum PanelIcon {
     LabelSide(bloodnet.model.LabelSide)
     LabelFit
     RealignInscriptions
+    FrameComponentFit
+    FrameContentsFit
+    FrameLock(bool)
+    NetTemplate
     Trash
 }
 
@@ -1614,6 +1707,7 @@ priv fn panel_segment_icon_button5(
     }
     panel_icon_button_styled(mut v, key, label, icon, active, .Some(corners), .Fill, 30.0, move msg)
 }
+
 
 priv fn panel_icon_button_styled(
     mut v: ui.View<bloodnet.app.Msg>,
@@ -1769,6 +1863,61 @@ priv fn paint_panel_icon(icon: PanelIcon, ink: ui.Color, mut c: ui.canvas.Ctx) {
             c.line(ui.canvas.Pt.new(9.2, 7.2), ui.canvas.Pt.new(3.4, 10.4), st)
             c.line(ui.canvas.Pt.new(3.8, 2.4), ui.canvas.Pt.new(5.8, 2.4), thin)
             c.line(ui.canvas.Pt.new(4.8, 1.4), ui.canvas.Pt.new(4.8, 3.4), thin)
+        }
+        .FrameComponentFit => {
+            let thin = ui.canvas.StrokeStyle { width: 1.2, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
+            c.line(ui.canvas.Pt.new(2.0, 3.0), ui.canvas.Pt.new(14.0, 3.0), thin)
+            c.line(ui.canvas.Pt.new(14.0, 3.0), ui.canvas.Pt.new(14.0, 13.0), thin)
+            c.line(ui.canvas.Pt.new(14.0, 13.0), ui.canvas.Pt.new(2.0, 13.0), thin)
+            c.line(ui.canvas.Pt.new(2.0, 13.0), ui.canvas.Pt.new(2.0, 3.0), thin)
+            c.line(ui.canvas.Pt.new(5.0, 8.0), ui.canvas.Pt.new(11.0, 8.0), st)
+            c.arc(ui.canvas.Pt.new(5.0, 8.0), 1.8, 0.0, 6.2831853, bar)
+            c.arc(ui.canvas.Pt.new(11.0, 8.0), 1.8, 0.0, 6.2831853, bar)
+        }
+        .FrameContentsFit => {
+            let thin = ui.canvas.StrokeStyle { width: 1.2, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
+            c.line(ui.canvas.Pt.new(2.0, 5.0), ui.canvas.Pt.new(2.0, 2.0), thin)
+            c.line(ui.canvas.Pt.new(2.0, 2.0), ui.canvas.Pt.new(5.0, 2.0), thin)
+            c.line(ui.canvas.Pt.new(11.0, 2.0), ui.canvas.Pt.new(14.0, 2.0), thin)
+            c.line(ui.canvas.Pt.new(14.0, 2.0), ui.canvas.Pt.new(14.0, 5.0), thin)
+            c.line(ui.canvas.Pt.new(14.0, 11.0), ui.canvas.Pt.new(14.0, 14.0), thin)
+            c.line(ui.canvas.Pt.new(14.0, 14.0), ui.canvas.Pt.new(11.0, 14.0), thin)
+            c.line(ui.canvas.Pt.new(5.0, 14.0), ui.canvas.Pt.new(2.0, 14.0), thin)
+            c.line(ui.canvas.Pt.new(2.0, 14.0), ui.canvas.Pt.new(2.0, 11.0), thin)
+            c.line(ui.canvas.Pt.new(5.0, 6.0), ui.canvas.Pt.new(11.0, 6.0), st)
+            c.line(ui.canvas.Pt.new(5.0, 10.0), ui.canvas.Pt.new(10.0, 10.0), st)
+        }
+        .FrameLock(locked) => {
+            if locked {
+                c.line(ui.canvas.Pt.new(4.5, 7.0), ui.canvas.Pt.new(4.5, 5.5), st)
+                c.line(ui.canvas.Pt.new(4.5, 5.5), ui.canvas.Pt.new(5.4, 3.8), st)
+                c.line(ui.canvas.Pt.new(5.4, 3.8), ui.canvas.Pt.new(8.0, 3.0), st)
+                c.line(ui.canvas.Pt.new(8.0, 3.0), ui.canvas.Pt.new(10.6, 3.8), st)
+                c.line(ui.canvas.Pt.new(10.6, 3.8), ui.canvas.Pt.new(11.5, 5.5), st)
+                c.line(ui.canvas.Pt.new(11.5, 5.5), ui.canvas.Pt.new(11.5, 7.0), st)
+            } else {
+                c.line(ui.canvas.Pt.new(4.5, 7.0), ui.canvas.Pt.new(4.5, 5.2), st)
+                c.line(ui.canvas.Pt.new(4.5, 5.2), ui.canvas.Pt.new(5.3, 3.8), st)
+                c.line(ui.canvas.Pt.new(5.3, 3.8), ui.canvas.Pt.new(7.2, 3.0), st)
+                c.line(ui.canvas.Pt.new(7.2, 3.0), ui.canvas.Pt.new(9.2, 3.5), st)
+                c.line(ui.canvas.Pt.new(9.2, 3.5), ui.canvas.Pt.new(9.8, 5.0), st)
+            }
+            c.line(ui.canvas.Pt.new(4.0, 7.0), ui.canvas.Pt.new(12.0, 7.0), st)
+            c.line(ui.canvas.Pt.new(12.0, 7.0), ui.canvas.Pt.new(12.0, 14.0), st)
+            c.line(ui.canvas.Pt.new(12.0, 14.0), ui.canvas.Pt.new(4.0, 14.0), st)
+            c.line(ui.canvas.Pt.new(4.0, 14.0), ui.canvas.Pt.new(4.0, 7.0), st)
+            c.arc(ui.canvas.Pt.new(8.0, 9.8), 0.9, 0.0, 6.2831853, guide)
+            c.line(ui.canvas.Pt.new(8.0, 10.8), ui.canvas.Pt.new(8.0, 12.0), guide)
+        }
+        .NetTemplate => {
+            c.line(ui.canvas.Pt.new(8.0, 1.2), ui.canvas.Pt.new(14.8, 8.0), st)
+            c.line(ui.canvas.Pt.new(14.8, 8.0), ui.canvas.Pt.new(8.0, 14.8), st)
+            c.line(ui.canvas.Pt.new(8.0, 14.8), ui.canvas.Pt.new(1.2, 8.0), st)
+            c.line(ui.canvas.Pt.new(1.2, 8.0), ui.canvas.Pt.new(8.0, 1.2), st)
+            c.line(ui.canvas.Pt.new(8.0, 4.8), ui.canvas.Pt.new(11.2, 8.0), guide)
+            c.line(ui.canvas.Pt.new(11.2, 8.0), ui.canvas.Pt.new(8.0, 11.2), guide)
+            c.line(ui.canvas.Pt.new(8.0, 11.2), ui.canvas.Pt.new(4.8, 8.0), guide)
+            c.line(ui.canvas.Pt.new(4.8, 8.0), ui.canvas.Pt.new(8.0, 4.8), guide)
         }
         .Edge(.Step) => {
             let ring = ui.canvas.StrokeStyle { width: 1.4, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
@@ -2230,16 +2379,20 @@ priv fn inspector(
                         let spec = ui.FieldSpec { h: .Fixed { pt: 30.0 }, style: v.style(bloodnet.theme.label_field_style()) }
                         v.field("label", "Frame label", frame.label.clone(), spec) { move text => bloodnet.app.Msg.PanelEdit { target: .Label { owner: id }, text: move text } }
                         tooltip("Edit frame label", mut v)
+                        ui.kit.checkbox(mut v, "lock_capture", if frame.locked { "🔒 Lock captured set" } else { "🔓 Lock captured set" }, if frame.locked { .Checked } else { .Unchecked }, bloodnet.app.Msg.SetFrameLocked { id, locked: !frame.locked }, .Dark)
+                        tooltip("Prevent edits from changing this frame's captured elements", mut v)
+                        ui.kit.checkbox(mut v, "net_template", "Net template", if frame.net_template { .Checked } else { .Unchecked }, bloodnet.app.Msg.SetFrameNetTemplate { id, enabled: !frame.net_template }, .Dark)
+                        tooltip("Mark this frame as an individual net template", mut v)
                         for warn in warnings {
                             if warn.owner == id && warn.target == .FrameOverlap {
                                 v.text_box("invalid", warn.message.clone(), .Fill, .Hug, label)
                                 break
                             }
                         }
-                        v.button_styled("fit_component", "Fit to connected component", btn, bloodnet.app.Msg.FitFrameToComponent)
-                        tooltip("Resize this frame around all nodes connected to its contents", mut v)
-                        v.button_styled("fit_contents", "Fit to captured contents", btn, bloodnet.app.Msg.FitFrameToContents)
-                        tooltip("Resize around the elements this frame currently captures, with padding", mut v)
+                        v.row("frame_fit", ui.Box { gap: 4.0 }) { mut v =>
+                            panel_icon_button_styled(mut v, "fit_component", "Fit to connected component: resize around connected nodes", .FrameComponentFit, false, .None, .Fixed { pt: 30.0 }, 30.0, bloodnet.app.Msg.FitFrameToComponent)
+                            panel_icon_button_styled(mut v, "fit_contents", "Fit to captured contents: resize around captured elements with padding", .FrameContentsFit, false, .None, .Fixed { pt: 30.0 }, 30.0, bloodnet.app.Msg.FitFrameToContents)
+                        }
                         v.button_styled("delete_contents", "Delete frame and contents", del, bloodnet.app.Msg.DeleteSelectionWithContents)
                         tooltip("Delete this frame and its captured elements (Shift+Delete)", mut v)
                         section_rule("rule_frame_look", mut v)

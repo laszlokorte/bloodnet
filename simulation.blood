@@ -1,0 +1,295 @@
+/// GUI-independent marking and atomic firing kernel for the portable simulation runtime.
+namespace bloodnet.simulation
+
+pub const CHECKPOINT_VERSION: u32 = 1u32
+
+@derive(std.Json, Eq, Show, Copy)
+pub enum AccessMode { Consume, WriteLock, ReadLock }
+
+@derive(std.Json, Eq, Show, Copy)
+pub enum EventKind { Consumed, Produced }
+
+@derive(std.Json, Eq, Show)
+pub struct InitialToken {
+    pub place: u64
+    pub value: bloodnet.sim_value.Value
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Token {
+    pub occurrence: u64
+    pub place: u64
+    pub value: bloodnet.sim_value.Value
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Binding {
+    pub name: str
+    pub value: bloodnet.sim_value.Value
+}
+
+@derive(std.Json, Eq, Show, Copy)
+pub struct Claim {
+    pub occurrence: u64
+    pub mode: AccessMode
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Output {
+    pub place: u64
+    pub value: bloodnet.sim_value.Value
+}
+
+/// A fully resolved firing. The expression/pattern engine supplies its claims, binding,
+/// and produced values; this kernel validates resources and applies a concurrent step.
+@derive(std.Json, Eq, Show)
+pub struct Candidate {
+    pub transition: u64
+    pub bindings: Vec<Binding> = []
+    pub claims: Vec<Claim> = []
+    pub outputs: Vec<Output> = []
+    pub has_list_input: bool = false
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TokenEvent {
+    pub kind: EventKind
+    pub transition: u64
+    pub place: u64
+    pub occurrence: u64
+    pub value: bloodnet.sim_value.Value
+}
+
+@derive(std.Json, Eq, Show)
+pub struct StepResult {
+    pub step: u64
+    pub events: Vec<TokenEvent> = []
+}
+
+priv fn find_binding_value(bindings: Vec<Binding>, name: str) -> Option<bloodnet.sim_value.Value> {
+    for binding in bindings {
+        if binding.name == name { return .Some(bloodnet.sim_value.Value.owned_copy(binding.value)) }
+    }
+    .None
+}
+
+priv fn match_pattern_parts(
+    patterns: Vec<bloodnet.syntax.PatternProgram>,
+    values: Vec<bloodnet.sim_value.Value>,
+    move bindings: Vec<Binding>,
+) -> Option<Vec<Binding>> {
+    if patterns.len() != values.len() { return .None }
+    for i in 0..patterns.len() {
+        let .Some(next) = match_pattern(patterns[i].clone(), bloodnet.sim_value.Value.owned_copy(values[i]), move bindings) else { return .None }
+        bindings = next
+    }
+    .Some(bindings)
+}
+
+/// Matches one value structurally, extending or checking the current binding environment.
+/// List patterns here match list values positionally; list-mode arc subset/permutation
+/// enumeration is a separate candidate-generation operation.
+pub fn match_pattern(
+    pattern: bloodnet.syntax.PatternProgram,
+    value: bloodnet.sim_value.Value,
+    move bindings: Vec<Binding>,
+) -> Option<Vec<Binding>> {
+    match pattern {
+        .Wildcard => .Some(bindings)
+        .Bind(name) => {
+            if find_binding_value(bindings, name) is .Some(existing) {
+                if existing == value { .Some(bindings) } else { .None }
+            } else {
+                bindings.push(Binding { name: name.clone(), value: bloodnet.sim_value.Value.owned_copy(value) })
+                .Some(bindings)
+            }
+        }
+        .Pin(name) => {
+            if find_binding_value(bindings, name) is .Some(existing) && existing == value { .Some(bindings) }
+            else { .None }
+        }
+        .Literal(expected) => if expected == value { .Some(bindings) } else { .None }
+        .List(patterns) => match value {
+            .List(values) => match_pattern_parts(patterns, values, move bindings)
+            _ => .None
+        }
+        .Tuple(patterns) => match value {
+            .Tuple(values) => match_pattern_parts(patterns, values, move bindings)
+            _ => .None
+        }
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum CommitError {
+    EmptyStep
+    UnknownOccurrence
+    DuplicateClaim
+    ConflictingClaims
+    ListTransitionConcurrent
+    UnknownPlace
+    CounterExhausted
+}
+
+/// Immutable initial marking plus the current marking and occurrence allocator.
+@derive(std.Json, Show)
+pub struct Marking {
+    pub places: Vec<u64> = []
+    pub initial: Vec<InitialToken> = []
+    pub tokens: Vec<Token> = []
+    pub next_occurrence: u64 = 1u64
+    pub step: u64 = 0u64
+}
+
+@derive(std.Json)
+priv struct Checkpoint {
+    version: u32
+    marking: Marking
+}
+
+pub fn Marking.new(move places: Vec<u64>, move initial: Vec<InitialToken>) -> Option<Marking> {
+    for i in 0..places.len() {
+        for j in 0..i {
+            if places[i] == places[j] { return .None }
+        }
+    }
+    let tokens: Vec<Token> = []
+    let occurrence = 1u64
+    for seed in initial {
+        if !places.contains(seed.place) || occurrence == std.u64.MAX { return .None }
+        tokens.push(Token { occurrence, place: seed.place, value: seed.value.clone() })
+        occurrence += 1u64
+    }
+    .Some(Marking { places, initial, tokens, next_occurrence: occurrence })
+}
+
+pub fn Marking.token_count(m: Marking, place: u64) -> u64 {
+    let count = 0u64
+    for token in m.tokens { if token.place == place { count += 1u64 } }
+    count
+}
+
+pub fn Marking.export_checkpoint(m: Marking) -> str {
+    std.json.encode(Checkpoint { version: CHECKPOINT_VERSION, marking: m.clone() })
+}
+
+pub fn Marking.import_checkpoint(text: str) -> Option<Marking> {
+    let checkpoint: Checkpoint = try { std.json.decode<Checkpoint>(text)? } catch { std.json.Bad => return .None }
+    if checkpoint.version != CHECKPOINT_VERSION { return .None }
+    if !Marking.valid(checkpoint.marking) { return .None }
+    .Some(checkpoint.marking)
+}
+
+pub fn Marking.same_state(a: Marking, b: Marking) -> bool {
+    if a.places.len() != b.places.len() { return false }
+    for place in a.places { if !b.places.contains(place) { return false } }
+    for place in a.places {
+        if Marking.token_count(a, place) != Marking.token_count(b, place) { return false }
+        for token in a.tokens {
+            if token.place != place { continue }
+            let count_a = Marking.value_count(a, place, token.value)
+            let count_b = Marking.value_count(b, place, token.value)
+            if count_a != count_b { return false }
+        }
+    }
+    true
+}
+
+priv fn Marking.valid(m: Marking) -> bool {
+    if m.next_occurrence == 0u64 { return false }
+    let seen: Vec<u64> = []
+    for token in m.tokens {
+        if !m.places.contains(token.place) || token.occurrence == 0u64 || token.occurrence >= m.next_occurrence || seen.contains(token.occurrence) {
+            return false
+        }
+        seen.push(token.occurrence)
+    }
+    for seed in m.initial { if !m.places.contains(seed.place) { return false } }
+    true
+}
+
+priv fn Marking.value_count(m: Marking, place: u64, value: bloodnet.sim_value.Value) -> u64 {
+    let count = 0u64
+    for token in m.tokens {
+        if token.place == place && token.value == value { count += 1u64 }
+    }
+    count
+}
+
+priv fn Marking.token(m: Marking, occurrence: u64) -> Option<Token> {
+    for token in m.tokens { if token.occurrence == occurrence { return .Some(token.clone()) } }
+    .None
+}
+
+/// Applies a non-empty compatible firing set atomically. Read-lock tokens remain; consuming
+/// tokens are removed; write-lock tokens are returned as fresh occurrences at the same place.
+pub fn Marking.commit_step(mut m: Marking, candidates: Vec<Candidate>) -> Result<StepResult, CommitError> {
+    if candidates.is_empty() { return .Err(.EmptyStep) }
+    if m.step == std.u64.MAX { return .Err(.CounterExhausted) }
+
+    let exclusive: Vec<u64> = []
+    let reads: Vec<u64> = []
+    let write_returns: Vec<(u64, bloodnet.sim_value.Value, u64)> = []
+    let list_transitions: Vec<u64> = []
+    let events: Vec<TokenEvent> = []
+    for candidate in candidates {
+        if candidate.has_list_input {
+            if list_transitions.contains(candidate.transition) { return .Err(.ListTransitionConcurrent) }
+            list_transitions.push(candidate.transition)
+        }
+        let claimed_here: Vec<u64> = []
+        for claim in candidate.claims {
+            if claimed_here.contains(claim.occurrence) { return .Err(.DuplicateClaim) }
+            claimed_here.push(claim.occurrence)
+            let .Some(token) = Marking.token(m, claim.occurrence) else { return .Err(.UnknownOccurrence) }
+            match claim.mode {
+                .ReadLock => {
+                    if exclusive.contains(claim.occurrence) { return .Err(.ConflictingClaims) }
+                    if !reads.contains(claim.occurrence) { reads.push(claim.occurrence) }
+                }
+                .Consume | .WriteLock => {
+                    if exclusive.contains(claim.occurrence) || reads.contains(claim.occurrence) { return .Err(.ConflictingClaims) }
+                    exclusive.push(claim.occurrence)
+                    events.push(TokenEvent { kind: .Consumed, transition: candidate.transition, place: token.place, occurrence: token.occurrence, value: token.value.clone() })
+                    if claim.mode == .WriteLock {
+                        write_returns.push((token.place, token.value.clone(), candidate.transition))
+                    }
+                }
+            }
+        }
+        for output in candidate.outputs {
+            if !m.places.contains(output.place) { return .Err(.UnknownPlace) }
+            events.push(TokenEvent { kind: .Produced, transition: candidate.transition, place: output.place, occurrence: 0u64, value: bloodnet.sim_value.Value.owned_copy(output.value) })
+        }
+    }
+
+    if m.next_occurrence > std.u64.MAX - (write_returns.len() + event_output_count(events)) {
+        return .Err(.CounterExhausted)
+    }
+    let next_tokens: Vec<Token> = []
+    for token in m.tokens {
+        if !exclusive.contains(token.occurrence) { next_tokens.push(token.clone()) }
+    }
+    for (place, value, transition) in write_returns {
+        let occurrence = m.next_occurrence
+        m.next_occurrence += 1u64
+        next_tokens.push(Token { occurrence, place, value: bloodnet.sim_value.Value.owned_copy(value) })
+        events.push(TokenEvent { kind: .Produced, transition, place, occurrence, value: bloodnet.sim_value.Value.owned_copy(value) })
+    }
+    for i in 0..events.len() {
+        if events[i].kind != .Produced || events[i].occurrence != 0u64 { continue }
+        let occurrence = m.next_occurrence
+        m.next_occurrence += 1u64
+        events[i].occurrence = occurrence
+        next_tokens.push(Token { occurrence, place: events[i].place, value: events[i].value.clone() })
+    }
+    m.tokens = next_tokens
+    m.step += 1u64
+    .Ok(StepResult { step: m.step, events })
+}
+
+priv fn event_output_count(events: Vec<TokenEvent>) -> u64 {
+    let count = 0u64
+    for event in events { if event.kind == .Produced { count += 1u64 } }
+    count
+}
