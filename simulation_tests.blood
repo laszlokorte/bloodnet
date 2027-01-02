@@ -271,6 +271,346 @@ test "simulation executes matched firings atomically and expands list outputs" {
     assert marking.tokens[1u64].value == .Integer(5i64)
 }
 
+test "breakpoint conditions format and parse for places and transitions" {
+    let .Ok(.Place { event, value, .. }) = bloodnet.sim_ui.parse_place_condition(10u64, "consumed :ready") else { assert false; return }
+    assert event == .Some(.Consumed) && value == .Some(.Atom("ready"))
+    assert bloodnet.sim_ui.condition_text(.Place { place: 10u64, event: .Some(.Consumed), value: .Some(.Atom("ready")) }) == "consumed :ready"
+    let .Ok(.Place { event: any_event, value: any_value, .. }) = bloodnet.sim_ui.parse_place_condition(10u64, "  ") else { assert false; return }
+    assert any_event.is_none() && any_value.is_none()
+    assert bloodnet.sim_ui.parse_place_condition(10u64, "bogus").is_err()
+
+    let .Ok(.Transition { transition, bindings }) = bloodnet.sim_ui.parse_transition_condition(20u64, "x = 1, y = :ok") else { assert false; return }
+    assert transition == 20u64 && bindings.len() == 2u64
+    assert bindings[0u64].name == "x" && bindings[0u64].value == .Integer(1i64)
+    assert bindings[1u64].name == "y" && bindings[1u64].value == .Atom("ok")
+    assert bloodnet.sim_ui.condition_text(.Transition { transition: 20u64, bindings }) == "x = 1, y = :ok"
+    assert bloodnet.sim_ui.parse_transition_condition(20u64, "x = x + 1").is_err()
+    assert bloodnet.sim_ui.parse_transition_condition(20u64, "broken").is_err()
+
+    assert bloodnet.sim_value.Value.text(.Integer(1i64)) == "1"
+    assert bloodnet.sim_value.Value.text(.Float(1.0)) == "1.0"
+    assert bloodnet.sim_value.Value.text(.Atom("ready")) == ":ready"
+    assert bloodnet.sim_value.Value.text(.Tuple([.Integer(2i64), .Atom("ok")])) == "{2, :ok}"
+}
+
+test "breakpoints honor enabled flags and conditions" {
+    let .Some(marking) = bloodnet.simulation.Marking.new([10u64], []) else { assert false; return }
+    let program = bloodnet.simulation.TransitionProgram {
+        id: 20u64,
+        outputs: [bloodnet.simulation.OutputProgram { place: 10u64, expression: bloodnet.syntax.check_expression("7").program }],
+    }
+    let .Ok(session) = bloodnet.sim_session.Session.new(marking, [program]) else { assert false; return }
+    let off = bloodnet.sim_session.Breakpoint { id: 10u64, enabled: false, condition: .Place { place: 10u64 } }
+    assert session.set_breakpoints([off])
+    let .Ok(.Found(a)) = session.query(20u64, 10u64) else { assert false; return }
+    let .Ok(step_a) = session.fire([a.id]) else { assert false; return }
+    assert step_a.breakpoint_hits.is_empty()
+    let wrong_value = bloodnet.sim_session.Breakpoint { id: 10u64, enabled: true, condition: .Place { place: 10u64, event: .Some(.Produced), value: .Some(.Integer(8i64)) } }
+    assert session.set_breakpoints([wrong_value])
+    let .Ok(.Found(b)) = session.query(20u64, 10u64) else { assert false; return }
+    let .Ok(step_b) = session.fire([b.id]) else { assert false; return }
+    assert step_b.breakpoint_hits.is_empty()
+    let matching = bloodnet.sim_session.Breakpoint { id: 10u64, enabled: true, condition: .Place { place: 10u64, event: .Some(.Produced), value: .Some(.Integer(7i64)) } }
+    assert session.set_breakpoints([matching])
+    let .Ok(.Found(c)) = session.query(20u64, 10u64) else { assert false; return }
+    let .Ok(step_c) = session.fire([c.id]) else { assert false; return }
+    assert step_c.breakpoint_hits.len() == 1u64 && step_c.breakpoint_hits[0u64].breakpoint == 10u64
+}
+
+test "simulation breakpoint UI tracks drafts, enabled flags, and hits" {
+    let s = bloodnet.sim_ui.State.new()
+    s.loaded = true
+    s.toggle_breakpoint(1u64, true)
+    assert s.breakpoints.len() == 1u64 && s.breakpoints[0u64].enabled
+    assert s.condition_drafts.get_cloned(1u64) == .Some("")
+    s.set_breakpoint_condition(1u64, "produced :ready")
+    assert s.condition_drafts.get_cloned(1u64) == .Some("produced :ready")
+    assert s.breakpoints[0u64].condition == .Place { place: 1u64, event: .Some(.Produced), value: .Some(.Atom("ready")) }
+    s.set_breakpoint_condition(1u64, "bogus")
+    assert s.status.contains("Breakpoint condition:")
+    assert s.condition_drafts.get_cloned(1u64) == .Some("bogus")
+    assert s.breakpoints[0u64].condition == .Place { place: 1u64, event: .Some(.Produced), value: .Some(.Atom("ready")) }
+    s.toggle_breakpoint_enabled(1u64)
+    assert !s.breakpoints[0u64].enabled
+    s.waiting = .Fire
+    let step = bloodnet.simulation.StepResult { step: 1u64, breakpoint_hits: [bloodnet.simulation.BreakpointHit { breakpoint: 1u64 }] }
+    let response = bloodnet.sim_protocol.Response { version: bloodnet.sim_protocol.VERSION, reply: .Fired(step) }
+    s.receive(std.json.encode(response))
+    assert s.hits.get_cloned(1u64) == .Some(1u64)
+    s.remove_breakpoint(1u64)
+    assert s.breakpoints.is_empty() && s.hits.get_cloned(1u64).is_none()
+}
+
+test "auto step fires deterministically and stops at breakpoints" {
+    let .Some(marking) = bloodnet.simulation.Marking.new([10u64], []) else { assert false; return }
+    let program = bloodnet.simulation.TransitionProgram {
+        id: 20u64,
+        outputs: [bloodnet.simulation.OutputProgram { place: 10u64, expression: bloodnet.syntax.check_expression("7").program }],
+    }
+    let .Ok(session) = bloodnet.sim_session.Session.new(marking, [program]) else { assert false; return }
+    let rule = bloodnet.sim_session.Breakpoint { id: 10u64, enabled: true, condition: .Place { place: 10u64, event: .Some(.Produced) } }
+    assert session.set_breakpoints([rule])
+    let .Ok(outcome) = session.auto_step(100u64) else { assert false; return }
+    let .Breakpoint(step) = outcome else { assert false; return }
+    assert step.step == 1u64 && step.breakpoint_hits.len() == 1u64
+    let off = bloodnet.sim_session.Breakpoint { id: 10u64, enabled: false, condition: .Place { place: 10u64 } }
+    assert session.set_breakpoints([off])
+    let .Ok(next) = session.auto_step(100u64) else { assert false; return }
+    let .Fired(second) = next else { assert false; return }
+    assert second.step == 2u64
+}
+
+test "list-mode matching backtracks over token subsets and permutations" {
+    let .Some(marking) = bloodnet.simulation.Marking.new([10u64, 20u64], [
+        bloodnet.simulation.InitialToken { place: 10u64, value: .Integer(1i64) },
+        bloodnet.simulation.InitialToken { place: 10u64, value: .Integer(2i64) },
+    ]) else { assert false; return }
+    let .Some(pattern) = bloodnet.syntax.check_pattern("[x, 1]").program else { assert false; return }
+    let program = bloodnet.simulation.TransitionProgram {
+        id: 30u64,
+        list_inputs: [bloodnet.simulation.ListInputProgram { arc: 99u64, place: 10u64, pattern }],
+        outputs: [bloodnet.simulation.OutputProgram { place: 20u64, expression: bloodnet.syntax.check_expression("x").program }],
+    }
+    let .Ok(session) = bloodnet.sim_session.Session.new(marking, [program]) else { assert false; return }
+    let .Ok(.Found(candidate)) = session.query(30u64, 10u64) else { assert false; return }
+    let .Ok(step) = session.fire([candidate.id]) else { assert false; return }
+    assert step.step == 1u64
+    let marking = session.snapshot()
+    assert marking.token_count(10u64) == 0u64 && marking.token_count(20u64) == 1u64
+    assert marking.tokens[0u64].value == .Integer(2i64)
+}
+
+test "list-mode matching reports budget exhaustion without mutating the marking" {
+    let initial: Vec<bloodnet.simulation.InitialToken> = []
+    for i in 0..10u64 {
+        initial.push(bloodnet.simulation.InitialToken { place: 10u64, value: .Integer((i + 1u64).to_i64()) })
+    }
+    let .Some(marking) = bloodnet.simulation.Marking.new([10u64], move initial) else { assert false; return }
+    let .Some(pattern) = bloodnet.syntax.check_pattern("[_, _, _, _, _, _, _, _, _, 999]").program else { assert false; return }
+    let program = bloodnet.simulation.TransitionProgram {
+        id: 30u64,
+        list_inputs: [bloodnet.simulation.ListInputProgram { arc: 99u64, place: 10u64, pattern }],
+    }
+    let .Ok(session) = bloodnet.sim_session.Session.new(marking, [program]) else { assert false; return }
+    let .Ok(.Found(candidate)) = session.query(30u64, 10u64) else { assert false; return }
+    let .Err(bloodnet.sim_session.SessionError.Step(bloodnet.simulation.StepError.ListSearchExhausted { firing })) = session.fire([candidate.id]) else { assert false; return }
+    assert firing == 0u64
+    assert session.snapshot().step == 0u64 && session.snapshot().tokens.len() == 10u64
+}
+
+test "auto step round-robins across enabled transitions" {
+    let .Some(marking) = bloodnet.simulation.Marking.new([10u64], []) else { assert false; return }
+    let first = bloodnet.simulation.TransitionProgram {
+        id: 20u64,
+        outputs: [bloodnet.simulation.OutputProgram { place: 10u64, expression: bloodnet.syntax.check_expression("1").program }],
+    }
+    let second = bloodnet.simulation.TransitionProgram {
+        id: 21u64,
+        outputs: [bloodnet.simulation.OutputProgram { place: 10u64, expression: bloodnet.syntax.check_expression("2").program }],
+    }
+    let .Ok(session) = bloodnet.sim_session.Session.new(marking, [first, second]) else { assert false; return }
+    let .Ok(one) = session.auto_step(100u64) else { assert false; return }
+    let .Fired(step_one) = one else { assert false; return }
+    assert step_one.firings[0u64].transition == 20u64
+    let .Ok(two) = session.auto_step(100u64) else { assert false; return }
+    let .Fired(step_two) = two else { assert false; return }
+    assert step_two.firings[0u64].transition == 21u64
+    let .Ok(three) = session.auto_step(100u64) else { assert false; return }
+    let .Fired(step_three) = three else { assert false; return }
+    assert step_three.firings[0u64].transition == 20u64
+}
+
+test "session reset restores initial marking and keeps breakpoints" {
+    let .Some(marking) = bloodnet.simulation.Marking.new([10u64], []) else { assert false; return }
+    let program = bloodnet.simulation.TransitionProgram {
+        id: 20u64,
+        outputs: [bloodnet.simulation.OutputProgram { place: 10u64, expression: bloodnet.syntax.check_expression("7").program }],
+    }
+    let .Ok(session) = bloodnet.sim_session.Session.new(marking, [program]) else { assert false; return }
+    let rule = bloodnet.sim_session.Breakpoint { id: 10u64, enabled: true, condition: .Place { place: 10u64 } }
+    assert session.set_breakpoints([rule])
+    let .Ok(outcome) = session.auto_step(100u64) else { assert false; return }
+    let .Breakpoint(step) = outcome else { assert false; return }
+    assert step.step == 1u64
+    assert session.reset_marking()
+    let reset = session.snapshot()
+    assert reset.step == 0u64 && reset.tokens.len() == 0u64
+    let .Ok(again) = session.auto_step(100u64) else { assert false; return }
+    let .Breakpoint(second) = again else { assert false; return }
+    assert second.step == 1u64 && second.breakpoint_hits.len() == 1u64
+}
+
+test "autoplay step limit stops after the configured number of steps" {
+    let s = bloodnet.sim_ui.State.new()
+    s.loaded = true
+    s.set_auto_limit("1")
+    assert s.auto_limit == 1u64
+    s.toggle_auto()
+    assert s.waiting == .Auto
+    let step = bloodnet.simulation.StepResult { step: 1u64 }
+    let response = bloodnet.sim_protocol.Response { version: bloodnet.sim_protocol.VERSION, reply: .Auto(.Fired(step)) }
+    s.receive(std.json.encode(response))
+    assert !s.auto_running && s.auto_steps == 1u64
+    assert s.status.contains("step limit")
+    s.set_auto_limit("nope")
+    assert s.auto_limit == 1u64
+    s.set_auto_limit("")
+    assert s.auto_limit == 0u64
+}
+
+test "auto step reports idle when no transition has an available binding" {
+    let .Some(marking) = bloodnet.simulation.Marking.new([10u64], []) else { assert false; return }
+    let program = bloodnet.simulation.TransitionProgram {
+        id: 20u64,
+        inputs: [bloodnet.simulation.InputProgram { place: 10u64, mode: .Consume, pattern: bloodnet.syntax.PatternProgram.Literal(.Integer(99i64)) }],
+    }
+    let .Ok(session) = bloodnet.sim_session.Session.new(marking, [program]) else { assert false; return }
+    let .Ok(outcome) = session.auto_step(100u64) else { assert false; return }
+    assert outcome is .Idle
+}
+
+test "manual binding trials parse and constrain candidate search" {
+    let .Ok(trials) = bloodnet.sim_ui.parse_binding_trials("x = 1, y = x + 1") else { assert false; return }
+    assert trials.len() == 2u64
+    assert trials[0u64].name == "x" && trials[0u64].value == .Integer(1i64)
+    assert trials[1u64].name == "y" && trials[1u64].value == .Integer(2i64)
+    let .Ok(list_trials) = bloodnet.sim_ui.parse_binding_trials("xs = [1, 2], n = 3") else { assert false; return }
+    assert list_trials.len() == 2u64
+    assert list_trials[0u64].value == .List([.Integer(1i64), .Integer(2i64)])
+    assert bloodnet.sim_ui.parse_binding_trials("x = 1, x = 2").is_err()
+    assert bloodnet.sim_ui.parse_binding_trials("X = 1").is_err()
+    assert bloodnet.sim_ui.parse_binding_trials("x =").is_err()
+    assert bloodnet.sim_ui.parse_binding_trials("x = [1, 2").is_err()
+    let .Ok(.Transition { bindings, .. }) = bloodnet.sim_ui.parse_transition_condition(20u64, "xs = [1, 2]") else { assert false; return }
+    assert bindings.len() == 1u64 && bindings[0u64].value == .List([.Integer(1i64), .Integer(2i64)])
+
+    let .Some(marking) = bloodnet.simulation.Marking.new([10u64, 20u64], [
+        bloodnet.simulation.InitialToken { place: 10u64, value: .Integer(1i64) },
+        bloodnet.simulation.InitialToken { place: 10u64, value: .Integer(2i64) },
+    ]) else { assert false; return }
+    let program = bloodnet.simulation.TransitionProgram {
+        id: 30u64,
+        inputs: [bloodnet.simulation.InputProgram { place: 10u64, mode: .Consume, pattern: bloodnet.syntax.PatternProgram.Bind("x") }],
+        outputs: [bloodnet.simulation.OutputProgram { place: 20u64, expression: bloodnet.syntax.check_expression("x + 10").program }],
+    }
+    let .Ok(session) = bloodnet.sim_session.Session.new(marking, [program]) else { assert false; return }
+    let seed: Vec<bloodnet.simulation.Binding> = [bloodnet.simulation.Binding { name: "x", value: .Integer(2i64) }]
+    let .Ok(.Found(candidate)) = session.query_seeded(30u64, 10u64, seed.clone()) else { assert false; return }
+    assert candidate.bindings.len() == 1u64 && candidate.bindings[0u64].value == .Integer(2i64)
+    assert session.query_seeded(30u64, 10u64, seed.clone()) is .Ok(.Exhausted)
+    let .Ok(.Found(unseeded)) = session.query_seeded(30u64, 10u64, []) else { assert false; return }
+    assert unseeded.bindings[0u64].value == .Integer(1i64)
+}
+
+test "template frames compile to net instances and inner firing yields new values" {
+    let n = bloodnet.model.Net.new()
+    let holder = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let frame = n.add_frame(bloodnet.model.Vec2.new(500.0, 0.0), 200.0, 100.0)
+    let _ = n.set_label(frame, "Worker")
+    let _ = n.set_frame_net_template(frame, true)
+    let p = n.add_place(bloodnet.model.Vec2.new(500.0, 0.0))
+    let t = n.add_transition(bloodnet.model.Vec2.new(620.0, 0.0))
+    let .Some(input) = n.add_arc(t, p) else { assert false; return }
+    let _ = n.set_arc_tip_kind(input, .From, .Single)
+    let _ = n.set_arc_tip_kind(input, .To, .NoTip)
+    let .Some(output) = n.add_arc(t, p) else { assert false; return }
+    let _ = n.add_inscription(p, 0.0, 0.0)
+    let _ = n.set_inscription_text(p, 0u64, "1")
+    let _ = n.add_inscription(input, 0.0, 0.0)
+    let _ = n.set_inscription_text(input, 0u64, "x")
+    let _ = n.add_inscription(output, 0.0, 0.0)
+    let _ = n.set_inscription_text(output, 0u64, "x + 1")
+    let _ = n.add_inscription(holder, 0.0, 0.0)
+    let _ = n.set_inscription_text(holder, 0u64, "%Worker{}")
+    let .Ok(compiled) = bloodnet.sim_compile.compile(n) else { assert false; return }
+    assert compiled.templates.len() == 1u64
+    assert compiled.templates[0u64].name == "Worker" && compiled.templates[0u64].transitions.len() == 1u64
+    assert compiled.marking.tokens.len() == 1u64
+    let initial = compiled.marking.tokens[0u64].value.clone()
+    let .Net { template: template_name, places } = initial.clone() else { assert false; return }
+    assert template_name == "Worker" && places.len() == 1u64
+    assert places[0u64].place == p.raw() && places[0u64].tokens == [.Integer(1i64)]
+    assert bloodnet.sim_value.Value.text(initial.clone()).contains("%Worker")
+    let occurrence = compiled.marking.tokens[0u64].occurrence
+    let .Ok(session) = bloodnet.sim_session.Session.new_with_templates(compiled.marking, compiled.transitions, compiled.templates) else { assert false; return }
+    let .Ok(ids) = session.inner_transitions(occurrence) else { assert false; return }
+    assert ids == [t.raw()]
+    let .Ok(.Found(candidate)) = session.query_inner(occurrence, t.raw(), 10u64, []) else { assert false; return }
+    assert candidate.bindings.len() == 1u64 && candidate.bindings[0u64].value == .Integer(1i64)
+    let .Ok(step) = session.fire_inner([candidate.id]) else { assert false; return }
+    assert step.step == 1u64
+    let after = session.snapshot()
+    assert after.tokens.len() == 1u64 && after.tokens[0u64].place == holder.raw()
+    assert after.tokens[0u64].value != initial
+    let .Net { template: next_template, places: next_places } = after.tokens[0u64].value.clone() else { assert false; return }
+    assert next_template == "Worker" && next_places[0u64].tokens == [.Integer(2i64)]
+    let .Ok(.Found(next)) = session.query_inner(after.tokens[0u64].occurrence, t.raw(), 10u64, []) else { assert false; return }
+    let .Ok(second) = session.fire_inner([next.id]) else { assert false; return }
+    assert second.step == 2u64
+    let .Net { places: final_places, .. } = session.snapshot().tokens[0u64].value.clone() else { assert false; return }
+    assert final_places[0u64].tokens == [.Integer(3i64)]
+}
+
+test "template boundary arcs and unknown templates fail compilation" {
+    let n = bloodnet.model.Net.new()
+    let frame = n.add_frame(bloodnet.model.Vec2.new(300.0, 0.0), 100.0, 100.0)
+    let _ = n.set_label(frame, "Inner")
+    let _ = n.set_frame_net_template(frame, true)
+    let inside = n.add_transition(bloodnet.model.Vec2.new(300.0, 0.0))
+    let outside = n.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let .Some(_) = n.add_arc(inside, outside) else { assert false; return }
+    let .Err(.TemplateBoundaryArc { .. }) = bloodnet.sim_compile.compile(n) else { assert false; return }
+
+    let missing = bloodnet.model.Net.new()
+    let place = missing.add_place(bloodnet.model.Vec2.new(0.0, 0.0))
+    let _ = missing.add_inscription(place, 0.0, 0.0)
+    let _ = missing.set_inscription_text(place, 0u64, "%Missing{}")
+    let .Err(.UnknownTemplate { name }) = bloodnet.sim_compile.compile(missing) else { assert false; return }
+    assert name == "Missing"
+}
+
+test "simulation UI keeps breakpoint hit details and rejects invalid trial drafts" {
+    let s = bloodnet.sim_ui.State.new()
+    s.loaded = true
+    s.toggle_breakpoint(20u64, false)
+    let step = bloodnet.simulation.StepResult {
+        step: 3u64,
+        firings: [bloodnet.simulation.FiringEvent { transition: 20u64, bindings: [bloodnet.simulation.Binding { name: "x", value: .Integer(1i64) }] }],
+        breakpoint_hits: [bloodnet.simulation.BreakpointHit { breakpoint: 20u64, firing: .Some(0u64) }],
+    }
+    s.waiting = .Fire
+    let response = bloodnet.sim_protocol.Response { version: bloodnet.sim_protocol.VERSION, reply: .Fired(step) }
+    s.receive(std.json.encode(response))
+    assert s.steps == 3u64
+    assert s.hit_details.get_cloned(20u64) == .Some("x = 1")
+
+    let s2 = bloodnet.sim_ui.State.new()
+    s2.loaded = true
+    s2.set_trial(20u64, "x =")
+    s2.query(20u64)
+    assert s2.status.contains("Trial bindings:") && s2.outbound.is_empty()
+}
+
+test "random firing selects an enabled binding and reports empty transitions" {
+    let .Some(marking) = bloodnet.simulation.Marking.new([10u64, 20u64], [
+        bloodnet.simulation.InitialToken { place: 10u64, value: .Integer(1i64) },
+        bloodnet.simulation.InitialToken { place: 10u64, value: .Integer(2i64) },
+    ]) else { assert false; return }
+    let program = bloodnet.simulation.TransitionProgram {
+        id: 30u64,
+        inputs: [bloodnet.simulation.InputProgram { place: 10u64, mode: .Consume, pattern: bloodnet.syntax.PatternProgram.Bind("x") }],
+        outputs: [bloodnet.simulation.OutputProgram { place: 20u64, expression: bloodnet.syntax.check_expression("x").program }],
+    }
+    let .Ok(session) = bloodnet.sim_session.Session.new(marking, [program]) else { assert false; return }
+    let .Ok(step) = session.fire_random(30u64, 100u64) else { assert false; return }
+    assert step.step == 1u64
+    assert session.snapshot().token_count(20u64) == 1u64
+    let second = session.fire_random(30u64, 100u64)
+    assert second.is_ok()
+    let .Err(bloodnet.sim_session.SessionError.NoEnabledBinding) = session.fire_random(30u64, 100u64) else { assert false; return }
+    let .Err(bloodnet.sim_session.SessionError.UnknownTransition) = session.fire_random(99u64, 100u64) else { assert false; return }
+}
+
 test "simulation expression evaluator rejects integer and float overflow" {
     let integer_overflow: Vec<bloodnet.syntax.ExpressionInstruction> = [
         .Literal(.Integer(std.i64.MIN)), .Negate,

@@ -185,7 +185,7 @@ pub fn draw(s: bloodnet.app.State, mut v: ui.View<bloodnet.app.Msg>) {
                 })
                 v.canvas("overlay", ui.Size { w: cw, h: ch }, |mut c, _| {
                     bloodnet.draw.paint_overlay_above(s, view_cam, mut c)
-                    bloodnet.draw.paint_warnings(s.net, view_cam, warnings, bloodnet.draw.WarningPaint { styled: s.show_styles, show_labels: s.show_labels, show_inscriptions: s.show_inscriptions, show_warnings: s.show_warnings }, mut c)
+                    bloodnet.draw.paint_warnings(s.net, view_cam, warnings, bloodnet.draw.WarningPaint { styled: s.show_styles, show_labels: s.show_labels, show_inscriptions: s.show_inscriptions && !s.simulation_mode, show_warnings: s.show_warnings }, mut c)
                 })
                 // Labels at each node anchor, offset by screen position via stack padding.
                 v.stack("labels", ui.Box { w: .Fill, h: .Fill }) { mut v =>
@@ -193,7 +193,7 @@ pub fn draw(s: bloodnet.app.State, mut v: ui.View<bloodnet.app.Msg>) {
                         canvas_label_editor_sized(s.net, view_cam, cw, ch, id, s.label_field, s.show_styles, label_font_size, mut v)
                     }
                     for p in s.net.places {
-                        if s.simulation_places.get_cloned(p.id.raw()) is .Some(preview) {
+                        if s.sim.places.get_cloned(p.id.raw()) is .Some(preview) {
                             simulation_token_count(p, preview.count, view_cam, cw, ch, mut v)
                         }
                         let is_selected = selected.contains(p.id)
@@ -209,7 +209,7 @@ pub fn draw(s: bloodnet.app.State, mut v: ui.View<bloodnet.app.Msg>) {
                                 bloodnet.canvas_label_sized(s.net, view_cam, cw, ch, p.id, p.label, s.show_styles, text_style, label_font_size, mut v)
                             }
                         }
-                        if s.show_inscriptions {
+                        if s.show_inscriptions && !s.simulation_mode {
                             for i in 0..p.inscriptions.len() {
                                 if s.is_editing_inscription(p.id, i) {
                                     bloodnet.canvas_inscription_editor(s.net, view_cam, cw, ch, p.id, i, s.label_field, bloodnet.view.InscriptionView { styled: s.show_styles, label_visible: s.show_labels }, mut v)
@@ -259,75 +259,278 @@ pub fn draw(s: bloodnet.app.State, mut v: ui.View<bloodnet.app.Msg>) {
                 v.stack("polar_zoom_labels", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                     bloodnet.polar_zoom_labels(s, cw, ch, mut v)
                 }
-                if s.show_minimap { bloodnet.minimap.draw(s, view_cam, cw, ch, mut v) }
+                if s.show_minimap && !s.simulation_mode { bloodnet.minimap.draw(s, view_cam, cw, ch, mut v) }
                 v.canvas("scrollbars", ui.Size { w: cw, h: ch }, |mut c, _| {
                     bloodnet.scroll.bars(s.net, view_cam, cw, ch).paint(mut c)
                 })
+                if s.simulation_mode {
+                    let template_owners = bloodnet.frames.capture_owners(s.net)
+                    v.stack("simulation_triggers", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                        for t in s.net.transitions {
+                            if !transition_owned_by_template(s.net, template_owners, t.id) {
+                                simulation_trigger_button(s, t, view_cam, cw, ch, mut v)
+                            }
+                        }
+                    }
+                }
+            let editing = !s.simulation_mode
             let has_selection = s.selection.is_some()
             let warning_panel_open = s.show_warning_panel
             v.on_input(|move ev: ui.InputEvent| -> ui.Reply<bloodnet.app.Msg> {
-                if ev.kind is ui.InputKind.Wheel { .. } && (bloodnet.app.inspector_hit(ev.rect.w, ev.rect.h, has_selection, ev.x, ev.y) || bloodnet.app.warning_panel_hit(ev.rect.w, ev.rect.h, warning_panel_open, ev.x, ev.y)) {
+                if editing && ev.kind is ui.InputKind.Wheel { .. } && (bloodnet.app.inspector_hit(ev.rect.w, ev.rect.h, has_selection, ev.x, ev.y) || bloodnet.app.warning_panel_hit(ev.rect.w, ev.rect.h, warning_panel_open, ev.x, ev.y)) {
                     ui.Reply.Pass
                 } else {
                     bloodnet.to_msg(ev)
                 }
             })
         }
-        // Floating vertical tool rail on the left.
-        v.col("rail_slot", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: margin, top: top_offset } }) { mut v =>
-            bloodnet.toolbar(s, cw, ch, mut v)
-        }
-        // Floating options bar for the active tool, next to the rail in the top-left corner.
-        v.col("tool_options_slot", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: margin + 52.0 + gap, top: top_offset } }) { mut v =>
-            bloodnet.tool_options(s, mut v)
-        }
-        // Second floating sidebar for validation warnings, left of the inspector below the minimap.
-        if s.show_warning_panel {
-            if bloodnet.app.warning_panel_bounds(cw, ch) is .Some((left, top, pw, ph)) {
-                v.col("warning_panel_slot", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top } }) { mut v =>
-                    warning_panel(s, warnings, pw, ph, mut v)
+        if !s.simulation_mode {
+            // Floating vertical tool rail on the left.
+            v.col("rail_slot", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: margin, top: top_offset } }) { mut v =>
+                bloodnet.toolbar(s, cw, ch, mut v)
+            }
+            // Floating options bar for the active tool, next to the rail in the top-left corner.
+            v.col("tool_options_slot", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: margin + 52.0 + gap, top: top_offset } }) { mut v =>
+                bloodnet.tool_options(s, mut v)
+            }
+            // Second floating sidebar for validation warnings, left of the inspector below the minimap.
+            if s.show_warning_panel {
+                if bloodnet.app.warning_panel_bounds(cw, ch) is .Some((left, top, pw, ph)) {
+                    v.col("warning_panel_slot", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top } }) { mut v =>
+                        warning_panel(s, warnings, pw, ph, mut v)
+                    }
+                }
+            }
+            // Floating label/inscription search panel, centered near the top of the canvas.
+            if s.show_search_panel {
+                let search_left = std.num.max<f32>((w - bloodnet.app.SEARCH_PANEL_W) * 0.5, margin)
+                v.col("search_slot", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: search_left, top: top_offset } }) { mut v =>
+                    search_panel(s, mut v)
+                }
+            }
+            if s.show_frame_picker {
+                let picker_left = std.num.max<f32>((w - bloodnet.app.SEARCH_PANEL_W) * 0.5, margin)
+                v.col("frame_picker_slot", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: picker_left, top: top_offset } }) { mut v =>
+                    frame_picker_panel(s, mut v)
+                }
+            }
+            // Floating inspector on the right (or floating bottom drawer when compact).
+            if !compact {
+                let slot_left = std.num.max<f32>(w - margin - panel_w, 0.0)
+                v.col("inspector_slot", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: slot_left, top: top_offset } }) { mut v =>
+                    bloodnet.inspector(s, panel_w, inspector_h, warnings, mut v)
+                }
+            } else {
+                let dock_top = std.num.max<f32>(h - margin - dock, 0.0)
+                let dock_w = std.num.max<f32>(w - margin * 2.0, 1.0)
+                v.col("dock_slot", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: margin, top: dock_top, right: margin } }) { mut v =>
+                    bloodnet.inspector(s, dock_w, dock, warnings, mut v)
                 }
             }
         }
-        // Floating label/inscription search panel, centered near the top of the canvas.
-        if s.show_search_panel {
-            let search_left = std.num.max<f32>((w - bloodnet.app.SEARCH_PANEL_W) * 0.5, margin)
-            v.col("search_slot", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: search_left, top: top_offset } }) { mut v =>
-                search_panel(s, mut v)
-            }
-        }
-        if s.show_frame_picker {
-            let picker_left = std.num.max<f32>((w - bloodnet.app.SEARCH_PANEL_W) * 0.5, margin)
-            v.col("frame_picker_slot", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: picker_left, top: top_offset } }) { mut v =>
-                frame_picker_panel(s, mut v)
-            }
-        }
-        // Floating inspector on the right (or floating bottom drawer when compact).
-        if !compact {
-            let slot_left = std.num.max<f32>(w - margin - panel_w, 0.0)
-            v.col("inspector_slot", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: slot_left, top: top_offset } }) { mut v =>
-                bloodnet.inspector(s, panel_w, inspector_h, warnings, mut v)
-            }
-        } else {
-            let dock_top = std.num.max<f32>(h - margin - dock, 0.0)
-            let dock_w = std.num.max<f32>(w - margin * 2.0, 1.0)
-            v.col("dock_slot", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: margin, top: dock_top, right: margin } }) { mut v =>
-                bloodnet.inspector(s, dock_w, dock, warnings, mut v)
-            }
-        }
         // Floating zoom control anchored to the bottom-left corner over the canvas.
-        let zoom_bottom = if compact { margin + dock + gap } else { margin }
+        let zoom_bottom = if compact && !s.simulation_mode { margin + dock + gap } else { margin }
         let zoom_top = std.num.max<f32>(h - zoom_bottom - 50.0, 0.0)
         v.col("zoom_slot", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: margin, top: zoom_top } }) { mut v =>
             bloodnet.zoom_panel(view_cam.zoom, cw, ch, mut v)
         }
-        // Floating top bar: brand + undo/redo. Declared last so its dropdown menus paint
-        // above the other floating panels (tool options, inspector, warning/search panels).
-        v.col("topbar_slot", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: margin, top: margin, right: margin } }) { mut v =>
-            bloodnet.topbar(s, cw, ch, mut v)
+        if !s.simulation_mode {
+            // Floating top bar: brand + undo/redo. Declared last so its dropdown menus paint
+            // above the other floating panels (tool options, inspector, warning/search panels).
+            v.col("topbar_slot", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: margin, top: margin, right: margin } }) { mut v =>
+                bloodnet.topbar(s, cw, ch, mut v)
+            }
+            draw_inscription_picker(s, cw, ch, mut v)
         }
-        draw_inscription_picker(s, cw, ch, mut v)
+        if s.simulation_mode { simulation_inspector(s, cw, ch, mut v) }
+        if s.sim.available {
+            v.col("sim_mode_slot", ui.Box { w: .Fill, h: .Hug, align: .Center, pad: ui.Insets { top: std.num.max<f32>(ch - 48.0, 0.0) } }) { mut v =>
+                let btn = v.style(bloodnet.theme.button_style(s.simulation_mode))
+                let title = if s.simulation_mode { "Edit drawing" } else { "Simulate" }
+                v.button_styled("sim_mode", title, btn, bloodnet.app.Msg.ToggleSimulation)
+            }
+        }
         draw_tooltip(s, cw, ch, mut v)
+    }
+}
+
+priv fn sim_button_style(pressed: bool, enabled: bool) -> ui.Style {
+    let st = bloodnet.theme.button_style(pressed)
+    if !enabled {
+        st.bg = .Some(bloodnet.theme.surface())
+        st.hover_bg = .Some(bloodnet.theme.surface())
+        st.pressed_bg = .Some(bloodnet.theme.surface())
+        st.border = .Some(bloodnet.theme.rule())
+        st.hover_border = .Some(bloodnet.theme.rule())
+        st.pressed_border = .Some(bloodnet.theme.rule())
+        st.color = .Some(bloodnet.theme.ink3())
+        st.hover_color = .Some(bloodnet.theme.ink3())
+        st.pressed_color = .Some(bloodnet.theme.ink3())
+    }
+    st
+}
+
+priv fn simulation_breakpoint_row(
+    s: bloodnet.app.State,
+    rule: bloodnet.sim_session.Breakpoint,
+    body: ui.StyleId,
+    del_style: ui.StyleId,
+    mut v: ui.View<bloodnet.app.Msg>,
+) {
+    let id = rule.id
+    let is_place = rule.condition is .Place { .. }
+    let owner = match rule.condition {
+        .Place { place, .. } => place
+        .Transition { transition, .. } => transition
+    }
+    let name = s.net.label_of(bloodnet.model.NodeId.new(owner))
+    let kind = if is_place { "Place" } else { "Transition" }
+    let label = if name.is_empty() { "${kind} ${owner}" } else { "${kind} ${name}" }
+    let hits = s.sim.hits.get_cloned(id) ?? 0u64
+    let hit_label = if hits == 1u64 { "1 hit" } else { "${hits} hits" }
+    let check_state = if rule.enabled { ui.kit.CheckState.Checked } else { ui.kit.CheckState.Unchecked }
+    let draft: str = s.sim.condition_drafts.get_cloned(id) ?? ""
+    let placeholder = if is_place { "Any event/token · e.g. consumed :ready" } else { "Any binding · e.g. x = 1, y = :ok" }
+    v.col("bp${id}", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+        v.row("bp_head${id}", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+            ui.kit.checkbox(mut v, "enable", label, check_state, bloodnet.app.Msg.ToggleSimulationBreakpointEnabled { id }, .Dark)
+            v.text_box("hits${id}", hit_label, .Fixed { pt: 48.0 }, .Hug, body)
+            v.button_styled("remove", "×", del_style, bloodnet.app.Msg.RemoveSimulationBreakpoint { id })
+        }
+        let spec = ui.FieldSpec { w: .Fill, h: .Fixed { pt: 30.0 }, style: v.style(bloodnet.theme.field_style()) }
+        v.field("condition", placeholder, draft, spec) { move text => bloodnet.app.Msg.SimulationBreakpointCondition { id, text: move text } }
+        let detail = s.sim.hit_details.get_cloned(id) ?? ""
+        let detail_text = if detail.is_empty() { "No hit detail yet." } else { detail.clone() }
+        v.col("bp_detail_slot${id}", ui.Box { w: .Fill, h: .Fixed { pt: 16.0 }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            v.text_box("detail${id}", detail_text, .Fill, .Fixed { pt: 16.0 }, body)
+        }
+    }
+}
+
+priv fn simulation_selection(
+    s: bloodnet.app.State,
+    id: bloodnet.model.NodeId,
+    strong: ui.StyleId,
+    body: ui.StyleId,
+    mut v: ui.View<bloodnet.app.Msg>,
+) {
+    let name = s.net.label_of(id)
+    let label = if name.is_empty() { "${id.raw()}" } else { name.clone() }
+    let is_place = s.net.node_kind(id) == .Some(.Place)
+    let kind = if is_place { "Place" } else { "Transition" }
+    let active = s.sim.has_breakpoint(id.raw())
+    let check_state = if active { ui.kit.CheckState.Checked } else { ui.kit.CheckState.Unchecked }
+    v.text_box("selection", "${kind}: ${label}", .Fill, .Hug, strong)
+    ui.kit.checkbox(mut v, "breakpoint", "Breakpoint", check_state, bloodnet.app.Msg.ToggleSimulationBreakpoint, .Dark)
+    if is_place {
+        v.text_box("count", "Tokens: ${s.sim.values.len()}", .Fill, .Hug, body)
+        for i in 0..s.sim.values.len() {
+            v.text_box("token${i}", bloodnet.sim_ui.place_value_text(s.sim.values[i]), .Fill, .Hug, body)
+        }
+    } else {
+        let trial = s.sim.trial_text(id.raw())
+        v.text_box("trial_label", "Trial bindings", .Fill, .Hug, body)
+        let trial_spec = ui.FieldSpec { w: .Fill, h: .Fixed { pt: 30.0 }, style: v.style(bloodnet.theme.field_style()) }
+        v.field("trial", "Optional: x = 1, y = :ok", trial, trial_spec) { move text => bloodnet.app.Msg.SimulationBindingTrial { transition: id.raw(), text: move text } }
+        tooltip("Optional expressions to pre-bind variables before matching", mut v)
+        let can_find = s.sim.can_query(id.raw()) && !s.sim.auto_running
+        let find_style = v.style(sim_button_style(false, can_find))
+        v.button_styled("query", "Find binding", find_style, bloodnet.app.Msg.QuerySimulation)
+        let idle = s.sim.waiting == .Idle && s.sim.loaded && !s.sim.auto_running
+        let fire_style = v.style(sim_button_style(false, idle))
+        for row in s.sim.rows {
+            if row.preview.transition != id.raw() { continue }
+            let key = row.preview.id
+            let mark = if row.checked { "☑" } else { "☐" }
+            let style = v.style(bloodnet.theme.button_style(row.checked))
+            v.row("binding_row${key}", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                v.button_box("binding", "${mark} Binding ${key}", .Fill, .Hug, style, bloodnet.app.Msg.ToggleSimulationCandidate { id: key })
+                v.button_styled("fire_one", "Fire", fire_style, bloodnet.app.Msg.FireSimulationCandidate { id: key })
+            }
+            if row.preview.deferred_list_input {
+                v.text_box("deferred${key}", "List input resolves at firing.", .Fill, .Hug, body)
+            }
+            for i in 0..row.preview.binding_values.len() {
+                v.text_box("value${key}_${i}", row.preview.binding_values[i], .Fill, .Hug, body)
+            }
+        }
+    }
+}
+
+priv fn simulation_inspector(s: bloodnet.app.State, w: f32, h: f32, mut v: ui.View<bloodnet.app.Msg>) {
+    let margin = bloodnet.app.UI_MARGIN
+    let width = std.num.min<f32>(360.0, w * 0.54)
+    let panel = v.style(bloodnet.theme.search_panel_style())
+    let title = v.style(ui.Style { color: .Some(bloodnet.theme.ink()), font: bloodnet.theme.font_label(16.0) })
+    let heading = v.style(ui.Style { color: .Some(bloodnet.theme.ink2()), font: bloodnet.theme.font_label(12.0) })
+    let body = v.style(ui.Style { color: .Some(bloodnet.theme.ink2()), font: bloodnet.theme.font_body(13.0) })
+    let strong = v.style(ui.Style { color: .Some(bloodnet.theme.ink()), font: bloodnet.theme.font_label(14.0) })
+    let idle = s.sim.waiting == .Idle
+    let auto = s.sim.auto_running
+    let ready = s.sim.loaded && idle
+    let manual = ready && !auto
+    let checked = s.sim.checked_count()
+    let del_st = bloodnet.theme.button_style(false)
+    del_st.color = .Some(bloodnet.theme.red_bright())
+    let del_style = v.style(del_st)
+    let status_text = if auto {
+        if s.sim.auto_limit > 0u64 { "Running… ${s.sim.auto_steps}/${s.sim.auto_limit}" } else { "Running…" }
+    } else if idle { s.sim.status.clone() } else { "Working…" }
+    let can_toggle_auto = s.sim.loaded && (idle || auto)
+    let run_label = if auto { "Pause" } else { "Run" }
+    v.col("sim_panel_slot", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: margin, left: std.num.max<f32>(w - width - margin, 0.0) } }) { mut v =>
+        v.scroll("sim_panel", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: std.num.max<f32>(h - 66.0, 1.0) }, gap: 8.0, style: panel }) { mut v =>
+            v.row("sim_title", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                v.text("title", "Simulation", title)
+                v.space()
+                v.text_box("steps", "Step ${s.sim.steps}", .Fixed { pt: 76.0 }, .Hug, body)
+            }
+            // Fixed-height status area keeps controls from shifting as messages update.
+            v.col("status_slot", ui.Box { w: .Fill, h: .Fixed { pt: 44.0 }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                v.text_box("status", status_text, .Fill, .Fill, body)
+            }
+            let run_style = v.style(sim_button_style(auto, can_toggle_auto))
+            let restart_style = v.style(sim_button_style(false, manual))
+            let reload_style = v.style(sim_button_style(false, idle))
+            let save_style = v.style(sim_button_style(false, manual))
+            let open_style = v.style(sim_button_style(false, manual))
+            let fire_style = v.style(sim_button_style(false, manual && checked > 0u64))
+            v.row("sim_auto", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                v.button_box("run", run_label, .Fixed { pt: 76.0 }, .Hug, run_style, bloodnet.app.Msg.ToggleSimulationAuto)
+                v.button_box("restart", "Restart", .Fixed { pt: 76.0 }, .Hug, restart_style, bloodnet.app.Msg.RestartSimulation)
+                v.button_styled("reload", "Reload", reload_style, bloodnet.app.Msg.ReloadSimulation)
+            }
+            let limit_spec = ui.FieldSpec { w: .Fill, h: .Fixed { pt: 30.0 }, style: v.style(bloodnet.theme.field_style()) }
+            v.field("auto_limit", "Max steps (0 = unlimited)", s.sim.auto_limit_draft.clone(), limit_spec) { move text => bloodnet.app.Msg.SimulationAutoLimit { text: move text } }
+            v.row("sim_controls_a", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                v.button_styled("save_checkpoint", "Save checkpoint", save_style, bloodnet.app.Msg.SaveSimulationCheckpoint)
+                v.button_styled("open_checkpoint", "Open checkpoint", open_style, bloodnet.app.Msg.OpenSimulationCheckpoint)
+            }
+            v.row("sim_controls_b", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                v.button_styled("fire", "Fire selected (${checked})", fire_style, bloodnet.app.Msg.FireSimulation)
+            }
+            v.row("bp_head", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                v.text("caption", "BREAKPOINTS", heading)
+                v.space()
+                v.text("count", "${s.sim.breakpoints.len()}", body)
+            }
+            if s.sim.breakpoints.is_empty() {
+                v.text_box("bp_empty", "Select an element, then add a breakpoint.", .Fill, .Hug, body)
+            } else {
+                for rule in s.sim.breakpoints {
+                    simulation_breakpoint_row(s, rule, body, del_style, mut v)
+                }
+            }
+            v.row("sel_head", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                v.text("caption", "SELECTION", heading)
+            }
+            if s.simulation_selection is .Some(id) {
+                simulation_selection(s, id, strong, body, mut v)
+            } else {
+                v.text_box("none", "Select a place or transition on the canvas.", .Fill, .Hug, body)
+            }
+            v.text_box("legend", "Last step: orange consumed · green produced · violet both.", .Fill, .Hug, body)
+        }
     }
 }
 
@@ -666,6 +869,40 @@ pub fn canvas_label_sized(
     if lx + run_w <= 0.0 || lx >= cw || ly < 0.0 || ly >= ch { return }
     v.col("lbl${id.raw}", ui.Box { w: .Fixed { pt: lx + run_w }, h: .Fill, align: .End, pad: ui.Insets { top: ly } }) { mut v =>
         v.text_box("lbt${id.raw}", text, .Fixed { pt: run_w }, .Hug, style)
+    }
+}
+
+priv fn transition_owned_by_template(
+    n: bloodnet.model.Net,
+    owners: Map<bloodnet.model.NodeId, Vec<u64>>,
+    id: bloodnet.model.NodeId,
+) -> bool {
+    let .Some(indices) = owners.get_view(id) else { return false }
+    for index in indices {
+        if n.frames[index].net_template { return true }
+    }
+    false
+}
+
+priv fn simulation_trigger_button(
+    s: bloodnet.app.State,
+    t: bloodnet.model.Transition,
+    cam: bloodnet.model.Transform,
+    cw: f32,
+    ch: f32,
+    mut v: ui.View<bloodnet.app.Msg>,
+) {
+    let center = cam.to_screen(t.pos)
+    let w = 30.0
+    let h = 22.0
+    let left = center.x - w * 0.5
+    let top = center.y - t.half_h * cam.zoom - h - 8.0
+    if left < 0.0 || top < 0.0 || left + w > cw || top + h > ch { return }
+    let enabled = s.sim.loaded && s.sim.waiting == .Idle && !s.sim.auto_running
+    let style = v.style(sim_button_style(false, enabled))
+    v.col("sim_trigger${t.id.raw()}", ui.Box { w: .Fixed { pt: left + w }, h: .Fill, align: .End, pad: ui.Insets { top } }) { mut v =>
+        v.button_box("trigger", "▶", .Fixed { pt: w }, .Fixed { pt: h }, style, bloodnet.app.Msg.FireSimulationRandom { transition: t.id.raw() })
+        tooltip("Fire a random binding for this transition", mut v)
     }
 }
 
@@ -2495,7 +2732,9 @@ pub fn to_msg(ev: ui.InputEvent) -> ui.Reply<bloodnet.app.Msg> {
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         provide { ui.WindowHost } {
-            ui.app.run("Bloodnet", 1100.0, 760.0, bloodnet.app.State.with_example(), draw, on)
+            let state = bloodnet.app.State.with_example()
+            state.sim.available = true
+            ui.app.run("Bloodnet", 1100.0, 760.0, state, draw, on)
         }
     }
 }
@@ -2531,14 +2770,37 @@ fn desktop_file_request(mut s: bloodnet.app.State, req: bloodnet.app.FileRequest
                 let _ = bloodnet.file_io.write_text(path, s.export_svg())
             }
         }
+        .SaveCheckpoint => {
+            let text = std.mem.take(mut s.sim.checkpoint_file)
+            let dialog = bloodnet.file_io.FileDialog { title: "Save simulation checkpoint", default_name: "bloodnet.checkpoint.json", filter_name: "JSON files", filter_glob: ".json" }
+            if bloodnet.file_io.choose_save(dialog) is .Some(path) {
+                let _ = bloodnet.file_io.write_text(path, text)
+            }
+        }
+        .OpenCheckpoint => {
+            let dialog = bloodnet.file_io.FileDialog { title: "Open simulation checkpoint", default_name: "", filter_name: "JSON files", filter_glob: ".json" }
+            if bloodnet.file_io.choose_open(dialog) is .Some(path) {
+                if bloodnet.file_io.read_text(path) is .Some(text) {
+                    s.sim.open_checkpoint(text, s.net)
+                }
+            }
+        }
     }
 }
 
 /// Update wrapper: forwards the message to the app module's `on`.
 pub fn on(mut s: bloodnet.app.State, move msg: bloodnet.app.Msg, mut cmds: ui.Cmds<bloodnet.app.Msg>) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let sink = bloodnet.app.on(mut s, move msg, move cmds)
-    if s.take_file_request() is .Some(req) { desktop_file_request(mut s, req) }
+    let more = s.pump_native_simulation()
+    if s.take_file_request() is .Some(req) {
+        desktop_file_request(mut s, req)
+        if s.pump_native_simulation() { more = true }
+    }
     cmds = sink
+    // Long autoplay runs yield back to the event loop between bounded pump slices.
+    if more || !s.sim.outbound.is_empty() {
+        cmds.after(std.time.millis(1), bloodnet.app.Msg.SimulationAutoPump)
+    }
 }
 
 /// Web surface draw: same view builder as `draw`, named for `Surface.step_with`.

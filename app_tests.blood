@@ -4701,6 +4701,136 @@ test "frame drag previews nodes entering and leaving capture" {
     assert leaving.net.find_frame(blocker).is_some()
 }
 
+test "simulation prefill refreshes an input-free transition after firing" {
+    let s = bloodnet.app.State.new()
+    s.sim.available = true
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(400.0, 200.0))
+    send(mut s, .ToggleSimulation)
+    s.simulation_selection = .Some(t)
+    s.pump_native_simulation()
+    assert s.sim.rows.len() == 1u64 && s.sim.checked_count() == 0u64
+    let id = s.sim.rows[0u64].preview.id
+    send(mut s, .ToggleSimulationCandidate { id })
+    send(mut s, .FireSimulation)
+    s.pump_native_simulation()
+    assert s.sim.rows.len() == 1u64 && s.sim.checked_count() == 0u64
+    assert s.sim.rows[0u64].preview.id != id
+}
+
+test "native simulator loads a drawing and refreshes the marking after firing" {
+    let s = bloodnet.app.State.new()
+    let p = s.net.add_place(bloodnet.model.Vec2.new(200.0, 200.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(400.0, 200.0))
+    let .Some(_) = s.net.add_arc(t, p) else { assert false; return }
+    let before = s.export_json()
+    s.sim.available = true
+    send(mut s, .ToggleSimulation)
+    s.pump_native_simulation()
+    assert s.sim.loaded && s.sim.places.get_cloned(p.raw()).is_some()
+    s.simulation_selection = .Some(t)
+    send(mut s, .QuerySimulation)
+    s.pump_native_simulation()
+    assert s.sim.checked_count() == 1u64
+    s.simulation_selection = .Some(p)
+    send(mut s, .FireSimulation)
+    s.pump_native_simulation()
+    assert s.sim.inspected == .Some(p.raw()) && s.sim.values.len() == 1u64
+    assert s.export_json() == before
+    send(mut s, .ToggleSimulation)
+    s.pump_native_simulation()
+    assert !s.simulation_mode && s.sim.places.len() == 0u64
+}
+
+test "simulation checkpoint controls export and restore without editing the drawing" {
+    let s = bloodnet.app.State.new()
+    s.sim.available = true
+    let p = s.net.add_place(bloodnet.model.Vec2.new(200.0, 200.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(400.0, 200.0))
+    let .Some(out) = s.net.add_arc(t, p) else { assert false; return }
+    let _ = s.net.add_inscription(out, 0.0, 0.0)
+    let _ = s.net.set_inscription_text(out, 0u64, "1")
+    let before = s.export_json()
+    send(mut s, .ToggleSimulation)
+    s.simulation_selection = .Some(t)
+    s.inspect_simulation_selection()
+    s.pump_native_simulation()
+    assert s.sim.loaded && s.sim.rows.len() >= 1u64
+    let first = s.sim.rows[0u64].preview.id
+    send(mut s, .FireSimulationCandidate { id: first })
+    s.pump_native_simulation()
+    let first_places = s.sim.places.get_cloned(p.raw()) ?? bloodnet.sim_ui.PlacePreview {}
+    assert first_places.count == 1u64
+    let second = s.sim.rows[0u64].preview.id
+    send(mut s, .FireSimulationCandidate { id: second })
+    s.pump_native_simulation()
+    let second_places = s.sim.places.get_cloned(p.raw()) ?? bloodnet.sim_ui.PlacePreview {}
+    assert second_places.count == 2u64
+
+    send(mut s, .SaveSimulationCheckpoint)
+    s.pump_native_simulation()
+    assert s.take_file_request() == .Some(.SaveCheckpoint)
+    let text = s.sim.checkpoint_file.clone()
+    assert text.len() > 0u64
+    s.sim.checkpoint_file = ""
+    assert s.export_json() == before
+
+    send(mut s, .OpenSimulationCheckpoint)
+    assert s.take_file_request() == .Some(.OpenCheckpoint)
+    s.sim.open_checkpoint(text, s.net)
+    s.pump_native_simulation()
+    let restored_places = s.sim.places.get_cloned(p.raw()) ?? bloodnet.sim_ui.PlacePreview {}
+    assert restored_places.count == 1u64
+    assert s.export_json() == before
+    send(mut s, .ToggleSimulation)
+    let _ = s.pump_native_simulation()
+}
+
+test "native autoplay runs until an enabled breakpoint hits" {
+    let s = bloodnet.app.State.new()
+    s.sim.available = true
+    let p = s.net.add_place(bloodnet.model.Vec2.new(200.0, 200.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(400.0, 200.0))
+    let .Some(out) = s.net.add_arc(t, p) else { assert false; return }
+    let _ = s.net.add_inscription(out, 0.0, 0.0)
+    let _ = s.net.set_inscription_text(out, 0u64, "1")
+    send(mut s, .ToggleSimulation)
+    let _ = s.pump_native_simulation()
+    s.simulation_selection = .Some(p)
+    send(mut s, .ToggleSimulationBreakpoint)
+    let _ = s.pump_native_simulation()
+    assert s.sim.breakpoints.len() == 1u64
+    send(mut s, .ToggleSimulationAuto)
+    let _ = s.pump_native_simulation()
+    assert !s.sim.auto_running && s.sim.hits.get_cloned(p.raw()) == .Some(1u64)
+    let preview = s.sim.places.get_cloned(p.raw()) ?? bloodnet.sim_ui.PlacePreview {}
+    assert preview.count == 1u64
+    send(mut s, .RestartSimulation)
+    let _ = s.pump_native_simulation()
+    assert s.sim.breakpoints.len() == 1u64
+    let reset = s.sim.places.get_cloned(p.raw()) ?? bloodnet.sim_ui.PlacePreview {}
+    assert reset.count == 0u64
+}
+
+test "simulation mode selects a single node without changing the editable net" {
+    let s = bloodnet.app.State.new()
+    s.fit_pending = false
+    let p = s.net.add_place(bloodnet.model.Vec2.new(200.0, 200.0))
+    let t = s.net.add_transition(bloodnet.model.Vec2.new(400.0, 200.0))
+    s.select(.Some(p))
+    s.set_simulation_mode(true)
+    down(mut s, 400.0, 200.0, false)
+    send(mut s, .PointerMove { x: 500.0, y: 200.0, vp_w: 800.0, vp_h: 600.0 })
+    up(mut s, 500.0, 200.0)
+    send(mut s, .DeleteSelection)
+    assert s.simulation_selection == .Some(t) && s.selection == .Some(p)
+    assert s.net.node_pos(t) == .Some(bloodnet.model.Vec2.new(400.0, 200.0))
+    assert s.net.find_place(p).is_some() && s.undo.is_empty()
+    down(mut s, 200.0, 200.0, false)
+    assert s.simulation_selection == .Some(p)
+    s.set_simulation_mode(false)
+    assert s.simulation_selection.is_none() && s.selection == .Some(p)
+}
+
 test "dragging a node previews newly capturing unlocked frames until it leaves or drops" {
     let s = bloodnet.app.State.new()
     s.show_minimap = false

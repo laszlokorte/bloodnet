@@ -55,14 +55,6 @@
             outline-offset: -5px;
             border-radius: 10px;
         }
-        #open-simulation { position: fixed; z-index: 1; bottom: 12px; left: 50%; transform: translateX(-50%); }
-        #simulation-panel { position: fixed; z-index: 2; inset: 64px 12px auto auto; margin: 0; width: min(360px, calc(100vw - 24px)); max-height: calc(100vh - 112px); padding: 12px; border: 1px solid #444; border-radius: 9px; background: #171717; color: inherit; }
-        #simulation-panel header, .simulation-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-        #simulation-panel header { justify-content: space-between; }
-        #simulation-panel h2 { font-size: 16px; margin: 0; }
-        #simulation-panel pre { overflow: auto; max-height: 180px; }
-        #simulation-candidates { padding: 0; list-style: none; max-height: 190px; overflow: auto; }
-        #simulation-candidates label { display: block; padding: 4px; }
     </style>
     <div
         id="surface"
@@ -74,21 +66,5 @@
         <canvas id="labels" aria-hidden="true"></canvas>
         <div id="access"></div>
     </div>
-    <button id="open-simulation" type="button" disabled>Simulate</button>
-    <dialog id="simulation-panel" aria-labelledby="simulation-title">
-        <header><h2 id="simulation-title">Manual simulation</h2><form method="dialog"><button>Close</button></form></header>
-        <p>Runs on a snapshot. Firing does not edit the drawing.</p>
-        <p>Place outlines: orange = consumed, green = produced, violet = both.</p>
-        <p id="simulation-status" role="status"></p>
-        <div class="simulation-actions">
-            <label>Transition <select id="simulation-transition"></select></label>
-            <button type="button" id="simulation-next">Find binding</button>
-            <button type="button" id="simulation-fire">Fire selected</button>
-            <button type="button" id="simulation-reload">Reload drawing</button>
-        </div>
-        <ul id="simulation-candidates" aria-label="Firing candidates"></ul>
-        <details id="simulation-binding"><summary>Last binding (JSON)</summary><pre></pre></details>
-        <details id="simulation-marking"><summary>Marking (JSON)</summary><pre></pre></details>
-    </dialog>
     <script type="module" src="host.js"></script>
 </html>

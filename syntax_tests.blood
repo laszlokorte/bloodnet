@@ -141,6 +141,17 @@ test "patterns compile to recursive matcher programs" {
     assert negative.program == .Some(.Literal(.Integer(-7i64)) )
 }
 
+test "net instance literals parse in expressions and patterns" {
+    let expr = bloodnet.syntax.check_expression("%Worker{}")
+    assert expr.ok && expr.literal && expr.program == [.NetInstance("Worker")]
+    let pattern = bloodnet.syntax.check_pattern("%Worker{}")
+    assert pattern.ok && pattern.program == .Some(.Template("Worker"))
+    let bad = bloodnet.syntax.check_expression("%Worker")
+    assert !bad.ok
+    let bad_pattern = bloodnet.syntax.check_pattern("%Worker{x}")
+    assert !bad_pattern.ok
+}
+
 test "transition programs retain both pattern and expression bytecode" {
     let binding = bloodnet.syntax.check_transition("x = y + 1")
     assert binding.pattern == .Some(.Bind("x"))

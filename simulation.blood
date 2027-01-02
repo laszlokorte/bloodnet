@@ -61,7 +61,22 @@ pub struct TokenEvent {
 }
 
 @derive(std.Json, Eq, Show)
+pub struct FiringEvent {
+    pub transition: u64
+    pub bindings: Vec<Binding>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BreakpointHit {
+    pub breakpoint: u64
+    pub token_event: Option<u64> = .None
+    pub firing: Option<u64> = .None
+}
+
+@derive(std.Json, Eq, Show)
 pub struct StepResult {
+    pub firings: Vec<FiringEvent> = []
+    pub breakpoint_hits: Vec<BreakpointHit> = []
     pub step: u64
     pub events: Vec<TokenEvent> = []
 }
@@ -115,6 +130,10 @@ pub fn match_pattern(
         }
         .Tuple(patterns) => match value {
             .Tuple(values) => match_pattern_parts(patterns, values, move bindings)
+            _ => .None
+        }
+        .Template(name) => match value {
+            .Net { template, .. } => if template == name { .Some(bindings) } else { .None }
             _ => .None
         }
     }
@@ -195,7 +214,9 @@ pub fn Marking.same_state(a: Marking, b: Marking) -> bool {
     true
 }
 
-priv fn Marking.valid(m: Marking) -> bool {
+pub fn Marking.valid(m: Marking) -> bool {
+    let places: Set<u64> = Set.new()
+    for id in m.places { if !places.insert(id) { return false } }
     if m.next_occurrence == 0u64 { return false }
     let seen: Vec<u64> = []
     for token in m.tokens {
@@ -285,7 +306,11 @@ pub fn Marking.commit_step(mut m: Marking, candidates: Vec<Candidate>) -> Result
     }
     m.tokens = next_tokens
     m.step += 1u64
-    .Ok(StepResult { step: m.step, events })
+    let firings: Vec<FiringEvent> = []
+    for candidate in candidates {
+        firings.push(FiringEvent { transition: candidate.transition, bindings: candidate.bindings.clone() })
+    }
+    .Ok(StepResult { step: m.step, events, firings })
 }
 
 priv fn event_output_count(events: Vec<TokenEvent>) -> u64 {
@@ -303,6 +328,7 @@ pub enum EvalError {
     DivisionByZero
     Overflow
     NonFinite
+    TemplateUnavailable
 }
 
 priv fn pop_value(mut stack: Vec<bloodnet.sim_value.Value>) -> Result<bloodnet.sim_value.Value, EvalError> {
@@ -466,6 +492,7 @@ pub fn evaluate_expression(
             .Subtract => match run_binary_instruction(mut stack, .Subtract) { .Ok(()) => (), .Err(error) => return .Err(error) }
             .Multiply => match run_binary_instruction(mut stack, .Multiply) { .Ok(()) => (), .Err(error) => return .Err(error) }
             .Divide => match run_binary_instruction(mut stack, .Divide) { .Ok(()) => (), .Err(error) => return .Err(error) }
+            .NetInstance(_) => return .Err(.TemplateUnavailable)
         }
     }
     if stack.len() != 1u64 { return .Err(.InvalidProgram) }
@@ -504,6 +531,7 @@ pub enum StepError {
     Commit(CommitError)
     CompetingListDrains { place: u64 }
     ListInputMismatch { firing: u64, arc: u64 }
+    ListSearchExhausted { firing: u64 }
     InscriptionEvaluation { firing: u64, inscription: u64, error: EvalError }
     BindingMismatch { firing: u64, inscription: u64 }
     Evaluation { firing: u64, output: u64, error: EvalError }
@@ -535,6 +563,16 @@ pub struct TransitionProgram {
     pub has_list_input: bool = false
 }
 
+/// A named higher-order net template. Its place and transition ids are template-local
+/// stable drawing ids; template names are unique within a package.
+@derive(std.Json)
+pub struct TemplateProgram {
+    pub name: str
+    pub places: Vec<u64> = []
+    pub initial: Vec<InitialToken> = []
+    pub transitions: Vec<TransitionProgram> = []
+}
+
 @derive(std.Json, Show, Copy, Eq)
 pub enum SearchError { ListInputUnsupported, UnknownPlace }
 
@@ -542,6 +580,7 @@ pub enum SearchResult { Found(MatchedFiring), Pending, Exhausted }
 
 /// A cursor for one transition on one marking. Pools follow marking order.
 pub struct CandidateSearch {
+    priv seed: Vec<Binding>
     priv program: TransitionProgram
     priv pools: Vec<Vec<u64>>
     priv positions: Vec<u64>
@@ -550,6 +589,11 @@ pub struct CandidateSearch {
 }
 
 pub fn CandidateSearch.new(marking: Marking, program: TransitionProgram) -> Result<CandidateSearch, SearchError> {
+    CandidateSearch.new_seeded(marking, program, [])
+}
+
+/// `seed` pre-binds variables before input patterns are matched; incompatible matches are skipped.
+pub fn CandidateSearch.new_seeded(marking: Marking, program: TransitionProgram, seed: Vec<Binding>) -> Result<CandidateSearch, SearchError> {
     if program.has_list_input && program.list_inputs.is_empty() { return .Err(.ListInputUnsupported) }
     for input in program.list_inputs {
         if !marking.places.contains(input.place) { return .Err(.UnknownPlace) }
@@ -565,7 +609,7 @@ pub fn CandidateSearch.new(marking: Marking, program: TransitionProgram) -> Resu
         if pool.is_empty() { exhausted = true }
         pools.push(pool)
     }
-    .Ok(CandidateSearch { program: program.clone(), pools, positions: Vec.filled(program.inputs.len(), 0u64), tokens: marking.tokens.clone(), exhausted })
+    .Ok(CandidateSearch { seed: seed.clone(), program: program.clone(), pools, positions: Vec.filled(program.inputs.len(), 0u64), tokens: marking.tokens.clone(), exhausted })
 }
 
 priv fn CandidateSearch.advance(mut cursor: CandidateSearch) {
@@ -583,7 +627,7 @@ priv fn CandidateSearch.advance(mut cursor: CandidateSearch) {
 }
 
 priv fn CandidateSearch.match_current(cursor: CandidateSearch) -> Option<MatchedFiring> {
-    let bindings: Vec<Binding> = []
+    let bindings: Vec<Binding> = cursor.seed.clone()
     let claims: Vec<Claim> = []
     for i in 0..cursor.positions.len() {
         let input = cursor.program.inputs[i]
@@ -610,38 +654,70 @@ pub fn CandidateSearch.next(mut cursor: CandidateSearch, budget: u64) -> SearchR
     if cursor.exhausted { .Exhausted } else { .Pending }
 }
 
-/// Greedily matches a fixed list pattern as an ordered subsequence. Unbound list
-/// variables bind the remaining pool; a wildcard needs no occurrences of its own.
-priv fn match_list_input(input: ListInputProgram, pool: Vec<Token>, mut used: Vec<u64>, move bindings: Vec<Binding>) -> Option<Vec<Binding>> {
-    match input.pattern {
-        .Wildcard => .Some(bindings)
-        .List(patterns) => {
-            let start = 0u64
-            for pattern in patterns {
-                let found = false
-                while start < pool.len() && !found {
-                    let token = pool[start]
-                    start += 1u64
-                    if used.contains(token.occurrence) { continue }
-                    if match_pattern(pattern, token.value, bindings.clone()) is .Some(next) {
-                        bindings = next
-                        used.push(token.occurrence)
-                        found = true
-                    }
+/// Maximum match attempts for exhausting list-mode pattern assignments in one firing.
+pub const LIST_MATCH_BUDGET: u64 = 512u64;
+
+@derive(Copy)
+priv struct ListBudget { remaining: u64 }
+
+priv enum MatchTask {
+    Element { pool: u64, pattern: bloodnet.syntax.PatternProgram }
+    Remainder { pool: u64, pattern: bloodnet.syntax.PatternProgram }
+}
+
+priv enum ListOutcome {
+    Matched(Vec<Binding>)
+    Failed
+    Exhausted
+}
+
+/// Backtracks over list-pattern elements with any remaining token of the pool, in pool order,
+/// until the first complete assignment (or budget exhaustion). A bare list variable matches
+/// every token still unused in its pool.
+priv fn search_list_tasks(
+    tasks: Vec<MatchTask>,
+    task_index: u64,
+    pools: Vec<Vec<Token>>,
+    move used: Vec<u64>,
+    move bindings: Vec<Binding>,
+    mut budget: ListBudget,
+) -> ListOutcome {
+    if task_index >= tasks.len() { return .Matched(bindings) }
+    if budget.remaining == 0u64 { return .Exhausted }
+    let task = tasks[task_index].clone()
+    match task {
+        .Element { pool, pattern } => {
+            let index = pool
+            for candidate in pools[index] {
+                if budget.remaining == 0u64 { return .Exhausted }
+                if used.contains(candidate.occurrence) { continue }
+                budget.remaining -= 1u64
+                let .Some(next_bindings) = match_pattern(pattern, bloodnet.sim_value.Value.owned_copy(candidate.value), bindings.clone()) else { continue }
+                let next_used = used.clone()
+                next_used.push(candidate.occurrence)
+                match search_list_tasks(tasks, task_index + 1u64, pools, move next_used, move next_bindings, mut budget) {
+                    .Failed => { continue }
+                    other => return other,
                 }
-                if !found { return .None }
             }
-            .Some(bindings)
+            .Failed
         }
-        _ => {
-            let items: Vec<bloodnet.sim_value.Value> = []
-            for token in pool {
-                if !used.contains(token.occurrence) {
-                    items.push(bloodnet.sim_value.Value.owned_copy(token.value))
-                    used.push(token.occurrence)
+        .Remainder { pool, pattern } => {
+            let index = pool
+            let next_used = used.clone()
+            let values: Vec<bloodnet.sim_value.Value> = []
+            for candidate in pools[index] {
+                if !next_used.contains(candidate.occurrence) {
+                    values.push(bloodnet.sim_value.Value.owned_copy(candidate.value))
+                    next_used.push(candidate.occurrence)
                 }
             }
-            match_pattern(input.pattern, .List(items), move bindings)
+            budget.remaining -= 1u64
+            let matched = match_pattern(pattern, .List(values), bindings.clone())
+            if matched is .Some(next) {
+                return search_list_tasks(tasks, task_index + 1u64, pools, move next_used, move next, mut budget)
+            }
+            .Failed
         }
     }
 }
@@ -681,7 +757,9 @@ pub fn Marking.execute_step(mut m: Marking, firings: Vec<MatchedFiring>) -> Resu
         let bindings = firing.bindings.clone()
         let claims = firing.claims.clone()
         if !firing.list_inputs.is_empty() {
-            let used: Vec<u64> = []
+            let pools: Vec<Vec<Token>> = []
+            let tasks: Vec<MatchTask> = []
+            let first_arc = firing.list_inputs[0u64].arc
             for input in firing.list_inputs {
                 let pool: Vec<Token> = []
                 for token in m.tokens {
@@ -692,10 +770,23 @@ pub fn Marking.execute_step(mut m: Marking, firings: Vec<MatchedFiring>) -> Resu
                     else if a.occurrence > b.occurrence { .Greater }
                     else { .Equal }
                 }
-                let .Some(next) = match_list_input(input, pool, mut used, move bindings) else {
-                    return .Err(.ListInputMismatch { firing: i, arc: input.arc })
+                let index = pools.len()
+                pools.push(pool)
+                match input.pattern.clone() {
+                    .Wildcard => {}
+                    .List(patterns) => {
+                        for pattern in patterns {
+                            tasks.push(.Element { pool: index, pattern: pattern.clone() })
+                        }
+                    }
+                    other => { tasks.push(.Remainder { pool: index, pattern: other }) }
                 }
-                bindings = next
+            }
+            let budget = ListBudget { remaining: LIST_MATCH_BUDGET }
+            match search_list_tasks(tasks, 0u64, pools, [], move bindings, mut budget) {
+                .Matched(next) => { bindings = next }
+                .Failed => return .Err(.ListInputMismatch { firing: i, arc: first_arc }),
+                .Exhausted => return .Err(.ListSearchExhausted { firing: i }),
             }
             for drain in drains {
                 if drain.firing != i { continue }

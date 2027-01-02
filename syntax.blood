@@ -16,6 +16,8 @@ pub enum ExpressionInstruction {
     Subtract
     Multiply
     Divide
+    /// Resolves to a fresh net instance of the named template at compile time.
+    NetInstance(str)
 }
 
 @derive(std.Json, Eq, Show)
@@ -26,6 +28,8 @@ pub enum PatternProgram {
     Literal(bloodnet.sim_value.Value)
     List(Vec<PatternProgram>)
     Tuple(Vec<PatternProgram>)
+    /// Matches any net instance of the named template, whatever its marking.
+    Template(str)
 }
 
 pub struct ExprInfo {
@@ -257,6 +261,20 @@ priv fn Parser.parse_primary(mut p: Parser) -> ExprInfo {
         }
         let name = Parser.read_ident(mut p)
         return expr_atom(name)
+    }
+    if b == 37u8 {
+        Parser.advance(mut p)
+        if !is_ident_start(Parser.peek(p)) {
+            return expr_error("Expected a template name after '%'.")
+        }
+        let name = Parser.read_ident(mut p)
+        Parser.skip_ws(mut p)
+        if Parser.peek(p) != 123u8 { return expr_error("Expected '{' after template name (write '%Name{}').") }
+        Parser.advance(mut p)
+        Parser.skip_ws(mut p)
+        if Parser.peek(p) != 125u8 { return expr_error("Net instance literals have no fields; write '%Name{}'.") }
+        Parser.advance(mut p)
+        return ExprInfo { ok: true, literal: true, program: [ExpressionInstruction.NetInstance(name)] }
     }
     if b == 91u8 {
         Parser.advance(mut p)
@@ -498,6 +516,20 @@ priv fn Parser.parse_pattern(mut p: Parser) -> PatternInfo {
         let name = Parser.read_ident(mut p)
         return PatternInfo { ok: true, program: .Some(.Literal(.Atom(name))) }
     }
+    if b == 37u8 {
+        Parser.advance(mut p)
+        if !is_ident_start(Parser.peek(p)) {
+            return pattern_error("Expected a template name after '%'.")
+        }
+        let name = Parser.read_ident(mut p)
+        Parser.skip_ws(mut p)
+        if Parser.peek(p) != 123u8 { return pattern_error("Expected '{' after template name (write '%Name{}').") }
+        Parser.advance(mut p)
+        Parser.skip_ws(mut p)
+        if Parser.peek(p) != 125u8 { return pattern_error("Net instance patterns have no fields; write '%Name{}'.") }
+        Parser.advance(mut p)
+        return PatternInfo { ok: true, program: .Some(.Template(name)) }
+    }
     if b == 91u8 {
         Parser.advance(mut p)
         Parser.skip_ws(mut p)
@@ -595,6 +627,14 @@ priv fn Parser.parse_pattern(mut p: Parser) -> PatternInfo {
         return PatternInfo { ok: true, binds, matches_list: true, program: .Some(.Bind(name)) }
     }
     pattern_error("Expected a pattern.")
+}
+
+/// True for a lowercase variable name usable in patterns and trial bindings.
+pub fn is_variable_name(text: str) -> bool {
+    if text.len() == 0u64 || !is_ident_start(text.byte(0u64)) { return false }
+    if is_upper(text.byte(0u64)) || text == "_" || text == "true" || text == "false" || text == "nil" { return false }
+    for i in 1u64..text.len() { if !is_ident_char(text.byte(i)) { return false } }
+    true
 }
 
 /// A label must be a non-empty bare atom name without ':'.

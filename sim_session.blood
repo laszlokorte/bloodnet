@@ -9,6 +9,12 @@ pub enum SessionError {
     HandleExhausted
     UnknownCandidate
     DuplicateCandidate
+    DuplicateTemplate
+    InvalidTemplate
+    UnknownTemplate
+    UnknownToken
+    NotNetToken
+    NoEnabledBinding
     Step(bloodnet.simulation.StepError)
 }
 
@@ -16,6 +22,7 @@ pub enum SessionError {
 @derive(std.Json)
 pub struct CandidatePreview {
     pub deferred_list_input: bool
+    pub binding_values: Vec<str>
     pub id: u64
     pub transition: u64
     pub bindings: Vec<bloodnet.simulation.Binding>
@@ -25,24 +32,116 @@ pub struct CandidatePreview {
 @derive(std.Json)
 pub enum QueryResult { Found(CandidatePreview), Pending, Exhausted }
 
+@derive(std.Json)
+pub struct InnerCandidatePreview {
+    pub id: u64
+    pub occurrence: u64
+    pub template: str
+    pub transition: u64
+    pub bindings: Vec<bloodnet.simulation.Binding>
+    pub binding_values: Vec<str>
+}
+
+@derive(std.Json)
+pub enum InnerQueryResult { Found(InnerCandidatePreview), Pending, Exhausted }
+
 priv struct IssuedCandidate {
     id: u64
     firing: bloodnet.simulation.MatchedFiring
 }
 
+priv struct IssuedInnerCandidate {
+    id: u64
+    occurrence: u64
+    template: str
+    transition: u64
+    firing: bloodnet.simulation.MatchedFiring
+}
+
 priv struct TransitionSearch {
     program: bloodnet.simulation.TransitionProgram
+    seed: Vec<bloodnet.simulation.Binding> = []
     cursor: Option<bloodnet.simulation.CandidateSearch> = .None
 }
 
+priv struct InnerSearch {
+    occurrence: u64
+    template: str
+    transition: u64
+    seed: Vec<bloodnet.simulation.Binding> = []
+    cursor: Option<bloodnet.simulation.CandidateSearch> = .None
+}
+
+@derive(std.Json, Eq, Show)
+pub enum BreakpointMatch {
+    Place { place: u64, event: Option<bloodnet.simulation.EventKind> = .None, value: Option<bloodnet.sim_value.Value> = .None }
+    Transition { transition: u64, bindings: Vec<bloodnet.simulation.Binding> = [] }
+}
+
+@derive(std.Json, Show)
+pub enum AutoOutcome {
+    Fired(bloodnet.simulation.StepResult)
+    Breakpoint(bloodnet.simulation.StepResult)
+    Idle
+    Pending
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Breakpoint {
+    pub id: u64
+    pub enabled: bool = true
+    pub condition: BreakpointMatch
+}
+
+pub const CHECKPOINT_VERSION: u32 = 3u32
+
+/// Durable session state. Search cursors and candidate handles are deliberately transient.
+@derive(std.Json)
+pub struct Checkpoint {
+    pub version: u32
+    pub program_version: u32
+    pub marking: bloodnet.simulation.Marking
+    pub programs: Vec<bloodnet.simulation.TransitionProgram>
+    pub templates: Vec<bloodnet.simulation.TemplateProgram> = []
+    pub random_counter: u64 = 0u64
+    pub breakpoints: Vec<Breakpoint>
+}
+
 pub struct Session {
+    priv breakpoints: Vec<Breakpoint> = []
     priv marking: bloodnet.simulation.Marking
     priv searches: Vec<TransitionSearch>
+    priv templates: Vec<bloodnet.simulation.TemplateProgram> = []
     priv issued: Vec<IssuedCandidate> = []
+    priv issued_inner: Vec<IssuedInnerCandidate> = []
+    priv inner_searches: Vec<InnerSearch> = []
     priv next_id: u64 = 1u64
+    priv auto_next: u64 = 0u64
+    priv random_counter: u64 = 0u64
 }
 
 pub fn Session.new(marking: bloodnet.simulation.Marking, programs: Vec<bloodnet.simulation.TransitionProgram>) -> Result<Session, SessionError> {
+    Session.new_with_templates(marking, programs, [])
+}
+
+fn validate_template(program: bloodnet.simulation.TemplateProgram) -> bool {
+    let ids: Vec<u64> = []
+    for transition in program.transitions {
+        if ids.contains(transition.id) { return false }
+        ids.push(transition.id)
+        for input in transition.inputs { if !program.places.contains(input.place) { return false } }
+        for input in transition.list_inputs { if !program.places.contains(input.place) { return false } }
+        for output in transition.outputs { if !program.places.contains(output.place) { return false } }
+    }
+    for token in program.initial { if !program.places.contains(token.place) { return false } }
+    true
+}
+
+pub fn Session.new_with_templates(
+    marking: bloodnet.simulation.Marking,
+    programs: Vec<bloodnet.simulation.TransitionProgram>,
+    templates: Vec<bloodnet.simulation.TemplateProgram>,
+) -> Result<Session, SessionError> {
     let searches: Vec<TransitionSearch> = []
     let ids: Vec<u64> = []
     for program in programs {
@@ -50,23 +149,82 @@ pub fn Session.new(marking: bloodnet.simulation.Marking, programs: Vec<bloodnet.
         ids.push(program.id)
         searches.push(TransitionSearch { program: program.clone() })
     }
-    .Ok(Session { marking: marking.clone(), searches })
+    let names: Vec<str> = []
+    for template in templates {
+        if names.contains(template.name) { return .Err(.DuplicateTemplate) }
+        if !validate_template(template.clone()) { return .Err(.InvalidTemplate) }
+        names.push(template.name.clone())
+    }
+    .Ok(Session { marking: marking.clone(), searches, templates: templates.clone() })
 }
 
 /// Replaces the loaded net without making old handles valid again.
 pub fn Session.replace_net(mut s: Session, marking: bloodnet.simulation.Marking, programs: Vec<bloodnet.simulation.TransitionProgram>) -> Result<(), SessionError> {
-    match Session.new(marking, programs) {
+    s.replace_net_with_templates(marking, programs, [])
+}
+
+pub fn Session.replace_net_with_templates(
+    mut s: Session,
+    marking: bloodnet.simulation.Marking,
+    programs: Vec<bloodnet.simulation.TransitionProgram>,
+    templates: Vec<bloodnet.simulation.TemplateProgram>,
+) -> Result<(), SessionError> {
+    match Session.new_with_templates(marking, programs, templates) {
         .Err(error) => .Err(error)
         .Ok(next) => {
             s.marking = next.marking
             s.searches = next.searches
+            s.templates = next.templates
+            s.breakpoints.clear()
             s.issued.clear()
+            s.issued_inner.clear()
+            s.inner_searches.clear()
+            s.auto_next = 0u64
+            s.random_counter = 0u64
             .Ok(())
         }
     }
 }
 
+pub fn Session.checkpoint(s: Session) -> Checkpoint {
+    let programs: Vec<bloodnet.simulation.TransitionProgram> = []
+    for search in s.searches { programs.push(search.program.clone()) }
+    Checkpoint { version: CHECKPOINT_VERSION, program_version: bloodnet.syntax.PROGRAM_VERSION, marking: s.marking.clone(), programs, templates: s.templates.clone(), random_counter: s.random_counter, breakpoints: s.breakpoints.clone() }
+}
+
+/// Validates the replacement before changing the live session, preserving handle monotonicity.
+pub fn Session.restore(mut s: Session, checkpoint: Checkpoint) -> bool {
+    if checkpoint.version != CHECKPOINT_VERSION || checkpoint.program_version != bloodnet.syntax.PROGRAM_VERSION { return false }
+    if !checkpoint.marking.valid() { return false }
+    for program in checkpoint.programs {
+        for input in program.inputs { if !checkpoint.marking.places.contains(input.place) { return false } }
+        for input in program.list_inputs { if !checkpoint.marking.places.contains(input.place) { return false } }
+        for output in program.outputs { if !checkpoint.marking.places.contains(output.place) { return false } }
+    }
+    let .Ok(next) = Session.new_with_templates(checkpoint.marking, checkpoint.programs, checkpoint.templates) else { return false }
+    if !next.set_breakpoints(checkpoint.breakpoints) { return false }
+    s.marking = next.marking
+    s.searches = next.searches
+    s.templates = next.templates
+    s.breakpoints = next.breakpoints
+    s.issued.clear()
+    s.issued_inner.clear()
+    s.inner_searches.clear()
+    s.auto_next = 0u64
+    s.random_counter = checkpoint.random_counter
+    true
+}
+
 pub fn Session.snapshot(s: Session) -> bloodnet.simulation.Marking { s.marking.clone() }
+
+/// JSON-encoded token values preserve integer precision when displayed by a browser.
+pub fn Session.place_values(s: Session, place: u64) -> Vec<str> {
+    let values: Vec<str> = []
+    for token in s.marking.tokens {
+        if token.place == place { values.push(std.json.encode(token.value)) }
+    }
+    values
+}
 
 pub fn Session.transitions(s: Session) -> Vec<u64> {
     let ids: Vec<u64> = []
@@ -76,14 +234,28 @@ pub fn Session.transitions(s: Session) -> Vec<u64> {
 
 /// Returns at most one candidate and examines at most `budget` assignments per call.
 pub fn Session.query(mut s: Session, transition: u64, budget: u64) -> Result<QueryResult, SessionError> {
+    s.query_seeded(transition, budget, [])
+}
+
+/// Trial bindings pre-constrain input matching; incompatible bindings are skipped.
+pub fn Session.query_seeded(
+    mut s: Session,
+    transition: u64,
+    budget: u64,
+    seed: Vec<bloodnet.simulation.Binding>,
+) -> Result<QueryResult, SessionError> {
     let index: Option<u64> = for i in 0..s.searches.len() {
         if s.searches[i].program.id == transition { break .Some(i) }
     } else { .None }
     let .Some(i) = index else { return .Err(.UnknownTransition) }
     if s.next_id == std.u64.MAX { return .Err(.HandleExhausted) }
+    if s.searches[i].seed != seed {
+        s.searches[i].seed = seed.clone()
+        s.searches[i].cursor = .None
+    }
     let cursor = match std.mem.take(mut s.searches[i].cursor) {
         .Some(cursor) => cursor
-        .None => match bloodnet.simulation.CandidateSearch.new(s.marking, s.searches[i].program) {
+        .None => match bloodnet.simulation.CandidateSearch.new_seeded(s.marking, s.searches[i].program.clone(), s.searches[i].seed.clone()) {
             .Ok(cursor) => cursor
             .Err(error) => return .Err(.Search(error))
         }
@@ -96,9 +268,317 @@ pub fn Session.query(mut s: Session, transition: u64, budget: u64) -> Result<Que
         .Found(firing) => {
             let id = s.next_id
             s.next_id += 1u64
-            let preview = CandidatePreview { deferred_list_input: !firing.list_inputs.is_empty(), id, transition, bindings: firing.bindings.clone(), claims: firing.claims.clone() }
+            let binding_values: Vec<str> = []
+            for binding in firing.bindings {
+                binding_values.push("${binding.name} = ${bloodnet.sim_value.Value.text(binding.value)}")
+            }
+            let preview = CandidatePreview { deferred_list_input: !firing.list_inputs.is_empty(), binding_values, id, transition, bindings: firing.bindings.clone(), claims: firing.claims.clone() }
             s.issued.push(IssuedCandidate { id, firing })
             .Ok(.Found(preview))
+        }
+    }
+}
+
+priv fn find_template(s: Session, name: str) -> Option<bloodnet.simulation.TemplateProgram> {
+    for template in s.templates {
+        if template.name == name { return .Some(template.clone()) }
+    }
+    .None
+}
+
+priv fn find_token(s: Session, occurrence: u64) -> Option<bloodnet.simulation.Token> {
+    for token in s.marking.tokens {
+        if token.occurrence == occurrence { return .Some(token.clone()) }
+    }
+    .None
+}
+
+fn inner_marking(
+    template: bloodnet.simulation.TemplateProgram,
+    value: bloodnet.sim_value.Value,
+) -> Option<bloodnet.simulation.Marking> {
+    let .Net { template: name, places } = value else { return .None }
+    if name != template.name { return .None }
+    let initial: Vec<bloodnet.simulation.InitialToken> = []
+    for place in places {
+        for token in place.tokens {
+            initial.push(bloodnet.simulation.InitialToken { place: place.place, value: bloodnet.sim_value.Value.owned_copy(token) })
+        }
+    }
+    bloodnet.simulation.Marking.new(template.places.clone(), initial)
+}
+
+fn inner_net_value(
+    template: bloodnet.simulation.TemplateProgram,
+    marking: bloodnet.simulation.Marking,
+) -> bloodnet.sim_value.Value {
+    let places: Vec<bloodnet.sim_value.NetPlace> = []
+    for place in template.places {
+        let tokens: Vec<bloodnet.sim_value.Value> = []
+        for token in marking.tokens {
+            if token.place == place { tokens.push(bloodnet.sim_value.Value.owned_copy(token.value)) }
+        }
+        places.push(bloodnet.sim_value.NetPlace { place, tokens })
+    }
+    bloodnet.sim_value.Value.net_instance(template.name.clone(), places)
+}
+
+/// Lists the compiled transitions inside the net instance held by an outer token occurrence.
+pub fn Session.inner_transitions(s: Session, occurrence: u64) -> Result<Vec<u64>, SessionError> {
+    let .Some(token) = find_token(s, occurrence) else { return .Err(.UnknownToken) }
+    let .Net { template, .. } = token.value else { return .Err(.NotNetToken) }
+    let .Some(template) = find_template(s, template) else { return .Err(.UnknownTemplate) }
+    let ids: Vec<u64> = []
+    for program in template.transitions { ids.push(program.id) }
+    .Ok(ids)
+}
+
+/// Queries bindings for one inner transition of a net-instance token on an outer place.
+pub fn Session.query_inner(
+    mut s: Session,
+    occurrence: u64,
+    transition: u64,
+    budget: u64,
+    seed: Vec<bloodnet.simulation.Binding>,
+) -> Result<InnerQueryResult, SessionError> {
+    let .Some(token) = find_token(s, occurrence) else { return .Err(.UnknownToken) }
+    let .Net { template: template_name, .. } = token.value.clone() else { return .Err(.NotNetToken) }
+    let .Some(template) = find_template(s, template_name) else { return .Err(.UnknownTemplate) }
+    let program: Option<bloodnet.simulation.TransitionProgram> = for item in template.transitions {
+        if item.id == transition { break Option.Some(item.clone()) }
+    } else { .None }
+    let .Some(program) = program else { return .Err(.UnknownTransition) }
+    if s.next_id == std.u64.MAX { return .Err(.HandleExhausted) }
+    let search_index: Option<u64> = for i in 0..s.inner_searches.len() {
+        if s.inner_searches[i].occurrence == occurrence && s.inner_searches[i].transition == transition { break .Some(i) }
+    } else { .None }
+    let index = match search_index {
+        .Some(index) => {
+            if s.inner_searches[index].seed != seed || s.inner_searches[index].template != template.name {
+                s.inner_searches[index].seed = seed.clone()
+                s.inner_searches[index].template = template.name.clone()
+                s.inner_searches[index].cursor = .None
+            }
+            index
+        }
+        .None => {
+            s.inner_searches.push(InnerSearch { occurrence, template: template.name.clone(), transition, seed: seed.clone() })
+            s.inner_searches.len() - 1u64
+        }
+    }
+    let cursor = match std.mem.take(mut s.inner_searches[index].cursor) {
+        .Some(cursor) => cursor
+        .None => {
+            let .Some(inner) = inner_marking(template, token.value) else { return .Err(.InvalidTemplate) }
+            match bloodnet.simulation.CandidateSearch.new_seeded(inner, program, s.inner_searches[index].seed.clone()) {
+                .Ok(cursor) => cursor
+                .Err(error) => return .Err(.Search(error))
+            }
+        }
+    }
+    let result = cursor.next(budget)
+    s.inner_searches[index].cursor = .Some(cursor)
+    match result {
+        .Pending => .Ok(.Pending)
+        .Exhausted => .Ok(.Exhausted)
+        .Found(firing) => {
+            let id = s.next_id
+            s.next_id += 1u64
+            let binding_values: Vec<str> = []
+            for binding in firing.bindings {
+                binding_values.push("${binding.name} = ${bloodnet.sim_value.Value.text(binding.value)}")
+            }
+            let preview = InnerCandidatePreview { id, occurrence, template: template.name.clone(), transition, bindings: firing.bindings.clone(), binding_values }
+            s.issued_inner.push(IssuedInnerCandidate { id, occurrence, template: template.name, transition, firing })
+            .Ok(.Found(preview))
+        }
+    }
+}
+
+/// Fires selected inner candidates as one atomic outer step, replacing each net-instance
+/// token with a new immutable instance. Failed inner steps leave the outer marking untouched.
+pub fn Session.fire_inner(mut s: Session, ids: Vec<u64>) -> Result<bloodnet.simulation.StepResult, SessionError> {
+    let outer: Vec<bloodnet.simulation.Candidate> = []
+    let used: Vec<u64> = []
+    for id in ids {
+        if used.contains(id) { return .Err(.DuplicateCandidate) }
+        used.push(id)
+        let index: Option<u64> = for i in 0..s.issued_inner.len() {
+            if s.issued_inner[i].id == id { break .Some(i) }
+        } else { .None }
+        let .Some(i) = index else { return .Err(.UnknownCandidate) }
+        let issued = s.issued_inner[i].clone()
+        let .Some(token) = find_token(s, issued.occurrence) else { return .Err(.UnknownToken) }
+        let .Net { template: current_name, .. } = token.value.clone() else { return .Err(.NotNetToken) }
+        if current_name != issued.template { return .Err(.UnknownToken) }
+        let .Some(template) = find_template(s, current_name) else { return .Err(.UnknownTemplate) }
+        let .Some(inner) = inner_marking(template.clone(), token.value) else { return .Err(.InvalidTemplate) }
+        match inner.execute_step([issued.firing.clone()]) {
+            .Err(error) => return .Err(.Step(error))
+            .Ok(_) => {}
+        }
+        let updated = inner_net_value(template, inner)
+        outer.push(bloodnet.simulation.Candidate {
+            transition: issued.transition
+            bindings: issued.firing.bindings.clone()
+            claims: [bloodnet.simulation.Claim { occurrence: issued.occurrence, mode: .Consume }]
+            outputs: [bloodnet.simulation.Output { place: token.place, value: updated }]
+        })
+    }
+    match s.marking.commit_step(outer) {
+        .Err(error) => .Err(.Step(.Commit(error)))
+        .Ok(result) => {
+            s.record_breakpoints(mut result)
+            s.issued.clear()
+            s.issued_inner.clear()
+            s.inner_searches.clear()
+            for i in 0..s.searches.len() { s.searches[i].cursor = .None }
+            .Ok(result)
+        }
+    }
+}
+
+pub fn Session.set_breakpoints(mut s: Session, rules: Vec<Breakpoint>) -> bool {
+    let ids: Set<u64> = Set.new()
+    let transitions = s.transitions()
+    for rule in rules {
+        if !ids.insert(rule.id) { return false }
+        match rule.condition {
+            .Place { place, .. } => { if !s.marking.places.contains(place) { return false } }
+            .Transition { transition, .. } => { if !transitions.contains(transition) { return false } }
+        }
+    }
+    s.breakpoints = rules.clone()
+    true
+}
+
+priv fn Session.record_breakpoints(s: Session, mut step: bloodnet.simulation.StepResult) {
+    for rule in s.breakpoints {
+        if !rule.enabled { continue }
+        match rule.condition {
+            .Place { place, event, value } => {
+                for i in 0..step.events.len() {
+                    let item = step.events[i]
+                    if item.place != place { continue }
+                    if event is .Some(kind) && item.kind != kind { continue }
+                    if value is .Some(expected) && item.value != expected { continue }
+                    step.breakpoint_hits.push(bloodnet.simulation.BreakpointHit { breakpoint: rule.id, token_event: .Some(i) })
+                }
+            }
+            .Transition { transition, bindings } => {
+                for i in 0..step.firings.len() {
+                    let item = step.firings[i]
+                    if item.transition != transition { continue }
+                    let matches = for binding in bindings {
+                        if !item.bindings.contains(binding) { break false }
+                    } else { true }
+                    if matches { step.breakpoint_hits.push(bloodnet.simulation.BreakpointHit { breakpoint: rule.id, firing: .Some(i) }) }
+                }
+            }
+        }
+    }
+}
+
+/// Restores the initial marking and step counter, clearing search state but keeping programs
+/// and breakpoint rules. Auto round-robin starts again from the first transition.
+pub fn Session.reset_marking(mut s: Session) -> bool {
+    let .Some(marking) = bloodnet.simulation.Marking.new(s.marking.places.clone(), s.marking.initial.clone()) else { return false }
+    s.marking = marking
+    s.issued.clear()
+    s.issued_inner.clear()
+    s.inner_searches.clear()
+    for i in 0..s.searches.len() { s.searches[i].cursor = .None }
+    s.auto_next = 0u64
+    s.random_counter = 0u64
+    true
+}
+
+/// Deterministically fires one transition candidate per call (concurrency 1), round-robin
+/// across transitions so enabled ones share turns. Examines at most `budget` assignments per
+/// slice and returns Pending when the slice runs out before every transition is exhausted.
+/// Commits stop with Breakpoint as soon as a rule hits.
+pub fn Session.auto_step(mut s: Session, budget: u64) -> Result<AutoOutcome, SessionError> {
+    let count = s.searches.len()
+    if count == 0u64 { return .Ok(.Idle) }
+    if budget == 0u64 { return .Ok(.Pending) }
+    let slice = std.num.max<u64>(budget / count, 1u64)
+    let any_pending = false
+    for offset in 0..count {
+        let i = (s.auto_next + offset) % count
+        if !s.searches[i].seed.is_empty() {
+            s.searches[i].seed.clear()
+            s.searches[i].cursor = .None
+        }
+        let cursor = match std.mem.take(mut s.searches[i].cursor) {
+            .Some(existing) => existing
+            .None => match bloodnet.simulation.CandidateSearch.new(s.marking, s.searches[i].program.clone()) {
+                .Ok(cursor) => cursor
+                .Err(_) => continue
+            }
+        }
+        let outcome = cursor.next(slice)
+        s.searches[i].cursor = .Some(cursor)
+        match outcome {
+            .Exhausted => { continue }
+            .Pending => { any_pending = true; continue }
+            .Found(firing) => {
+                if s.next_id == std.u64.MAX { return .Err(.HandleExhausted) }
+                let id = s.next_id
+                s.next_id += 1u64
+                s.issued.push(IssuedCandidate { id, firing })
+                let result = match Session.fire(mut s, [id]) {
+                    .Ok(result) => result
+                    .Err(error) => return .Err(error)
+                }
+                s.auto_next = (i + 1u64) % count
+                if result.breakpoint_hits.is_empty() { return .Ok(.Fired(result)) }
+                return .Ok(.Breakpoint(result))
+            }
+        }
+    }
+    if any_pending { .Ok(.Pending) } else { .Ok(.Idle) }
+}
+
+/// Fires one pseudo-random valid binding of a transition, enumerating at most `budget`
+/// assignments. The chosen binding depends on the transition, marking step, and call count.
+pub fn Session.fire_random(mut s: Session, transition: u64, budget: u64) -> Result<bloodnet.simulation.StepResult, SessionError> {
+    let index: Option<u64> = for i in 0..s.searches.len() {
+        if s.searches[i].program.id == transition { break .Some(i) }
+    } else { .None }
+    let .Some(index) = index else { return .Err(.UnknownTransition) }
+    let program = s.searches[index].program.clone()
+    let cursor = match bloodnet.simulation.CandidateSearch.new(s.marking, program) {
+        .Ok(cursor) => cursor
+        .Err(error) => return .Err(.Search(error))
+    }
+    let matched: Vec<bloodnet.simulation.MatchedFiring> = []
+    let remaining = budget
+    while remaining > 0u64 {
+        match cursor.next(1u64) {
+            .Found(firing) => {
+                matched.push(firing)
+                remaining -= 1u64
+            }
+            .Pending => { remaining -= 1u64 }
+            .Exhausted => { break }
+        }
+    }
+    if matched.is_empty() { return .Err(.NoEnabledBinding) }
+    let seed = std.rand.splitmix_mix(transition)
+        ^ std.rand.splitmix_mix(s.marking.step)
+        ^ std.rand.splitmix_mix(s.random_counter + 1u64)
+    let pick = std.rand.splitmix_word(seed, s.random_counter) % matched.len()
+    s.random_counter += 1u64
+    let firing = matched[pick].clone()
+    match s.marking.execute_step([firing]) {
+        .Err(error) => .Err(.Step(error))
+        .Ok(result) => {
+            s.record_breakpoints(mut result)
+            s.issued.clear()
+            s.issued_inner.clear()
+            s.inner_searches.clear()
+            for i in 0..s.searches.len() { s.searches[i].cursor = .None }
+            .Ok(result)
         }
     }
 }
@@ -120,7 +600,10 @@ pub fn Session.fire(mut s: Session, ids: Vec<u64>) -> Result<bloodnet.simulation
     match s.marking.execute_step(firings) {
         .Err(error) => .Err(.Step(error))
         .Ok(result) => {
+            s.record_breakpoints(mut result)
             s.issued.clear()
+            s.issued_inner.clear()
+            s.inner_searches.clear()
             for i in 0..s.searches.len() { s.searches[i].cursor = .None }
             .Ok(result)
         }

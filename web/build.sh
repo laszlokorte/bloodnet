@@ -64,7 +64,7 @@ fi
 mkdir -p "$out"
 "$blood" build bloodnet.web --emit cdylib --target wasm32-unknown-unknown -o "$out/surface.wasm"
 "$blood" build bloodnet.sim_web --emit cdylib --target wasm32-unknown-unknown -o "$out/simulation.wasm"
-cp "$here/simulation-worker.js" "$here/simulation-panel.js" "$out/"
+cp "$here/simulation-worker.js" "$here/simulation-transport.js" "$out/"
 cp "$tmp_js"/abi.js "$tmp_js"/trap.js "$tmp_js"/host.js "$tmp_js"/window.js "$tmp_js"/render.js "$tmp_js"/editor.js "$tmp_js"/ui.wgsl "$out/"
 
 # The WebGPU renderer is much slower than the Canvas 2D path in current browsers. Keep it
@@ -360,8 +360,7 @@ s = patch(s,
 s = patch(s,
     "if (targetUsable && syncedFocus !== nextFocus && activeWasOwned) {",
     "const activeIsIdle = !active || active === document.body || active === document.documentElement\n        if (targetUsable && syncedFocus !== nextFocus && (activeWasOwned || activeIsIdle)) {")
-s = "import { attachSimulationPanel } from './simulation-panel.js'\n" + s
-s = patch(s, "  runtimeReady = true\n", "  runtimeReady = true\n  attachSimulationPanel(ui)\n")
+
 open(p, "w").write(s)
 
 # Draw at the platform font's natural width. Keep the enclosing panel clip, not
@@ -760,6 +759,7 @@ w = patch(w, """          runBytes: viewBytes(planes.runs, nr),
       if (kind !== 0) persistTool()
       schedulePersist()
       handleFileRequest()
+      if (kind === EV.down || kind === EV.up || kind === EV.key || kind === EV.a11yAction) simulation.pump()
       return frame
     },
   }
@@ -769,6 +769,7 @@ w = patch(w, """    close() {
       if (dead) return
       dead = true""", """    close() {
       if (dead) return
+      simulation.stop()
       flushPersist()
       if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
         window.removeEventListener('pagehide', onPageHide)
@@ -857,6 +858,43 @@ w = patch(w, """  return {
     schedulePersist()
     if (refresh) refresh()
   }
+  let checkpointInput = null
+  function pickCheckpointFile() {
+    if (typeof document === 'undefined') return
+    if (!checkpointInput) {
+      checkpointInput = document.createElement('input')
+      checkpointInput.type = 'file'
+      checkpointInput.accept = '.json,application/json'
+      checkpointInput.style.display = 'none'
+      document.body.appendChild(checkpointInput)
+      checkpointInput.addEventListener('change', () => {
+        const file = checkpointInput.files && checkpointInput.files[0]
+        checkpointInput.value = ''
+        if (file) void openCheckpointFile(file)
+      })
+    }
+    checkpointInput.click()
+  }
+  async function openCheckpointFile(file) {
+    if (dead) return
+    let bytes = null
+    try { bytes = encoder.encode(await file.text()) } catch {}
+    if (dead || !bytes || !bytes.length) return
+    const ptr = alloc(bytes.length)
+    let ok = false
+    try {
+      new Uint8Array(e.memory.buffer, ptr, bytes.length).set(bytes)
+      ok = !!e.open_surface_checkpoint(handle, ptr, bytes.length)
+    } finally {
+      e.blood_free(ptr, bytes.length)
+    }
+    if (!ok) {
+      window.alert('Could not open simulation checkpoint. Expected a Bloodnet checkpoint JSON file.')
+      return
+    }
+    refresh?.()
+    simulation.pump()
+  }
   function handleFileRequest() {
     if (dead || typeof e.take_surface_file_request !== 'function') return
     const action = e.take_surface_file_request(handle) >>> 0
@@ -876,30 +914,56 @@ w = patch(w, """  return {
     } else if (action === 4) {
       const pnml = readExportText(e.export_surface_pnml)
       if (pnml !== null) downloadText('bloodnet.pnml', 'application/xml', pnml)
+    } else if (action === 5) {
+      const text = readExportText(e.take_surface_checkpoint_text)
+      if (text !== null) downloadText('bloodnet.checkpoint.json', 'application/json', text)
+    } else if (action === 6) {
+      pickCheckpointFile()
     }
   }
+
+  const simulation = simulationTransport(() => {
+    if (dead || !callExport(() => e.take_surface_simulation_request(handle, 0, 0))) return null
+    return callExport(() => readExportText(e.take_surface_simulation_request))
+  }, (text, error) => {
+    if (dead) return
+    const bytes = encoder.encode(text)
+    const cap = Math.max(bytes.length, 1)
+    const ptr = alloc(cap)
+    try {
+      new Uint8Array(e.memory.buffer, ptr, bytes.length).set(bytes)
+      callExport(() => e.accept_surface_simulation_reply(handle, ptr, bytes.length, error ? 1 : 0))
+    } finally {
+      e.blood_free(ptr, cap)
+    }
+    refresh?.()
+  })
 
   return {
     get dead() { return dead },
     importFile,
-    exportSimulation() { return guard(() => callExport(() => readExportText(e.export_surface_simulation))) },
-    exportDrawing() { return guard(() => callExport(() => readExportText(e.save_surface_json))) },
-    setSimulationPreview(rows) {
-      if (dead) return
-      const bytes = encoder.encode(JSON.stringify(rows))
-      const ptr = alloc(bytes.length)
-      try {
-        new Uint8Array(e.memory.buffer, ptr, bytes.length).set(bytes)
-        if (!callExport(() => e.set_surface_simulation_preview(handle, ptr, bytes.length))) {
-          throw new Error('Could not update the simulation canvas')
-        }
-      } finally {
-        e.blood_free(ptr, bytes.length)
-      }
-      refresh?.()
-    },
     setRefresh(fn) { refresh = fn },
     edit(now, id, command, anchor, caret, data = '', basis = undefined) {""")
+w = patch(w, """      return guard(() => {
+        ensurePlane(planes.input, Math.max(payload.length, 1))
+        if (payload.length > 0) new Uint8Array(e.memory.buffer, planes.input.ptr, payload.length).set(payload)
+        return !!callExport(() => e.edit_surface(
+          handle, id, nowNs, basisRev, command, anchor, caret,
+          planes.input.ptr, payload.length,
+        ))
+      })
+    },""", """      const ok = guard(() => {
+        ensurePlane(planes.input, Math.max(payload.length, 1))
+        if (payload.length > 0) new Uint8Array(e.memory.buffer, planes.input.ptr, payload.length).set(payload)
+        return !!callExport(() => e.edit_surface(
+          handle, id, nowNs, basisRev, command, anchor, caret,
+          planes.input.ptr, payload.length,
+        ))
+      })
+      simulation.pump()
+      return ok
+    },""")
+w = "import { EV } from './abi.js'\nimport { simulationTransport } from './simulation-transport.js'\n" + w
 window_path.write_text(w)
 PY
 

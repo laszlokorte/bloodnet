@@ -694,7 +694,7 @@ priv fn paint_node_highlight(s: bloodnet.app.State, id: bloodnet.model.NodeId, c
 }
 
 /// Last-step simulation color: orange for consumption, green for production, violet for both.
-pub fn simulation_place_ink(preview: bloodnet.app.SimulationPlacePreview) -> ui.Color {
+pub fn simulation_place_ink(preview: bloodnet.sim_ui.PlacePreview) -> ui.Color {
     if preview.consumed && preview.produced { bloodnet.theme.palette_color_alpha(7u8, 0.95) }
     else if preview.consumed { bloodnet.theme.palette_color_alpha(2u8, 0.95) }
     else { bloodnet.theme.palette_color_alpha(4u8, 0.95) }
@@ -723,9 +723,12 @@ pub fn paint_selection_highlights(s: bloodnet.app.State, cam: bloodnet.model.Tra
             paint_node_highlight(s, id, cam, highlight, 2.5, mut c)
         }
     }
-    if s.simulation_places.len() > 0u64 {
+    if s.simulation_selection is .Some(id) {
+        paint_node_highlight(s, id, cam, bloodnet.theme.palette_color_alpha(6u8, 0.75), 8.0, mut c)
+    }
+    if s.sim.places.len() > 0u64 {
         for p in s.net.places {
-            if s.simulation_places.get_cloned(p.id.raw()) is .Some(preview) && (preview.consumed || preview.produced) {
+            if s.sim.places.get_cloned(p.id.raw()) is .Some(preview) && (preview.consumed || preview.produced) {
                 paint_node_highlight(s, p.id, cam, simulation_place_ink(preview), 4.0, mut c)
             }
         }
@@ -875,6 +878,7 @@ pub fn paint_inscription_underlines(s: bloodnet.app.State, cam: bloodnet.model.T
     for t in s.net.transitions { owners.push(t.id) }
     for a in s.net.arcs { owners.push(a.id) }
     for owner in owners {
+        if s.simulation_mode && s.net.node_kind(owner) == .Some(.Place) { continue }
         let element_color = if s.net.element_color(owner) is .Some(col) { col } else { 0u8 }
         let is_selected = selected.contains(owner)
         for i in 0..s.net.inscription_count(owner) {
@@ -1617,6 +1621,7 @@ pub fn paint_inscriptions(s: bloodnet.app.State, cam: bloodnet.model.Transform, 
     let active = ui.canvas.StrokeStyle { width: 2.0, ink: red, caps: ui.CAP_ROUND }
     let selected_ins = s.selected_inscriptions()
     for owner in s.selected_ids() {
+        if s.simulation_mode && s.net.node_kind(owner) == .Some(.Place) { continue }
         for i in 0..s.net.inscription_count(owner) {
             let .Some(ins) = s.net.inscription_at(owner, i) else { continue }
             let view = bloodnet.view.InscriptionView { styled: s.show_styles, label_visible: s.show_labels }

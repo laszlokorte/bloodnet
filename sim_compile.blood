@@ -4,6 +4,7 @@ namespace bloodnet.sim_compile
 pub struct CompiledNet {
     pub marking: bloodnet.simulation.Marking
     pub transitions: Vec<bloodnet.simulation.TransitionProgram>
+    pub templates: Vec<bloodnet.simulation.TemplateProgram> = []
 }
 
 pub fn CompiledNet.to_package(net: CompiledNet) -> bloodnet.sim_protocol.Package {
@@ -12,6 +13,7 @@ pub fn CompiledNet.to_package(net: CompiledNet) -> bloodnet.sim_protocol.Package
         places: net.marking.places.clone()
         initial: net.marking.initial.clone()
         transitions: net.transitions.clone()
+        templates: net.templates.clone()
     }
 }
 
@@ -20,6 +22,11 @@ pub enum CompileError {
     InvalidMarking
     InvalidArc { owner: u64 }
     InvalidInscription { owner: u64, index: u64, message: str }
+    InvalidTemplateName { frame: u64, message: str }
+    DuplicateTemplate { name: str }
+    UnknownTemplate { name: str }
+    TemplateCycle { name: str }
+    TemplateBoundaryArc { owner: u64 }
 }
 
 priv struct Unit {
@@ -27,6 +34,20 @@ priv struct Unit {
     index: u64
     requires_names: Vec<str>
     binds: Vec<str>
+}
+
+priv struct PlaceInscription {
+    owner: u64
+    index: u64
+    program: Vec<bloodnet.syntax.ExpressionInstruction>
+}
+
+priv struct WorkTemplate {
+    name: str
+    places: Vec<u64>
+    transitions: Vec<bloodnet.model.Transition>
+    place_inscriptions: Vec<PlaceInscription>
+    initial: Vec<bloodnet.simulation.InitialToken> = []
 }
 
 priv fn schedule(units: Vec<Unit>, mut available: Vec<str>) -> Result<Vec<u64>, CompileError> {
@@ -141,35 +162,249 @@ priv fn compile_transition(n: bloodnet.model.Net, t: bloodnet.model.Transition) 
     .Ok(program)
 }
 
-/// Compiles the flat drawing. Frames do not yet define nested simulation instances.
-pub fn compile(n: bloodnet.model.Net) -> Result<CompiledNet, CompileError> {
-    let places: Vec<u64> = []
-    let initial: Vec<bloodnet.simulation.InitialToken> = []
-    for p in n.places {
-        let owner = p.id.raw()
-        places.push(owner)
-        for index in 0..p.inscriptions.len() {
-            let text = p.inscriptions[index].text
-            if text.trim().is_empty() { continue }
-            let info = bloodnet.syntax.check_expression(text)
-            if !info.ok { return .Err(.InvalidInscription { owner, index, message: info.message }) }
-            if !info.literal { return .Err(.InvalidInscription { owner, index, message: "Initial tokens must be literals." }) }
-            let .Ok(value) = bloodnet.simulation.evaluate_expression(info.program, []) else {
-                return .Err(.InvalidInscription { owner, index, message: "Cannot evaluate initial token." })
-            }
-            initial.push(bloodnet.simulation.InitialToken { place: owner, value })
+priv fn compile_place_inscriptions(p: bloodnet.model.Place) -> Result<Vec<PlaceInscription>, CompileError> {
+    let out: Vec<PlaceInscription> = []
+    for index in 0..p.inscriptions.len() {
+        let text = p.inscriptions[index].text
+        if text.trim().is_empty() { continue }
+        let info = bloodnet.syntax.check_expression(text)
+        if !info.ok { return .Err(.InvalidInscription { owner: p.id.raw(), index, message: info.message }) }
+        if !info.literal { return .Err(.InvalidInscription { owner: p.id.raw(), index, message: "Initial tokens must be literals." }) }
+        out.push(PlaceInscription { owner: p.id.raw(), index, program: info.program })
+    }
+    .Ok(out)
+}
+
+priv fn template_index_of(
+    n: bloodnet.model.Net,
+    owners: Map<bloodnet.model.NodeId, Vec<u64>>,
+    frame_templates: Map<u64, u64>,
+    id: bloodnet.model.NodeId,
+) -> Option<u64> {
+    let .Some(indices) = owners.get_view(id) else { return .None }
+    let frames: Vec<u64> = []
+    for index in indices {
+        if n.frames[index].net_template { frames.push(index) }
+    }
+    if frames.is_empty() { return .None }
+    let .Some(frame) = bloodnet.frames.closest_owner(n.frames, frames.view_of()) else { return .None }
+    frame_templates.get_cloned(frame)
+}
+
+priv fn pattern_template_names(pattern: bloodnet.syntax.PatternProgram, mut out: Vec<str>) {
+    match pattern {
+        .Template(name) => out.push(name.clone())
+        .List(items) => { for item in items { pattern_template_names(item.clone(), mut out) } }
+        .Tuple(items) => { for item in items { pattern_template_names(item.clone(), mut out) } }
+        _ => {}
+    }
+}
+
+priv fn validate_template_patterns(program: bloodnet.simulation.TransitionProgram, names: Vec<str>) -> Result<(), CompileError> {
+    let refs: Vec<str> = []
+    for input in program.inputs { pattern_template_names(input.pattern.clone(), mut refs) }
+    for input in program.list_inputs { pattern_template_names(input.pattern.clone(), mut refs) }
+    for name in refs {
+        if !names.contains(name) { return .Err(.UnknownTemplate { name: name.clone() }) }
+    }
+    .Ok(())
+}
+
+priv fn rewrite_program(
+    program: Vec<bloodnet.syntax.ExpressionInstruction>,
+    resolved: Map<str, bloodnet.sim_value.Value>,
+) -> Result<Vec<bloodnet.syntax.ExpressionInstruction>, CompileError> {
+    let out: Vec<bloodnet.syntax.ExpressionInstruction> = []
+    for instruction in program {
+        if instruction is .NetInstance(name) {
+            let template = name.clone()
+            let .Some(value) = resolved.get_cloned(template.clone()) else { return .Err(.UnknownTemplate { name: template }) }
+            out.push(.Literal(value))
+        } else {
+            out.push(instruction.clone())
         }
     }
-    let .Some(marking) = bloodnet.simulation.Marking.new(move places, move initial) else { return .Err(.InvalidMarking) }
+    .Ok(out)
+}
+
+priv fn rewrite_transition_program(
+    program: bloodnet.simulation.TransitionProgram,
+    resolved: Map<str, bloodnet.sim_value.Value>,
+) -> Result<bloodnet.simulation.TransitionProgram, CompileError> {
+    let outputs: Vec<bloodnet.simulation.OutputProgram> = []
+    for output in program.outputs {
+        let expression = match rewrite_program(output.expression.clone(), resolved.clone()) {
+            .Ok(program) => program
+            .Err(error) => return .Err(error)
+        }
+        outputs.push(bloodnet.simulation.OutputProgram { place: output.place, expression, list_mode: output.list_mode })
+    }
+    let inscriptions: Vec<bloodnet.simulation.TransitionInscription> = []
+    for item in program.inscriptions {
+        let expression = match rewrite_program(item.expression.clone(), resolved.clone()) {
+            .Ok(program) => program
+            .Err(error) => return .Err(error)
+        }
+        inscriptions.push(bloodnet.simulation.TransitionInscription { index: item.index, pattern: item.pattern.clone(), expression })
+    }
+    .Ok(bloodnet.simulation.TransitionProgram {
+        list_inputs: program.list_inputs.clone()
+        inscriptions
+        id: program.id
+        inputs: program.inputs.clone()
+        outputs
+        has_list_input: program.has_list_input
+    })
+}
+
+priv fn compile_initial_tokens(
+    inscriptions: Vec<PlaceInscription>,
+    resolved: Map<str, bloodnet.sim_value.Value>,
+) -> Result<Vec<bloodnet.simulation.InitialToken>, CompileError> {
+    let out: Vec<bloodnet.simulation.InitialToken> = []
+    for item in inscriptions {
+        let rewritten = match rewrite_program(item.program.clone(), resolved.clone()) {
+            .Ok(program) => program
+            .Err(error) => return .Err(error)
+        }
+        let .Ok(value) = bloodnet.simulation.evaluate_expression(rewritten, []) else {
+            return .Err(.InvalidInscription { owner: item.owner, index: item.index, message: "Cannot evaluate initial token." })
+        }
+        out.push(bloodnet.simulation.InitialToken { place: item.owner, value })
+    }
+    .Ok(out)
+}
+
+priv fn net_places(
+    places: Vec<u64>,
+    tokens: Vec<bloodnet.simulation.InitialToken>,
+) -> Vec<bloodnet.sim_value.NetPlace> {
+    let out: Vec<bloodnet.sim_value.NetPlace> = []
+    for place in places {
+        let values: Vec<bloodnet.sim_value.Value> = []
+        for token in tokens {
+            if token.place == place { values.push(bloodnet.sim_value.Value.owned_copy(token.value)) }
+        }
+        out.push(bloodnet.sim_value.NetPlace { place, tokens: values })
+    }
+    out
+}
+
+/// Compiles the drawing: template frames become named templates and their captured
+/// elements are removed from the root net. Template references in initial tokens and
+/// inscriptions are resolved to canonical net-instance literals.
+pub fn compile(n: bloodnet.model.Net) -> Result<CompiledNet, CompileError> {
+    let templates: Vec<WorkTemplate> = []
+    let names: Vec<str> = []
+    let frame_templates: Map<u64, u64> = Map.new()
+    for frame_index in 0..n.frames.len() {
+        let frame = n.frames[frame_index]
+        if !frame.net_template { continue }
+        let name = frame.label.trim().clone()
+        if name.is_empty() {
+            return .Err(.InvalidTemplateName { frame: frame.id.raw(), message: "Template frames need a label." })
+        }
+        let message = bloodnet.syntax.label_error(name)
+        if message.len() > 0u64 {
+            return .Err(.InvalidTemplateName { frame: frame.id.raw(), message })
+        }
+        if names.contains(name) { return .Err(.DuplicateTemplate { name }) }
+        names.push(name.clone())
+        let _ = frame_templates.insert(frame_index, templates.len())
+        templates.push(WorkTemplate { name, places: [], transitions: [], place_inscriptions: [] })
+    }
+
+    let owners = bloodnet.frames.capture_owners(n)
+    let node_template: Map<u64, u64> = Map.new()
+    let root_places: Vec<u64> = []
+    let root_inscriptions: Vec<PlaceInscription> = []
+    let root_transitions: Vec<bloodnet.model.Transition> = []
+    for p in n.places {
+        let parsed = match compile_place_inscriptions(p.clone()) { .Ok(items) => items, .Err(error) => return .Err(error) }
+        let owner = template_index_of(n, owners.clone(), frame_templates.clone(), p.id)
+        if owner is .Some(index) {
+            let _ = node_template.insert(p.id.raw(), index)
+            templates[index].places.push(p.id.raw())
+            for item in parsed { templates[index].place_inscriptions.push(item.clone()) }
+        } else {
+            root_places.push(p.id.raw())
+            for item in parsed { root_inscriptions.push(item.clone()) }
+        }
+    }
+    for t in n.transitions {
+        let owner = template_index_of(n, owners.clone(), frame_templates.clone(), t.id)
+        if owner is .Some(index) {
+            let _ = node_template.insert(t.id.raw(), index)
+            templates[index].transitions.push(t.clone())
+        } else {
+            root_transitions.push(t.clone())
+        }
+    }
+    for a in n.arcs {
+        let from_template = node_template.get_cloned(a.from.raw())
+        let to_template = node_template.get_cloned(a.to.raw())
+        if from_template != to_template { return .Err(.TemplateBoundaryArc { owner: a.id.raw() }) }
+    }
     for a in n.arcs {
         if bloodnet.validate.arc_role_of(n, a).is_none() { return .Err(.InvalidArc { owner: a.id.raw() }) }
     }
-    let transitions: Vec<bloodnet.simulation.TransitionProgram> = []
-    for t in n.transitions {
-        match compile_transition(n, t) {
-            .Ok(program) => transitions.push(program)
-            .Err(error) => return .Err(error)
+
+    let resolved: Map<str, bloodnet.sim_value.Value> = Map.new()
+    let done = Vec.filled(templates.len(), false)
+    let remaining = templates.len()
+    while remaining > 0u64 {
+        let progress = false
+        for i in 0..templates.len() {
+            if done[i] { continue }
+            let blocked = false
+            for item in templates[i].place_inscriptions {
+                for instruction in item.program {
+                    if instruction is .NetInstance(name) {
+                        if !names.contains(name) { return .Err(.UnknownTemplate { name: name.clone() }) }
+                        if resolved.get_cloned(name).is_none() { blocked = true; break }
+                    }
+                }
+                if blocked { break }
+            }
+            if blocked { continue }
+            let initial = match compile_initial_tokens(templates[i].place_inscriptions.clone(), resolved.clone()) {
+                .Ok(items) => items
+                .Err(error) => return .Err(error)
+            }
+            let value = bloodnet.sim_value.Value.net_instance(templates[i].name.clone(), net_places(templates[i].places.clone(), initial.clone()))
+            templates[i].initial = initial
+            let _ = resolved.insert(templates[i].name.clone(), value)
+            done[i] = true
+            remaining -= 1u64
+            progress = true
+        }
+        if !progress {
+            for i in 0..templates.len() {
+                if !done[i] { return .Err(.TemplateCycle { name: templates[i].name.clone() }) }
+            }
         }
     }
-    .Ok(CompiledNet { marking, transitions })
+
+    let template_programs: Vec<bloodnet.simulation.TemplateProgram> = []
+    for wt in templates {
+        let programs: Vec<bloodnet.simulation.TransitionProgram> = []
+        for t in wt.transitions {
+            let program = match compile_transition(n, t) { .Ok(program) => program, .Err(error) => return .Err(error) }
+            if validate_template_patterns(program.clone(), names.clone()) is .Err(error) { return .Err(error) }
+            let rewritten = match rewrite_transition_program(program, resolved.clone()) { .Ok(p) => p, .Err(error) => return .Err(error) }
+            programs.push(rewritten)
+        }
+        template_programs.push(bloodnet.simulation.TemplateProgram { name: wt.name.clone(), places: wt.places.clone(), initial: wt.initial.clone(), transitions: programs })
+    }
+
+    let root_initial = match compile_initial_tokens(root_inscriptions, resolved.clone()) { .Ok(items) => items, .Err(error) => return .Err(error) }
+    let .Some(marking) = bloodnet.simulation.Marking.new(root_places, root_initial) else { return .Err(.InvalidMarking) }
+    let transitions: Vec<bloodnet.simulation.TransitionProgram> = []
+    for t in root_transitions {
+        let program = match compile_transition(n, t) { .Ok(program) => program, .Err(error) => return .Err(error) }
+        if validate_template_patterns(program.clone(), names.clone()) is .Err(error) { return .Err(error) }
+        let rewritten = match rewrite_transition_program(program, resolved.clone()) { .Ok(p) => p, .Err(error) => return .Err(error) }
+        transitions.push(rewritten)
+    }
+    .Ok(CompiledNet { marking, transitions, templates: template_programs })
 }

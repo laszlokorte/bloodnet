@@ -144,14 +144,6 @@ pub const HANDLE_SELECTION_LIMIT: u64 = 10u64
 @derive(Copy, Eq, Show)
 pub enum ArcPressThreshold { NodeShape, CenterHandle }
 
-/// Transient canvas data from the simulation worker, never saved with the drawing.
-@derive(std.Json, Copy)
-pub struct SimulationPlacePreview {
-    pub place: u64
-    pub count: u64
-    pub consumed: bool
-    pub produced: bool
-}
 
 /// A snapshot of the net for undo/redo.
 pub struct Snapshot {
@@ -456,7 +448,7 @@ pub enum PasteMode { Relabel, KeepLabels }
 
 /// File action requested from the UI; the platform host performs dialogs, downloads and IO.
 @derive(Copy, Eq, Show)
-pub enum FileRequest { SaveJson, ImportJson, ExportSvg, ExportPnml }
+pub enum FileRequest { SaveJson, ImportJson, ExportSvg, ExportPnml, SaveCheckpoint, OpenCheckpoint }
 
 /// Copied subgraph plus pasted IDs (remapped on each paste).
 pub struct Clipboard {
@@ -683,7 +675,10 @@ pub struct State {
     pub frame_picker_field: ui.TextField = ui.TextField {}
     pub frame_picker_active: Option<u64> = .None
     priv frame_picker_original_cam: Option<bloodnet.model.Transform> = .None
-    pub simulation_places: Map<u64, SimulationPlacePreview> = Map.new()
+    pub simulation_mode: bool = false
+    pub simulation_selection: Option<bloodnet.model.NodeId> = .None
+    pub sim: bloodnet.sim_ui.State = bloodnet.sim_ui.State.new()
+    priv native_sim: Option<bloodnet.sim_protocol.Server> = .None
     pub show_minimap: bool = true
     pub hover_minimap: bool = false
     priv last_tool_click: Option<Tool> = .None
@@ -758,6 +753,24 @@ pub struct State {
 
 /// Messages sent by the canvas and toolbar. `str` variants are only for text-field edits.
 pub enum Msg {
+    ToggleSimulation
+    ReloadSimulation
+    QuerySimulation
+    SimulationBindingTrial { transition: u64, text: str }
+    ToggleSimulationCandidate { id: u64 }
+    FireSimulation
+    FireSimulationCandidate { id: u64 }
+    FireSimulationRandom { transition: u64 }
+    ToggleSimulationBreakpoint
+    ToggleSimulationBreakpointEnabled { id: u64 }
+    RemoveSimulationBreakpoint { id: u64 }
+    SimulationBreakpointCondition { id: u64, text: str }
+    ToggleSimulationAuto
+    SimulationAutoLimit { text: str }
+    RestartSimulation
+    SimulationAutoPump
+    SaveSimulationCheckpoint
+    OpenSimulationCheckpoint
     /// Pointer button pressed on the canvas at (x, y) in points; `vp` is the canvas size.
     PointerDown { x: f32, y: f32, button: ui.Button, clicks: u32, mods: ui.Mods, vp_w: f32, vp_h: f32 }
     /// Pointer moved to (x, y) in points; `vp` is the canvas size.
@@ -1304,6 +1317,7 @@ pub fn State.select_all(mut s: State) {
 }
 
 pub fn State.selected_ids(s: State) -> Vec<bloodnet.model.NodeId> {
+    if s.simulation_mode { return [] }
     let ids = s.others.clone()
     if s.selection is .Some(id) { ids.push(id) }
     move ids
@@ -4897,9 +4911,134 @@ fn State.capture_guard_needed(s: State, msg: Msg) -> bool {
     }
 }
 
+/// Editor selection and simulation selection are independent; only the latter is interactive in this mode.
+pub fn State.set_simulation_mode(mut s: State, enabled: bool) {
+    if s.simulation_mode == enabled { return }
+    if enabled {
+        State.finish_panel_edit(mut s)
+        State.finish_inline_edit(mut s)
+        State.cancel_layout(mut s)
+        s.cancel_frame_picker()
+        s.show_search_panel = false
+        s.tool_slider_menu = .None
+        s.open_inscription_picker = .None
+    }
+    s.hover_handle = .None
+    s.hover_tip = .None
+    s.drag = .None
+    s.simulation_selection = .None
+    s.simulation_mode = enabled
+    if enabled {
+        if s.sim.available { s.sim.load(s.net) }
+    } else { s.sim.stop() }
+}
+
+/// Desktop transport for the shared simulator UI. The web host uses its worker instead.
+/// Runs queued native simulation requests in a bounded slice. Returns true when more remain.
+const NATIVE_SIM_PUMP_LIMIT: u64 = 8u64
+
+pub fn State.pump_native_simulation(mut s: State) -> bool {
+    let processed = 0u64
+    while !s.sim.outbound.is_empty() && processed < NATIVE_SIM_PUMP_LIMIT {
+        let request = std.mem.take(mut s.sim.outbound)
+        processed += 1u64
+        if request == "null" {
+            s.native_sim = .None
+        } else {
+            let server = match std.mem.take(mut s.native_sim) {
+                .Some(server) => server
+                .None => bloodnet.sim_protocol.Server.new()
+            }
+            let reply = server.request(request)
+            s.native_sim = .Some(server)
+            s.receive_simulation_reply(reply)
+        }
+    }
+    !s.sim.outbound.is_empty()
+}
+
+pub fn State.receive_simulation_reply(mut s: State, text: str) {
+    s.sim.receive(text)
+    if !s.sim.checkpoint_file.is_empty() { s.file_request = .Some(.SaveCheckpoint) }
+    s.inspect_simulation_selection()
+}
+
+pub fn State.inspect_simulation_selection(mut s: State) {
+    let place: Option<u64> = if s.simulation_selection is .Some(id) && s.net.node_kind(id) == .Some(.Place) { .Some(id.raw()) } else { .None }
+    s.sim.inspect(place)
+    let transition: Option<u64> = if s.simulation_selection is .Some(id) && s.net.node_kind(id) == .Some(.Transition) { .Some(id.raw()) } else { .None }
+    s.sim.prefill(transition)
+}
+
+priv fn State.on_simulation(mut s: State, msg: Msg) {
+    match msg {
+        .PointerDown { x, y, button, vp_w, vp_h, .. } => {
+            s.vp_w = vp_w
+            s.vp_h = vp_h
+            s.apply_fit_if_pending()
+            if button == .Left {
+                s.sim.pause_auto()
+                s.simulation_selection = s.net.hit_node(s.cam.to_world(bloodnet.model.Vec2.new(x, y)))
+                s.inspect_simulation_selection()
+            }
+            else if button == .Middle { s.drag = .Pan { last_x: x, last_y: y } }
+        }
+        .PointerMove { x, y, .. } => {
+            if s.drag is .Pan { .. } { on_move(mut s, x, y) }
+        }
+        .PointerUp { .. } | .PointerCancel => { s.drag = .None }
+        .ReloadSimulation => { if s.sim.waiting == .Idle { s.sim.load(s.net) } }
+        .QuerySimulation => {
+            if s.simulation_selection is .Some(id) && s.net.node_kind(id) == .Some(.Transition) { s.sim.query(id.raw()) }
+        }
+        .SimulationBindingTrial { transition, text } => { s.sim.set_trial(transition, text) }
+        .ToggleSimulationCandidate { id } => { s.sim.toggle(id) }
+        .SaveSimulationCheckpoint => { s.sim.export_checkpoint() }
+        .OpenSimulationCheckpoint => { if s.sim.waiting == .Idle { s.file_request = .Some(.OpenCheckpoint) } }
+        .FireSimulation => { s.sim.fire() }
+        .FireSimulationCandidate { id } => { s.sim.fire_one(id) }
+        .FireSimulationRandom { transition } => { s.sim.fire_random(transition) }
+        .ToggleSimulationBreakpoint => {
+            if s.simulation_selection is .Some(id) {
+                s.sim.toggle_breakpoint(id.raw(), s.net.node_kind(id) == .Some(.Place))
+            }
+        }
+        .ToggleSimulationBreakpointEnabled { id } => { s.sim.toggle_breakpoint_enabled(id) }
+        .RemoveSimulationBreakpoint { id } => { s.sim.remove_breakpoint(id) }
+        .SimulationBreakpointCondition { id, text } => { s.sim.set_breakpoint_condition(id, text) }
+        .ToggleSimulationAuto => { s.sim.toggle_auto() }
+        .SimulationAutoLimit { text } => { s.sim.set_auto_limit(text) }
+        .RestartSimulation => { s.sim.restart() }
+        .SimulationAutoPump => {}
+        .Key { key, .. } => match key {
+            .Escape => {
+                s.simulation_selection = .None
+                s.inspect_simulation_selection()
+            }
+            .Left => { s.cam = s.cam.pan(40.0, 0.0) }
+            .Right => { s.cam = s.cam.pan(-40.0, 0.0) }
+            .Up => { s.cam = s.cam.pan(0.0, 40.0) }
+            .Down => { s.cam = s.cam.pan(0.0, -40.0) }
+            _ => {}
+        }
+        _ => {}
+    }
+}
+
 /// Capture-changing gestures are validated when they finish, so temporary boundary crossings
 /// during a drag are allowed. Discrete edits are validated immediately after their message.
 pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    if msg is .ToggleSimulation {
+        if s.sim.available { s.set_simulation_mode(!s.simulation_mode) }
+        return move cmds
+    }
+    if s.simulation_mode {
+        if msg is .Wheel { .. } || msg is .FitView || msg is .ZoomBy { .. } || msg is .SetZoomRatio { .. } || msg is .RotateBy { .. } || msg is .ResetView {
+            return State.on_inner(mut s, move msg, move cmds)
+        }
+        s.on_simulation(msg)
+        return move cmds
+    }
     let pointer_down = msg is .PointerDown { button: .Left, .. }
     let pointer_up = msg is .PointerUp { button: .Left, .. }
     let pointer_cancel = msg is .PointerCancel
@@ -4959,6 +5098,7 @@ priv fn State.on_inner(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> 
         _ => { s.hover_tip = .None }
     }
     match move msg {
+        .ToggleSimulation | .ReloadSimulation | .QuerySimulation | .SimulationBindingTrial { .. } | .ToggleSimulationCandidate { .. } | .FireSimulation | .FireSimulationCandidate { .. } | .FireSimulationRandom { .. } | .ToggleSimulationBreakpoint | .ToggleSimulationBreakpointEnabled { .. } | .RemoveSimulationBreakpoint { .. } | .SimulationBreakpointCondition { .. } | .ToggleSimulationAuto | .SimulationAutoLimit { .. } | .RestartSimulation | .SimulationAutoPump | .SaveSimulationCheckpoint | .OpenSimulationCheckpoint => {}
         Msg.HoverTipEnter { id, text, anchor } => {
             if s.drag is .None && s.slider_drag.is_none() {
                 if !(s.hover_tip is .Some(tip) && tip.id == id && tip.anchor == anchor) {

@@ -1,6 +1,13 @@
 /// Immutable token values used by the portable simulation runtime.
 namespace bloodnet.sim_value
 
+/// One template place's token multiset. Empty places are omitted from stored instances.
+@derive(std.Json, Eq, Show)
+pub struct NetPlace {
+    pub place: u64
+    pub tokens: Vec<Value>
+}
+
 /// Runtime values are tagged so integer/float and binary/atom distinctions survive
 /// checkpoints and WebAssembly message boundaries.
 @derive(std.Json, Eq, Show)
@@ -11,9 +18,11 @@ pub enum Value {
     Tuple(Vec<Value>)
     List(Vec<Value>)
     Atom(str)
+    /// An immutable higher-order net instance: template name plus canonical place markings.
+    Net { template: str, places: Vec<NetPlace> }
 }
 
-pub const FORMAT_VERSION: u32 = 1u32
+pub const FORMAT_VERSION: u32 = 2u32
 
 @derive(std.Json)
 priv struct ValueEnvelope {
@@ -25,6 +34,25 @@ pub fn Value.true_atom() -> Value { Value.Atom("true") }
 pub fn Value.false_atom() -> Value { Value.Atom("false") }
 pub fn Value.nil_atom() -> Value { Value.Atom("nil") }
 pub fn Value.empty_tuple() -> Value { Value.Tuple([]) }
+
+/// Builds a canonical immutable net instance. Places are ordered by id and each token
+/// multiset by literal text, so structural equality matches the semantic equality rule.
+pub fn Value.net_instance(template: str, places: Vec<NetPlace>) -> Value {
+    let ordered: Vec<NetPlace> = []
+    for item in places {
+        if item.tokens.is_empty() { continue }
+        let tokens: Vec<Value> = []
+        for token in item.tokens { tokens.push(Value.owned_copy(token)) }
+        tokens.sort_by { a, b => std.text.cmp(Value.text(a), Value.text(b)) }
+        ordered.push(NetPlace { place: item.place, tokens })
+    }
+    ordered.sort_by { a, b =>
+        if a.place < b.place { .Less }
+        else if a.place > b.place { .Greater }
+        else { .Equal }
+    }
+    Value.Net { template: template.clone(), places: ordered }
+}
 
 /// Copies a borrowed value into an independent owned tree.
 pub fn Value.owned_copy(v: Value) -> Value {
@@ -43,6 +71,75 @@ pub fn Value.owned_copy(v: Value) -> Value {
             .List(copy)
         }
         .Atom(name) => .Atom(name.clone())
+        .Net { template, places } => {
+            let copy: Vec<NetPlace> = []
+            for item in places {
+                let tokens: Vec<Value> = []
+                for token in item.tokens { tokens.push(Value.owned_copy(token)) }
+                copy.push(NetPlace { place: item.place, tokens })
+            }
+            .Net { template: template.clone(), places: copy }
+        }
+    }
+}
+
+priv fn simple_atom_name(name: str) -> bool {
+    if name.len() == 0u64 { return false }
+    let first = name.byte(0u64)
+    if !((first >= 65u8 && first <= 90u8) || (first >= 97u8 && first <= 122u8) || first == 95u8) { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        let letter = (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8)
+        let digit = b >= 48u8 && b <= 57u8
+        if !(letter || digit || b == 95u8 || b == 64u8 || b == 63u8 || b == 33u8) { return false }
+    }
+    true
+}
+
+priv fn collection_text(open: str, close: str, items: Vec<Value>) -> str {
+    let out = open.clone()
+    for i in 0..items.len() {
+        if i > 0u64 { out.push(", ") }
+        out.push(Value.text(items[i]))
+    }
+    out.push(close)
+    out
+}
+
+/// Formats a value as an inscription literal suitable for display and condition editing.
+pub fn Value.text(v: Value) -> str {
+    match v {
+        .Integer(n) => "${n}"
+        .Float(n) => {
+            let raw = "${n}"
+            if raw.contains(".") || raw.contains("e") || raw.contains("E") { raw }
+            else { "${raw}.0" }
+        }
+        .Atom(name) => {
+            if name == "true" || name == "false" || name == "nil" { name.clone() }
+            else if simple_atom_name(name) { ":${name}" }
+            else { ":${std.json.encode(name)}" }
+        }
+        .Binary(bytes) => {
+            let text = try { std.text.from_utf8_slice(bytes.view_of())? } catch { std.Malformed => return "\"<binary>\"" }
+            std.json.encode(text)
+        }
+        .Tuple(items) => collection_text("{", "}", items)
+        .List(items) => collection_text("[", "]", items)
+        .Net { template, places } => {
+            let out = "%${template}{"
+            for i in 0..places.len() {
+                if i > 0u64 { out.push(", ") }
+                out.push("${places[i].place}: [")
+                for j in 0..places[i].tokens.len() {
+                    if j > 0u64 { out.push(", ") }
+                    out.push(Value.text(places[i].tokens[j]))
+                }
+                out.push("]")
+            }
+            out.push("}")
+            out
+        }
     }
 }
 

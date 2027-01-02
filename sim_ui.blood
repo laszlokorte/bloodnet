@@ -1,0 +1,672 @@
+/// Editor-side simulation state. The worker owns the authoritative marking.
+namespace bloodnet.sim_ui
+
+@derive(Copy)
+pub struct PlacePreview {
+    pub count: u64 = 0u64
+    pub consumed: bool = false
+    pub produced: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum Waiting { Idle, Load, Snapshot, Query, Fire, Place, Breakpoints, ExportCheckpoint, ImportCheckpoint, Auto, Reset }
+
+pub struct CandidateRow {
+    pub preview: bloodnet.sim_session.CandidatePreview
+    pub checked: bool = true
+}
+
+pub struct State {
+    pub available: bool = false
+    pub waiting: Waiting = .Idle
+    pub loaded: bool = false
+    pub auto_running: bool = false
+    pub auto_limit: u64 = 0u64
+    pub auto_steps: u64 = 0u64
+    pub auto_limit_draft: str = ""
+    pub status: str = ""
+    pub outbound: str = ""
+    pub checkpoint_file: str = ""
+    pub steps: u64 = 0u64
+    pub rows: Vec<CandidateRow> = []
+    pub breakpoints: Vec<bloodnet.sim_session.Breakpoint> = []
+    pub hits: Map<u64, u64> = Map.new()
+    pub hit_details: Map<u64, str> = Map.new()
+    pub condition_drafts: Map<u64, str> = Map.new()
+    pub trial_drafts: Map<u64, str> = Map.new()
+    priv pending_breakpoints: Vec<bloodnet.sim_session.Breakpoint> = []
+    priv breakpoints_dirty: bool = false
+    pub exhausted: Set<u64> = Set.new()
+    pub places: Map<u64, PlacePreview> = Map.new()
+    pub inspected: Option<u64> = .None
+    pub values: Vec<str> = []
+    priv auto_seen: Set<u64> = Set.new()
+    priv auto_target: Option<u64> = .None
+    priv auto_attempts: u64 = 0u64
+    priv automatic_query: bool = false
+    priv duplicates: Vec<Option<bloodnet.sim_session.CandidatePreview>> = []
+    priv target: u64 = 0u64
+    priv events: Vec<bloodnet.simulation.TokenEvent> = []
+}
+
+pub fn State.new() -> State { State {} }
+
+priv fn State.send(mut s: State, waiting: Waiting, command: bloodnet.sim_protocol.Command) {
+    s.waiting = waiting
+    s.outbound = std.json.encode(bloodnet.sim_protocol.Request { version: bloodnet.sim_protocol.VERSION, command: command.clone() })
+}
+
+pub fn State.stop(mut s: State) {
+    s = State { available: s.available, outbound: "null" }
+}
+
+pub fn State.load(mut s: State, net: bloodnet.model.Net) {
+    s = State { available: s.available, auto_limit: s.auto_limit, auto_limit_draft: s.auto_limit_draft.clone() }
+    match bloodnet.sim_compile.compile(net) {
+        .Ok(compiled) => {
+            s.status = "Loading drawing…"
+            s.send(.Load, .Load(compiled.to_package()))
+        }
+        .Err(error) => { s.status = std.text.show(error) }
+    }
+}
+
+pub fn State.inspect(mut s: State, place: Option<u64>) {
+    if !s.loaded || s.waiting != .Idle || place == s.inspected { return }
+    s.values.clear()
+    s.inspected = .None
+    if place is .Some(id) {
+        s.target = id
+        s.send(.Place, .PlaceMarking { place: id })
+    }
+}
+
+pub fn State.can_query(s: State, transition: u64) -> bool {
+    if !s.loaded || s.waiting != .Idle { return false }
+    for item in s.duplicates {
+        if item is .Some(preview) && preview.transition == transition { return true }
+    }
+    !s.exhausted.contains(transition)
+}
+
+/// Draft expression for optional trial bindings of one transition.
+pub fn State.trial_text(s: State, transition: u64) -> str {
+    s.trial_drafts.get_cloned(transition) ?? ""
+}
+
+pub fn State.set_trial(mut s: State, transition: u64, text: str) {
+    let _ = s.trial_drafts.insert(transition, text.clone())
+    let _ = s.exhausted.remove(transition)
+}
+
+pub fn State.query(mut s: State, transition: u64) {
+    if s.auto_running || !s.can_query(transition) { return }
+    for i in 0..s.duplicates.len() {
+        if s.duplicates[i] is .Some(preview) && preview.transition == transition {
+            s.rows.push(CandidateRow { preview: preview.clone(), checked: false })
+            s.duplicates[i] = .None
+            return
+        }
+    }
+    let seed: Vec<bloodnet.simulation.Binding> = []
+    let draft = s.trial_text(transition)
+    if !draft.trim().is_empty() {
+        match parse_binding_trials(draft) {
+            .Ok(values) => {
+                for value in values { seed.push(value.clone()) }
+            }
+            .Err(message) => {
+                s.status = "Trial bindings: ${message}"
+                return
+            }
+        }
+    }
+    s.automatic_query = false
+    s.target = transition
+    s.send(.Query, .Query { transition, budget: 1000u64, bindings: seed })
+}
+
+/// Prefill a small list, without letting duplicates or a large search monopolize the UI.
+pub fn State.prefill(mut s: State, transition: Option<u64>) {
+    if transition != s.auto_target {
+        s.auto_target = transition
+        s.auto_attempts = 0u64
+    }
+    let .Some(id) = transition else { return }
+    if !s.loaded || s.waiting != .Idle || s.auto_seen.contains(id) { return }
+    let count = 0u64
+    for row in s.rows { if row.preview.transition == id { count += 1u64 } }
+    if count >= 3u64 || s.auto_attempts >= 8u64 || s.exhausted.contains(id) {
+        let _ = s.auto_seen.insert(id)
+        return
+    }
+    s.auto_attempts += 1u64
+    s.automatic_query = true
+    s.target = id
+    s.send(.Query, .Query { transition: id, budget: 128u64, bindings: [] })
+}
+
+pub fn State.toggle(mut s: State, id: u64) {
+    if s.waiting != .Idle { return }
+    for i in 0..s.rows.len() {
+        if s.rows[i].preview.id == id { s.rows[i].checked = !s.rows[i].checked }
+    }
+}
+
+pub fn State.checked_count(s: State) -> u64 {
+    let count = 0u64
+    for row in s.rows { if row.checked { count += 1u64 } }
+    count
+}
+
+pub fn State.has_breakpoint(s: State, id: u64) -> bool {
+    for rule in s.breakpoints { if rule.id == id { return true } }
+    false
+}
+
+/// Formats the editable condition portion of a breakpoint.
+pub fn condition_text(condition: bloodnet.sim_session.BreakpointMatch) -> str {
+    match condition {
+        .Place { event, value, .. } => {
+            let out = ""
+            if event is .Some(kind) { out.push(if kind == .Consumed { "consumed" } else { "produced" }) }
+            if value is .Some(v) {
+                if !out.is_empty() { out.push(" ") }
+                out.push(bloodnet.sim_value.Value.text(v))
+            }
+            out
+        }
+        .Transition { bindings, .. } => {
+            let out = ""
+            for i in 0..bindings.len() {
+                if i > 0u64 { out.push(", ") }
+                out.push("${bindings[i].name} = ${bloodnet.sim_value.Value.text(bindings[i].value)}")
+            }
+            out
+        }
+    }
+}
+
+/// Decodes a JSON-encoded marking value and formats it for display.
+pub fn place_value_text(raw: str) -> str {
+    let value = try { std.json.decode<bloodnet.sim_value.Value>(raw)? } catch { std.json.Bad => return raw.clone() }
+    bloodnet.sim_value.Value.text(value)
+}
+
+priv fn strip_word(text: str, word: str) -> Option<str> {
+    if text.len() < word.len() { return .None }
+    if text[0..word.len()] != word { return .None }
+    if text.len() == word.len() { return .Some("") }
+    let rest = text[word.len()..]
+    let b = rest.byte(0u64)
+    if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 { .Some(rest.trim().clone()) } else { .None }
+}
+
+/// Splits on a separator only at the top level, ignoring strings and nested collections.
+priv fn split_top_level(text: str, separator: u8) -> Vec<str> {
+    let parts: Vec<str> = []
+    let depth = 0u64
+    let in_string = false
+    let escaped = false
+    let start = 0u64
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if in_string {
+            if escaped { escaped = false }
+            else if b == 92u8 { escaped = true }
+            else if b == 34u8 { in_string = false }
+            continue
+        }
+        if b == 34u8 { in_string = true; continue }
+        if b == 91u8 || b == 123u8 || b == 40u8 { depth += 1u64 }
+        else if (b == 93u8 || b == 125u8 || b == 41u8) && depth > 0u64 { depth -= 1u64 }
+        else if b == separator && depth == 0u64 {
+            parts.push(text[start..i].clone())
+            start = i + 1u64
+        }
+    }
+    parts.push(text[start..].clone())
+    parts
+}
+
+priv fn find_top_level(text: str, target: u8) -> Option<u64> {
+    let depth = 0u64
+    let in_string = false
+    let escaped = false
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if in_string {
+            if escaped { escaped = false }
+            else if b == 92u8 { escaped = true }
+            else if b == 34u8 { in_string = false }
+            continue
+        }
+        if b == 34u8 { in_string = true; continue }
+        if b == 91u8 || b == 123u8 || b == 40u8 { depth += 1u64 }
+        else if (b == 93u8 || b == 125u8 || b == 41u8) && depth > 0u64 { depth -= 1u64 }
+        else if b == target && depth == 0u64 { return .Some(i) }
+    }
+    .None
+}
+
+/// Parses comma-separated `name = expression` trial bindings left to right.
+pub fn parse_binding_trials(text: str) -> Result<Vec<bloodnet.simulation.Binding>, str> {
+    let bindings: Vec<bloodnet.simulation.Binding> = []
+    let trimmed = text.trim()
+    if trimmed.len() == 0u64 { return .Ok(bindings) }
+    for part in split_top_level(trimmed, 44u8) {
+        let piece = part.trim()
+        if piece.len() == 0u64 { continue }
+        let eq = match find_top_level(piece, 61u8) {
+            .Some(index) => index
+            .None => return .Err("Expected 'name = expression'.")
+        }
+        let name = piece[0..eq].trim()
+        let rhs = piece[(eq + 1u64)..].trim()
+        if name.len() == 0u64 { return .Err("Missing binding name.") }
+        if !bloodnet.syntax.is_variable_name(name) { return .Err("'${name}' is not a lowercase variable name.") }
+        if rhs.len() == 0u64 { return .Err("Missing trial expression for '${name}'.") }
+        for existing in bindings {
+            if existing.name == name { return .Err("Duplicate binding '${name}'.") }
+        }
+        let info = bloodnet.syntax.check_expression(rhs)
+        if !info.ok { return .Err(info.message) }
+        let value = match bloodnet.simulation.evaluate_expression(info.program, bindings.clone()) {
+            .Ok(value) => value
+            .Err(error) => return .Err("Cannot evaluate trial for '${name}': ${std.text.show(error)}")
+        }
+        bindings.push(bloodnet.simulation.Binding { name: name.clone(), value })
+    }
+    .Ok(bindings)
+}
+
+priv fn condition_literal(text: str) -> Result<bloodnet.sim_value.Value, str> {
+    let info = bloodnet.syntax.check_expression(text)
+    if !info.ok { return .Err(info.message) }
+    if !info.literal || !info.free.is_empty() { return .Err("Condition value must be a literal.") }
+    match bloodnet.simulation.evaluate_expression(info.program, []) {
+        .Ok(value) => .Ok(value)
+        .Err(_) => .Err("Condition value cannot be evaluated.")
+    }
+}
+
+/// Parses `[consumed|produced] [literal]` for a place breakpoint.
+pub fn parse_place_condition(place: u64, text: str) -> Result<bloodnet.sim_session.BreakpointMatch, str> {
+    let t = text.trim()
+    let event: Option<bloodnet.simulation.EventKind> = .None
+    let rest = t.clone()
+    if strip_word(t, "consumed") is .Some(value) { event = .Some(.Consumed); rest = value }
+    else if strip_word(t, "produced") is .Some(value) { event = .Some(.Produced); rest = value }
+    let value: Option<bloodnet.sim_value.Value> = .None
+    if rest.len() > 0u64 {
+        match condition_literal(rest) {
+            .Ok(parsed) => { value = .Some(parsed) }
+            .Err(message) => return .Err(message)
+        }
+    }
+    .Ok(.Place { place, event, value })
+}
+
+/// Parses comma-separated `name = literal` binding conditions for a transition breakpoint.
+pub fn parse_transition_condition(transition: u64, text: str) -> Result<bloodnet.sim_session.BreakpointMatch, str> {
+    let t = text.trim()
+    let bindings: Vec<bloodnet.simulation.Binding> = []
+    if t.len() == 0u64 { return .Ok(.Transition { transition, bindings }) }
+    for part in split_top_level(t, 44u8) {
+        let piece = part.trim()
+        if piece.len() == 0u64 { continue }
+        let eq = match find_top_level(piece, 61u8) {
+            .Some(index) => index
+            .None => return .Err("Expected 'name = value'.")
+        }
+        let name = piece[0..eq].trim()
+        let rhs = piece[(eq + 1u64)..].trim()
+        if name.len() == 0u64 { return .Err("Missing condition name.") }
+        if rhs.len() == 0u64 { return .Err("Missing condition value for '${name}'.") }
+        match condition_literal(rhs) {
+            .Ok(value) => bindings.push(bloodnet.simulation.Binding { name: name.clone(), value })
+            .Err(message) => return .Err(message)
+        }
+    }
+    .Ok(.Transition { transition, bindings })
+}
+
+priv fn State.recording_draft(mut s: State, id: u64, text: str) {
+    let _ = s.condition_drafts.insert(id, text.clone())
+}
+
+priv fn hit_detail(step: bloodnet.simulation.StepResult, hit: bloodnet.simulation.BreakpointHit) -> str {
+    if hit.token_event is .Some(index) && index < step.events.len() {
+        let event = step.events[index]
+        let kind = if event.kind == .Consumed { "consumed" } else { "produced" }
+        return "${kind} ${bloodnet.sim_value.Value.text(event.value)}"
+    }
+    if hit.firing is .Some(index) && index < step.firings.len() {
+        let firing = step.firings[index]
+        if firing.bindings.is_empty() { return "fired" }
+        let out = ""
+        for i in 0..firing.bindings.len() {
+            if i > 0u64 { out.push(", ") }
+            out.push("${firing.bindings[i].name} = ${bloodnet.sim_value.Value.text(firing.bindings[i].value)}")
+        }
+        return out
+    }
+    "hit"
+}
+
+/// Sends the latest local rules when the worker is idle; otherwise coalesces until the next reply.
+priv fn State.flush_breakpoints(mut s: State) {
+    if !s.loaded || s.waiting != .Idle {
+        s.breakpoints_dirty = true
+        return
+    }
+    s.breakpoints_dirty = false
+    let rules = s.breakpoints.clone()
+    s.send(.Breakpoints, .SetBreakpoints { rules })
+}
+
+pub fn State.toggle_breakpoint(mut s: State, id: u64, place: bool) {
+    if !s.loaded { return }
+    if s.has_breakpoint(id) { State.remove_breakpoint(mut s, id); return }
+    let condition: bloodnet.sim_session.BreakpointMatch = if place { .Place { place: id } } else { .Transition { transition: id } }
+    s.breakpoints.push(bloodnet.sim_session.Breakpoint { id, condition })
+    s.recording_draft(id, "")
+    let _ = s.hits.remove(id)
+    let _ = s.hit_details.remove(id)
+    s.flush_breakpoints()
+}
+
+pub fn State.remove_breakpoint(mut s: State, id: u64) {
+    if !s.loaded { return }
+    let rules: Vec<bloodnet.sim_session.Breakpoint> = []
+    for rule in s.breakpoints { if rule.id != id { rules.push(rule.clone()) } }
+    if rules.len() == s.breakpoints.len() { return }
+    let _ = s.condition_drafts.remove(id)
+    let _ = s.hits.remove(id)
+    let _ = s.hit_details.remove(id)
+    s.breakpoints = rules
+    s.flush_breakpoints()
+}
+
+pub fn State.toggle_breakpoint_enabled(mut s: State, id: u64) {
+    if !s.loaded { return }
+    let index: Option<u64> = for i in 0..s.breakpoints.len() {
+        if s.breakpoints[i].id == id { break .Some(i) }
+    } else { .None }
+    let .Some(i) = index else { return }
+    s.breakpoints[i].enabled = !s.breakpoints[i].enabled
+    s.flush_breakpoints()
+}
+
+pub fn State.set_breakpoint_condition(mut s: State, id: u64, text: str) {
+    if !s.loaded { return }
+    let index: Option<u64> = for i in 0..s.breakpoints.len() {
+        if s.breakpoints[i].id == id { break .Some(i) }
+    } else { .None }
+    let .Some(i) = index else { return }
+    s.recording_draft(id, text)
+    let parsed = match s.breakpoints[i].condition.clone() {
+        .Place { place, .. } => parse_place_condition(place, text)
+        .Transition { transition, .. } => parse_transition_condition(transition, text)
+    }
+    match parsed {
+        .Ok(condition) => {
+            s.breakpoints[i].condition = condition
+            s.status = "Breakpoint condition updated."
+            s.flush_breakpoints()
+        }
+        .Err(message) => { s.status = "Breakpoint condition: ${message}" }
+    }
+}
+
+/// Starts the next bounded auto-step slice when autoplay is on and the worker is idle.
+pub fn State.start_auto(mut s: State) {
+    if !s.auto_running || !s.loaded || s.waiting != .Idle { return }
+    s.send(.Auto, .AutoStep { budget: 2000u64 })
+}
+
+pub fn State.toggle_auto(mut s: State) {
+    if !s.loaded { return }
+    if s.auto_running {
+        s.auto_running = false
+        s.status = "Paused."
+    } else {
+        s.auto_running = true
+        s.auto_steps = 0u64
+        s.status = "Running…"
+        s.start_auto()
+    }
+}
+
+/// Parses the step-limit field. Empty means unlimited; invalid input keeps the old limit.
+pub fn State.set_auto_limit(mut s: State, text: str) {
+    s.auto_limit_draft = text.clone()
+    let trimmed = text.trim()
+    if trimmed.is_empty() {
+        s.auto_limit = 0u64
+        return
+    }
+    let parsed: Option<u64> = try { .Some(std.num.parse_u64(trimmed)?) } catch { std.Malformed => .None, std.Overflow => .None }
+    match parsed {
+        .Some(limit) => { s.auto_limit = limit }
+        .None => { s.status = "Step limit must be a non-negative whole number." }
+    }
+}
+
+/// Stops autoplay and restores the initial marking while keeping breakpoints.
+pub fn State.restart(mut s: State) {
+    if !s.loaded || s.waiting != .Idle { return }
+    s.auto_running = false
+    s.send(.Reset, .Reset)
+}
+
+pub fn State.pause_auto(mut s: State) {
+    if s.auto_running {
+        s.auto_running = false
+        s.status = "Paused."
+    }
+}
+
+pub fn State.export_checkpoint(mut s: State) {
+    if s.loaded && s.waiting == .Idle { s.send(.ExportCheckpoint, .ExportCheckpoint) }
+}
+
+pub fn State.open_checkpoint(mut s: State, text: str, net: bloodnet.model.Net) {
+    if s.waiting != .Idle { return }
+    let checkpoint = try { std.json.decode<bloodnet.sim_session.Checkpoint>(text)? } catch {
+        std.json.Bad => { s.status = "Invalid simulation checkpoint."; return }
+    }
+    let .Ok(compiled) = bloodnet.sim_compile.compile(net) else { s.status = "Fix the drawing before opening a checkpoint."; return }
+    if checkpoint.marking.places != compiled.marking.places || checkpoint.marking.initial != compiled.marking.initial || std.json.encode(checkpoint.programs) != std.json.encode(compiled.transitions) {
+        s.status = "This checkpoint belongs to a different net. Open its drawing first."
+        return
+    }
+    s.auto_running = false
+    s.pending_breakpoints = checkpoint.breakpoints.clone()
+    s.send(.ImportCheckpoint, .ImportCheckpoint(checkpoint))
+}
+
+pub fn State.fire_random(mut s: State, transition: u64) {
+    if !s.loaded || s.waiting != .Idle || s.auto_running { return }
+    s.target = transition
+    s.send(.Fire, .FireRandom { transition, budget: 2000u64 })
+}
+
+pub fn State.fire_one(mut s: State, id: u64) {
+    if !s.loaded || s.waiting != .Idle || s.auto_running { return }
+    for row in s.rows {
+        if row.preview.id == id {
+            s.send(.Fire, .Fire { candidates: [id] })
+            return
+        }
+    }
+}
+
+pub fn State.fire(mut s: State) {
+    if !s.loaded || s.waiting != .Idle || s.auto_running { return }
+    let ids: Vec<u64> = []
+    for row in s.rows { if row.checked { ids.push(row.preview.id) } }
+    if !ids.is_empty() { s.send(.Fire, .Fire { candidates: ids }) }
+}
+
+priv fn State.update_places(mut s: State, marking: bloodnet.simulation.Marking) {
+    let places: Map<u64, PlacePreview> = Map.new()
+    for id in marking.places { let _ = places.insert(id, PlacePreview {}) }
+    for token in marking.tokens {
+        let preview = places.get_cloned(token.place) ?? PlacePreview {}
+        preview.count += 1u64
+        let _ = places.insert(token.place, preview)
+    }
+    for event in s.events {
+        let preview = places.get_cloned(event.place) ?? PlacePreview {}
+        if event.kind == .Consumed { preview.consumed = true }
+        else { preview.produced = true }
+        let _ = places.insert(event.place, preview)
+    }
+    s.places = places
+    s.events.clear()
+}
+
+pub fn State.transport_error(mut s: State, message: str) {
+    s.waiting = .Idle
+    s.loaded = false
+    s.status = message.clone()
+}
+
+priv fn State.apply_step(mut s: State, step: bloodnet.simulation.StepResult) {
+    s.steps = step.step
+    for hit in step.breakpoint_hits {
+        let count = s.hits.get_cloned(hit.breakpoint) ?? 0u64
+        let _ = s.hits.insert(hit.breakpoint, count + 1u64)
+        let _ = s.hit_details.insert(hit.breakpoint, hit_detail(step.clone(), hit.clone()))
+    }
+    s.rows.clear()
+    s.duplicates.clear()
+    s.auto_seen = Set.new()
+    s.auto_attempts = 0u64
+    s.exhausted = Set.new()
+    s.events = step.events.clone()
+    let hits = step.breakpoint_hits.len()
+    s.status = if hits == 0u64 { "Step ${step.step} committed." } else { "Step ${step.step} committed · ${hits} breakpoint hits." }
+    s.send(.Snapshot, .Snapshot)
+}
+
+pub fn State.receive(mut s: State, text: str) {
+    let waiting = s.waiting
+    if waiting == .Idle { return }
+    s.waiting = .Idle
+    let response = try { std.json.decode<bloodnet.sim_protocol.Response>(text)? } catch {
+        std.json.Bad => { s.transport_error("Invalid reply from simulation worker."); return }
+    }
+    if response.version != bloodnet.sim_protocol.VERSION {
+        s.transport_error("Unsupported simulation protocol version.")
+        return
+    }
+    match response.reply {
+        .Loaded => { s.send(.Snapshot, .Snapshot) }
+        .Snapshot(marking) => {
+            s.steps = marking.step
+            s.update_places(marking)
+            if !s.loaded { s.status = "Select a place or transition on the canvas." }
+            s.loaded = true
+            s.inspected = .None
+        }
+        .PlaceMarking(values) => {
+            s.inspected = .Some(s.target)
+            s.values = values.clone()
+        }
+        .Query(result) => match result {
+            .Found(preview) => {
+                if s.automatic_query {
+                    let duplicate = for row in s.rows {
+                        if row.preview.transition == preview.transition && row.preview.bindings == preview.bindings { break true }
+                    } else { false }
+                    if duplicate { s.duplicates.push(.Some(preview.clone())) }
+                    else { s.rows.push(CandidateRow { preview: preview.clone(), checked: false }) }
+                    s.status = "Choose bindings to fire together."
+                } else {
+                    s.rows.push(CandidateRow { preview: preview.clone() })
+                    s.status = "Binding queued. Checked bindings fire together."
+                }
+            }
+            .Pending => { s.status = "More assignments remain. Find again to continue." }
+            .Exhausted => {
+                let _ = s.exhausted.insert(s.target)
+                s.status = "No more bindings at this marking."
+            }
+        }
+        .Checkpoint(checkpoint) => { s.checkpoint_file = std.json.encode(checkpoint) }
+        .CheckpointRestored => {
+            s.auto_running = false
+            s.auto_steps = 0u64
+            s.rows.clear()
+            s.duplicates.clear()
+            s.exhausted = Set.new()
+            s.auto_seen = Set.new()
+            s.auto_attempts = 0u64
+            s.breakpoints = std.mem.take(mut s.pending_breakpoints)
+            s.breakpoints_dirty = false
+            s.hits = Map.new()
+            s.hit_details = Map.new()
+            s.condition_drafts = Map.new()
+            for rule in s.breakpoints { s.recording_draft(rule.id, condition_text(rule.condition.clone())) }
+            s.loaded = true
+            s.status = "Checkpoint restored."
+            s.send(.Snapshot, .Snapshot)
+        }
+        .InvalidCheckpoint => { s.status = "Invalid or unsupported simulation checkpoint." }
+        .BreakpointsSet => {
+            for rule in s.breakpoints {
+                if s.condition_drafts.get_cloned(rule.id) is .None { s.recording_draft(rule.id, condition_text(rule.condition.clone())) }
+            }
+        }
+        .InvalidBreakpoints => { s.status = "The worker rejected the breakpoint rules." }
+        .Fired(step) => { s.apply_step(step) }
+        .Auto(outcome) => match outcome {
+            .Fired(step) => {
+                s.apply_step(step)
+                s.auto_steps += 1u64
+                if s.auto_limit > 0u64 && s.auto_steps >= s.auto_limit {
+                    s.auto_running = false
+                    s.status = "Reached step limit (${s.auto_limit}) · paused."
+                }
+            }
+            .Breakpoint(step) => {
+                s.auto_running = false
+                s.apply_step(step)
+                s.auto_steps += 1u64
+                s.status = "Breakpoint hit at step ${step.step} · paused."
+            }
+            .Pending => { s.status = "Running…" }
+            .Idle => {
+                s.auto_running = false
+                s.status = "No enabled transition can fire."
+            }
+        }
+        .ResetDone => {
+            s.rows.clear()
+            s.duplicates.clear()
+            s.auto_seen = Set.new()
+            s.auto_attempts = 0u64
+            s.exhausted = Set.new()
+            s.hits = Map.new()
+            s.hit_details = Map.new()
+            s.events.clear()
+            s.values.clear()
+            s.inspected = .None
+            s.auto_running = false
+            s.auto_steps = 0u64
+            s.steps = 0u64
+            s.status = "Reset to initial marking."
+            s.send(.Snapshot, .Snapshot)
+        }
+        .SessionError(error) => {
+            s.auto_running = false
+            if error is .NoEnabledBinding { s.status = "No enabled binding for this transition." }
+            else { s.status = std.text.show(error) }
+        }
+        _ => { s.status = "The worker could not complete this simulation command." }
+    }
+    if s.breakpoints_dirty && s.loaded && s.waiting == .Idle { s.flush_breakpoints() }
+    if s.auto_running && s.loaded && s.waiting == .Idle { s.start_auto() }
+}

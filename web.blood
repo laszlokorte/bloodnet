@@ -10,6 +10,7 @@ struct WebState {
 @export("open_surface")
 pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
     let model = bloodnet.app.State.with_example()
+    model.sim.available = true
     std.hot.box_new<WebState>(WebState {
         model
         surface: ui.web.Surface.open<bloodnet.app.Msg>(width, height, reduced)
@@ -26,6 +27,7 @@ pub fn close_surface(handle: u64) -> bool {
 pub fn load_surface_json(handle: u64, data: [u8]) -> bool {
     let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return false }
     defer { std.hot.box_put<WebState>(handle, move s) }
+    if s.model.simulation_mode { return false }
     let text = try { std.text.from_utf8_slice(data)? } catch { std.Malformed => return false }
     s.model.import_json(text)
 }
@@ -44,35 +46,69 @@ pub fn save_surface_json(handle: u64, mut out: [u8]) -> u32 {
     if n > 4294967295u64 { 4294967295u32 } else { n.to_u32() }
 }
 
-/// Updates only the ephemeral simulation overlay; an empty array clears it.
-@export("set_surface_simulation_preview")
-pub fn set_surface_simulation_preview(handle: u64, data: [u8]) -> bool {
+@export("set_surface_simulation_mode")
+pub fn set_surface_simulation_mode(handle: u64, enabled: bool) -> bool {
     let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return false }
     defer { std.hot.box_put<WebState>(handle, move s) }
-    let rows = try {
-        let text = std.text.from_utf8_slice(data)?
-        std.json.decode<Vec<bloodnet.app.SimulationPlacePreview>>(text)?
-    } catch { std.Malformed => return false, std.json.Bad => return false }
-    let places: Map<u64, bloodnet.app.SimulationPlacePreview> = Map.new()
-    for row in rows { let _ = places.insert(row.place, row) }
-    s.model.simulation_places = places
+    s.model.set_simulation_mode(enabled)
     true
 }
 
-/// Compiles the current drawing to a worker Load command, or reports a compile error.
-@export("export_surface_simulation")
-pub fn export_surface_simulation(handle: u64, mut out: [u8]) -> u32 {
+/// An undersized buffer reports the required length without consuming the request.
+@export("take_surface_simulation_request")
+pub fn take_surface_simulation_request(handle: u64, mut out: [u8]) -> u32 {
     let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
     defer { std.hot.box_put<WebState>(handle, move s) }
-    let text = match bloodnet.sim_compile.compile(s.model.net) {
-        .Ok(net) => std.json.encode(bloodnet.sim_protocol.Request { version: bloodnet.sim_protocol.VERSION, command: .Load(net.to_package()) })
-        .Err(error) => std.json.encode(std.text.show(error))
+    let n = s.model.sim.outbound.len()
+    if n == 0u64 || n > 2147483647u64 { return 0u32 }
+    if out.len() >= n {
+        let bytes = std.bytes.of_str(s.model.sim.outbound)
+        let _ = std.slice.copy_from<u8>(mut out, bytes.view_of())
+        s.model.sim.outbound = ""
     }
-    let bytes = std.bytes.of_str(text)
-    let n = bytes.len()
-    if n > 2147483647u64 { return 0u32 }
-    if out.len() >= n { let _ = std.slice.copy_from<u8>(mut out, bytes.view_of()) }
     n.to_u32()
+}
+
+@export("accept_surface_simulation_reply")
+pub fn accept_surface_simulation_reply(handle: u64, data: [u8], transport_error: bool) -> bool {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return false }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    if !s.model.simulation_mode { return false }
+    let text = try { std.text.from_utf8_slice(data)? } catch { std.Malformed => return false }
+    if transport_error { s.model.sim.transport_error(text) }
+    else { s.model.receive_simulation_reply(text) }
+    s.model.inspect_simulation_selection()
+    // Worker replies bypass input dispatch, so explicitly invalidate the retained view.
+    s.surface.win.invalidate()
+    true
+}
+
+/// Reads and clears a checkpoint export requested from the simulation inspector.
+@export("take_surface_checkpoint_text")
+pub fn take_surface_checkpoint_text(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    let n = s.model.sim.checkpoint_file.len()
+    if n == 0u64 || n > 2147483647u64 { return 0u32 }
+    if out.len() >= n {
+        let bytes = std.bytes.of_str(s.model.sim.checkpoint_file)
+        let _ = std.slice.copy_from<u8>(mut out, bytes.view_of())
+        s.model.sim.checkpoint_file = ""
+    }
+    n.to_u32()
+}
+
+/// Restores a checkpoint into the active simulation without replacing the drawing.
+@export("open_surface_checkpoint")
+pub fn open_surface_checkpoint(handle: u64, data: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return false }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    if !s.model.simulation_mode { return false }
+    let text = try { std.text.from_utf8_slice(data)? } catch { std.Malformed => return false }
+    s.model.sim.open_checkpoint(text, s.model.net)
+    s.model.inspect_simulation_selection()
+    s.surface.win.invalidate()
+    true
 }
 
 /// Serializes the drawing as SVG into the host buffer; returns its full size.
@@ -94,6 +130,7 @@ pub fn export_surface_svg(handle: u64, mut out: [u8]) -> u32 {
 pub fn load_surface_pnml(handle: u64, data: [u8]) -> bool {
     let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return false }
     defer { std.hot.box_put<WebState>(handle, move s) }
+    if s.model.simulation_mode { return false }
     let text = try { std.text.from_utf8_slice(data)? } catch { std.Malformed => return false }
     s.model.import_pnml(text)
 }
@@ -128,7 +165,7 @@ pub fn set_surface_tool(handle: u64, code: u32) -> bool {
     s.model.set_tool_code(code)
 }
 
-/// Consumes a pending file action: 0 none, 1 save JSON, 2 import JSON, 3 export SVG, 4 export PNML.
+/// Consumes a pending file action: 0 none, 1 save JSON, 2 import JSON, 3 export SVG, 4 export PNML, 5 save checkpoint, 6 open checkpoint.
 @export("take_surface_file_request")
 pub fn take_surface_file_request(handle: u64) -> u32 {
     let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
@@ -139,6 +176,8 @@ pub fn take_surface_file_request(handle: u64) -> u32 {
             .ImportJson => 2u32
             .ExportSvg => 3u32
             .ExportPnml => 4u32
+            .SaveCheckpoint => 5u32
+            .OpenCheckpoint => 6u32
         }
         .None => 0u32
     }

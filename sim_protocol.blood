@@ -10,6 +10,7 @@ pub struct Package {
     pub places: Vec<u64>
     pub initial: Vec<bloodnet.simulation.InitialToken>
     pub transitions: Vec<bloodnet.simulation.TransitionProgram>
+    pub templates: Vec<bloodnet.simulation.TemplateProgram> = []
 }
 
 @derive(std.Json)
@@ -17,8 +18,18 @@ pub enum Command {
     Load(Package)
     Transitions
     Snapshot
-    Query { transition: u64, budget: u64 }
+    PlaceMarking { place: u64 }
+    Query { transition: u64, budget: u64, bindings: Vec<bloodnet.simulation.Binding> = [] }
     Fire { candidates: Vec<u64> }
+    FireRandom { transition: u64, budget: u64 }
+    InnerTransitions { occurrence: u64 }
+    QueryInner { occurrence: u64, transition: u64, budget: u64, bindings: Vec<bloodnet.simulation.Binding> = [] }
+    FireInner { candidates: Vec<u64> }
+    AutoStep { budget: u64 }
+    Reset
+    SetBreakpoints { rules: Vec<bloodnet.sim_session.Breakpoint> }
+    ExportCheckpoint
+    ImportCheckpoint(bloodnet.sim_session.Checkpoint)
 }
 
 @derive(std.Json)
@@ -32,12 +43,22 @@ pub enum Reply {
     Loaded
     Transitions(Vec<u64>)
     Snapshot(bloodnet.simulation.Marking)
+    PlaceMarking(Vec<str>)
     Query(bloodnet.sim_session.QueryResult)
     Fired(bloodnet.simulation.StepResult)
+    InnerTransitions(Vec<u64>)
+    InnerQuery(bloodnet.sim_session.InnerQueryResult)
+    Auto(bloodnet.sim_session.AutoOutcome)
+    ResetDone
     SessionError(bloodnet.sim_session.SessionError)
     InvalidRequest
     UnsupportedVersion
     InvalidPackage
+    BreakpointsSet
+    InvalidBreakpoints
+    Checkpoint(bloodnet.sim_session.Checkpoint)
+    CheckpointRestored
+    InvalidCheckpoint
     NoSession
     BudgetExceeded
 }
@@ -60,12 +81,12 @@ priv fn Server.dispatch(mut s: Server, command: Command) -> Reply {
         let .Some(marking) = bloodnet.simulation.Marking.new(package.places.clone(), package.initial.clone()) else { return .InvalidPackage }
         if std.mem.take(mut s.session) is .Some(session) {
             defer { s.session = .Some(session) }
-            return match session.replace_net(marking, package.transitions) {
+            return match session.replace_net_with_templates(marking, package.transitions, package.templates) {
                 .Ok(()) => .Loaded
                 .Err(error) => .SessionError(error)
             }
         }
-        match bloodnet.sim_session.Session.new(marking, package.transitions) {
+        match bloodnet.sim_session.Session.new_with_templates(marking, package.transitions, package.templates) {
             .Ok(session) => {
                 s.session = .Some(session)
                 return .Loaded
@@ -73,23 +94,69 @@ priv fn Server.dispatch(mut s: Server, command: Command) -> Reply {
             .Err(error) => return .SessionError(error)
         }
     }
+    if command is .ImportCheckpoint(checkpoint) {
+        if std.mem.take(mut s.session) is .Some(session) {
+            defer { s.session = .Some(session) }
+            return if session.restore(checkpoint) { .CheckpointRestored } else { .InvalidCheckpoint }
+        }
+        let .Some(empty) = bloodnet.simulation.Marking.new([], []) else { return .InvalidCheckpoint }
+        let .Ok(session) = bloodnet.sim_session.Session.new(empty, []) else { return .InvalidCheckpoint }
+        if !session.restore(checkpoint) { return .InvalidCheckpoint }
+        s.session = .Some(session)
+        return .CheckpointRestored
+    }
     let .Some(session) = std.mem.take(mut s.session) else { return .NoSession }
     defer { s.session = .Some(session) }
     match command {
-        .Load(_) => .InvalidRequest
+        .Load(_) | .ImportCheckpoint(_) => .InvalidRequest
+        .ExportCheckpoint => .Checkpoint(session.checkpoint())
         .Transitions => .Transitions(session.transitions())
         .Snapshot => .Snapshot(session.snapshot())
-        .Query { transition, budget } => {
+        .PlaceMarking { place } => .PlaceMarking(session.place_values(place))
+        .Query { transition, budget, bindings } => {
             if budget > MAX_QUERY_BUDGET { return .BudgetExceeded }
-            match session.query(transition, budget) {
+            match session.query_seeded(transition, budget, bindings) {
                 .Ok(result) => .Query(result)
                 .Err(error) => .SessionError(error)
             }
+        }
+        .InnerTransitions { occurrence } => match session.inner_transitions(occurrence) {
+            .Ok(ids) => .InnerTransitions(ids)
+            .Err(error) => .SessionError(error)
+        }
+        .QueryInner { occurrence, transition, budget, bindings } => {
+            if budget > MAX_QUERY_BUDGET { return .BudgetExceeded }
+            match session.query_inner(occurrence, transition, budget, bindings) {
+                .Ok(result) => .InnerQuery(result)
+                .Err(error) => .SessionError(error)
+            }
+        }
+        .FireInner { candidates } => match session.fire_inner(candidates) {
+            .Ok(result) => .Fired(result)
+            .Err(error) => .SessionError(error)
+        }
+        .SetBreakpoints { rules } => {
+            if session.set_breakpoints(rules) { .BreakpointsSet } else { .InvalidBreakpoints }
         }
         .Fire { candidates } => match session.fire(candidates) {
             .Ok(result) => .Fired(result)
             .Err(error) => .SessionError(error)
         }
+        .FireRandom { transition, budget } => {
+            if budget > MAX_QUERY_BUDGET { return .BudgetExceeded }
+            match session.fire_random(transition, budget) {
+                .Ok(result) => .Fired(result)
+                .Err(error) => .SessionError(error)
+            }
+        }
+        .AutoStep { budget } => {
+            if budget > MAX_QUERY_BUDGET { return .BudgetExceeded }
+            match session.auto_step(budget) {
+                .Ok(outcome) => .Auto(outcome),
+                .Err(error) => .SessionError(error),
+            }
+        }
+        .Reset => { if session.reset_marking() { .ResetDone } else { .InvalidRequest } }
     }
 }
 
